@@ -1,0 +1,1074 @@
+'use strict';
+(() => {
+  // 0. Desktop Sidebar Collapse Persistence & Keyboard Support
+  const sidebarToggle = document.getElementById('sidebar-toggle');
+  if (sidebarToggle) {
+    const mobileMQ = matchMedia('(max-width: 960px)');
+    const restoreDesktop = () => {
+      if (!mobileMQ.matches) {
+        try {
+          sidebarToggle.checked = localStorage.getItem('bp_sidebar_collapsed') === '1';
+        } catch {}
+      } else {
+        sidebarToggle.checked = false;
+      }
+    };
+    sidebarToggle.addEventListener('change', () => {
+      if (!mobileMQ.matches) {
+        try {
+          localStorage.setItem('bp_sidebar_collapsed', sidebarToggle.checked ? '1' : '0');
+        } catch {}
+      }
+    });
+    document.querySelectorAll('.sidebar-toggle-btn, .sidebar-collapse-btn').forEach(btn => {
+      btn.addEventListener('keydown', e => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          sidebarToggle.checked = !sidebarToggle.checked;
+          sidebarToggle.dispatchEvent(new Event('change'));
+        }
+      });
+    });
+    mobileMQ.addEventListener('change', restoreDesktop);
+    restoreDesktop();
+  }
+
+  // 1. Top-Layer Popover Row Menus ([data-row-menu]) + Modal Dialog Triggers
+  let activeRowMenu = null;
+  const closeRowMenu = () => {
+    if (!activeRowMenu) return;
+    const { trigger, menu } = activeRowMenu;
+    activeRowMenu = null;
+    if (typeof menu.hidePopover === 'function' && menu.matches(':popover-open')) menu.hidePopover();
+    menu.classList.remove('is-open');
+    trigger.setAttribute('aria-expanded', 'false');
+  };
+
+  document.addEventListener('click', event => {
+    const menuTrigger = event.target?.closest?.('[data-row-menu]');
+    if (menuTrigger) {
+      event.preventDefault();
+      event.stopPropagation();
+      const menu = document.getElementById(menuTrigger.dataset.rowMenu || '');
+      if (!menu) return;
+      const same = activeRowMenu?.menu === menu;
+      closeRowMenu();
+      if (same) return;
+      const native = typeof menu.showPopover === 'function';
+      if (native) menu.showPopover();
+      if (!native) menu.classList.add('is-open');
+      const anchor = menuTrigger.getBoundingClientRect();
+      const box = menu.getBoundingClientRect();
+      const left = Math.max(12, Math.min(anchor.right - box.width, innerWidth - box.width - 12));
+      const below = anchor.bottom + 6;
+      const top = below + box.height <= innerHeight - 12 ? below : anchor.top - box.height - 6;
+      menu.style.left = `${left}px`;
+      menu.style.top = `${Math.max(12, Math.min(top, innerHeight - box.height - 12))}px`;
+      menuTrigger.setAttribute('aria-expanded', 'true');
+      activeRowMenu = { trigger: menuTrigger, menu };
+      return;
+    }
+
+    document.querySelectorAll('details.row-menu[open]').forEach(menu => {
+      if (!menu.contains(event.target)) menu.open = false;
+    });
+
+    const opener = event.target?.closest?.('[data-modal-open]');
+    if (opener) {
+      closeRowMenu();
+      const dialog = document.getElementById(opener.dataset.modalOpen);
+      if (dialog && typeof dialog.showModal === 'function') {
+        event.preventDefault();
+        dialog.showModal();
+        dialog.querySelector('input:not([type="hidden"]), select, textarea')?.focus();
+      }
+      return;
+    }
+
+    if (event.target?.closest?.('.row-menu-item')) {
+      closeRowMenu();
+      return;
+    }
+    if (activeRowMenu && !event.target?.closest?.('.row-menu-popover')) closeRowMenu();
+
+    const closer = event.target?.closest?.('[data-modal-close]');
+    if (closer) {
+      const dialog = closer.closest('dialog');
+      if (dialog) {
+        event.preventDefault();
+        dialog.close();
+      }
+    }
+  });
+
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      closeRowMenu();
+      document.querySelectorAll('details.row-menu[open]').forEach(menu => { menu.open = false; });
+    }
+  });
+  document.addEventListener('scroll', closeRowMenu, true);
+  addEventListener('resize', closeRowMenu);
+
+  // 1b. Node Contact Floating Popovers ([data-node-contact])
+  document.querySelectorAll('[data-node-contact]').forEach(trigger => {
+    const detail = document.getElementById(trigger.getAttribute('popovertarget') || '');
+    if (!detail) return;
+    const native = typeof detail.showPopover === 'function';
+    let pinned = false;
+    let timer = null;
+    const isOpen = () => (native ? detail.matches(':popover-open') : detail.classList.contains('is-open'));
+    const position = () => {
+      const anchor = trigger.getBoundingClientRect();
+      const box = detail.getBoundingClientRect();
+      const left = Math.max(12, Math.min(anchor.left, innerWidth - box.width - 12));
+      const below = anchor.bottom + 6;
+      const top = below + box.height <= innerHeight - 12 ? below : anchor.top - box.height - 6;
+      detail.style.left = `${left}px`;
+      detail.style.top = `${Math.max(12, Math.min(top, innerHeight - box.height - 12))}px`;
+    };
+    const show = pin => {
+      clearTimeout(timer);
+      if (pin) pinned = true;
+      if (!isOpen()) {
+        if (native) detail.showPopover();
+        if (!native) detail.classList.add('is-open');
+      }
+      position();
+    };
+    const hide = () => {
+      clearTimeout(timer);
+      pinned = false;
+      if (!isOpen()) return;
+      if (native) detail.hidePopover();
+      if (!native) detail.classList.remove('is-open');
+    };
+    const scheduleHide = () => {
+      if (pinned) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (!pinned && !detail.matches(':hover') && !trigger.matches(':hover')) hide();
+      }, 200);
+    };
+    trigger.removeAttribute('popovertarget');
+    trigger.addEventListener('pointerenter', e => { if (e.pointerType !== 'touch') show(false); });
+    trigger.addEventListener('pointerleave', scheduleHide);
+    trigger.addEventListener('click', e => { e.stopPropagation(); if (isOpen() && pinned) { hide(); return; } show(true); });
+    detail.addEventListener('pointerenter', () => clearTimeout(timer));
+    detail.addEventListener('pointerleave', scheduleHide);
+    document.addEventListener('click', e => { if (isOpen() && !detail.contains(e.target) && !trigger.contains(e.target)) hide(); });
+    document.addEventListener('scroll', () => { if (isOpen()) hide(); }, true);
+  });
+
+  // 1c. Transitional Auto-Refresh ([data-auto-refresh])
+  const refreshTarget = document.querySelector('[data-auto-refresh]');
+  if (refreshTarget) {
+    const intervalMs = Math.max(2000, parseInt(refreshTarget.dataset.autoRefresh || '3000', 10) || 3000);
+    setInterval(() => {
+      if (document.hidden || activeRowMenu || document.querySelector('dialog[open]')) return;
+      const activeTag = document.activeElement?.tagName;
+      if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return;
+      location.reload();
+    }, intervalMs);
+  }
+
+  // 2. Section Tabs ([data-tab-group] + [data-tab-target], supports ?tab=<name>)
+  const queryTab = new URLSearchParams(location.search).get('tab');
+  document.querySelectorAll('[data-tab-group]').forEach(bar => {
+    const group = bar.dataset.tabGroup;
+    const buttons = [...bar.querySelectorAll('[data-tab-target]')];
+    const panes = [...document.querySelectorAll(`[data-tab-pane="${group}"]`)];
+    const activate = targetName => {
+      buttons.forEach(btn => {
+        const active = btn.dataset.tabTarget === targetName;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-selected', String(active));
+      });
+      panes.forEach(pane => {
+        pane.hidden = pane.dataset.paneName !== targetName;
+      });
+    };
+    buttons.forEach(btn => btn.addEventListener('click', () => activate(btn.dataset.tabTarget)));
+    if (queryTab && buttons.some(btn => btn.dataset.tabTarget === queryTab)) {
+      activate(queryTab);
+    }
+  });
+
+  // 3. Instant Table Filter & Sort ([data-filter-root])
+  document.querySelectorAll('[data-filter-root]').forEach(root => {
+    const search = root.querySelector('[data-filter-search]');
+    const stateSel = root.querySelector('[data-filter-state]');
+    const nodeSel = root.querySelector('[data-filter-node]');
+    const engineSel = root.querySelector('[data-filter-engine]');
+    const sortSel = root.querySelector('[data-filter-sort]');
+    const countEl = root.querySelector('[data-filter-count]');
+    const tagPills = [...root.querySelectorAll('[data-filter-tag]')];
+    const rows = [...root.querySelectorAll('[data-filter-row]')];
+    const tbody = rows[0]?.parentElement;
+    rows.forEach((r, idx) => { r.dataset.origIdx = String(idx); });
+    const stateRank = { running: 0, fenced: 1, stopped: 2 };
+    let activeTag = '';
+
+    const apply = () => {
+      const q = (search?.value || '').trim().toLowerCase();
+      const st = stateSel?.value || '';
+      const nd = nodeSel?.value || '';
+      const eng = engineSel?.value || '';
+      const sortMode = sortSel?.value || '';
+      if (tbody && sortSel) {
+        const sorted = [...rows].sort((a, b) => {
+          if (sortMode === 'status') {
+            const diff = (stateRank[a.dataset.state] ?? 9) - (stateRank[b.dataset.state] ?? 9);
+            if (diff !== 0) return diff;
+            return (a.dataset.label || '').localeCompare(b.dataset.label || '', 'zh-CN');
+          }
+          if (sortMode === 'name') return (a.dataset.label || '').localeCompare(b.dataset.label || '', 'zh-CN');
+          if (sortMode === 'node') return (a.dataset.nodeLabel || '').localeCompare(b.dataset.nodeLabel || '', 'zh-CN');
+          return Number(a.dataset.origIdx) - Number(b.dataset.origIdx);
+        });
+        sorted.forEach(r => tbody.appendChild(r));
+      }
+      let visible = 0;
+      rows.forEach(row => {
+        const text = (row.dataset.search || '').toLowerCase();
+        const rowState = row.dataset.state || '';
+        const rowNode = row.dataset.node || '';
+        const rowEngine = row.dataset.engine || '';
+        const rowTags = (row.dataset.tags || '').split(',').filter(Boolean);
+        const okQ = !q || text.includes(q);
+        const okState = !st || rowState === st;
+        const okNode = !nd || rowNode === nd;
+        const okEngine = !eng || rowEngine === eng;
+        const okTag = !activeTag || (activeTag === '__untagged__' ? rowTags.length === 0 : rowTags.includes(activeTag));
+        const show = okQ && okState && okNode && okEngine && okTag;
+        row.hidden = !show;
+        if (show) visible++;
+      });
+      if (countEl) countEl.textContent = `显示 ${visible} / ${rows.length} 项`;
+    };
+
+    search?.addEventListener('input', apply);
+    stateSel?.addEventListener('change', apply);
+    nodeSel?.addEventListener('change', apply);
+    engineSel?.addEventListener('change', apply);
+    sortSel?.addEventListener('change', apply);
+    tagPills.forEach(pill => pill.addEventListener('click', () => {
+      const val = pill.dataset.filterTag || '';
+      activeTag = activeTag === val ? '' : val;
+      tagPills.forEach(p => p.classList.toggle('active', (p.dataset.filterTag || '') === activeTag));
+      apply();
+    }));
+    apply();
+  });
+
+  // 4. Copy to clipboard ([data-copy-text] or [data-copy-target])
+  document.addEventListener('click', async event => {
+    const btn = event.target?.closest?.('[data-copy-text], [data-copy-target]');
+    if (!btn || !navigator.clipboard) return;
+    const targetEl = btn.dataset.copyTarget ? document.getElementById(btn.dataset.copyTarget) : null;
+    const text = btn.dataset.copyText || targetEl?.textContent || '';
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text.trim());
+      const prev = btn.textContent;
+      btn.textContent = '已复制';
+      setTimeout(() => { btn.textContent = prev; }, 1400);
+    } catch {
+      // Clipboard API unavailable on insecure non-localhost context.
+    }
+  });
+
+  // 5. Drag & Drop .bpbundle file input ([data-dropzone])
+  document.querySelectorAll('[data-dropzone]').forEach(zone => {
+    const input = zone.querySelector('input[type="file"]');
+    const label = zone.querySelector('[data-dropzone-label]');
+    if (!input) return;
+    const updateLabel = () => {
+      const file = input.files?.[0];
+      if (file && label) {
+        const mib = (file.size / (1024 * 1024)).toFixed(2);
+        label.textContent = `已选择：${file.name} (${mib} MiB)`;
+      }
+    };
+    zone.addEventListener('click', e => {
+      if (e.target !== input) input.click();
+    });
+    zone.addEventListener('dragover', e => { e.preventDefault(); zone.classList.add('dragover'); });
+    zone.addEventListener('dragleave', () => zone.classList.remove('dragover'));
+    zone.addEventListener('drop', e => {
+      e.preventDefault();
+      zone.classList.remove('dragover');
+      if (e.dataTransfer?.files?.length) {
+        input.files = e.dataTransfer.files;
+        updateLabel();
+      }
+    });
+    input.addEventListener('change', updateLabel);
+  });
+
+  // 6. Cmd+K / Ctrl+K Quick Jump Palette
+  const cmdTrigger = document.querySelector('[data-cmd-open]');
+  const cmdDialog = document.getElementById('bp-cmd-dialog');
+  if (cmdTrigger && cmdDialog && typeof cmdDialog.showModal === 'function') {
+    cmdTrigger.hidden = false;
+    const cmdInput = cmdDialog.querySelector('[data-cmd-input]');
+    const cmdList = cmdDialog.querySelector('[data-cmd-results]');
+    const items = [];
+    document.querySelectorAll('.sidebar-nav a.tab-item').forEach(a => {
+      items.push({title: a.textContent.trim(), sub: '导航菜单', href: a.getAttribute('href')});
+    });
+    document.querySelectorAll('[data-cmd-link]').forEach(a => {
+      items.push({title: a.dataset.cmdTitle || a.textContent.trim(), sub: a.dataset.cmdSub || '实例直达', href: a.getAttribute('href')});
+    });
+    const renderItems = q => {
+      const needle = q.trim().toLowerCase();
+      cmdList.replaceChildren();
+      items.filter(it => !needle || it.title.toLowerCase().includes(needle) || it.sub.toLowerCase().includes(needle))
+        .slice(0, 20)
+        .forEach(it => {
+          const link = document.createElement('a');
+          link.className = 'button cmd-item';
+          link.href = it.href;
+          const left = document.createElement('strong');
+          left.textContent = it.title;
+          const right = document.createElement('small');
+          right.className = 'cell-sub';
+          right.textContent = it.sub;
+          link.append(left, right);
+          cmdList.append(link);
+        });
+    };
+    const openCmd = () => {
+      renderItems('');
+      if (!cmdDialog.open) cmdDialog.showModal();
+      if (cmdInput) { cmdInput.value = ''; cmdInput.focus(); }
+    };
+    cmdTrigger.addEventListener('click', openCmd);
+    cmdInput?.addEventListener('input', () => renderItems(cmdInput.value));
+    document.addEventListener('keydown', e => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        openCmd();
+      }
+    });
+  }
+
+  // 7. Live Palette / Theme Radio Preview
+  document.querySelectorAll('input[name="palette"]').forEach(radio => {
+    radio.addEventListener('change', () => {
+      if (radio.checked) document.documentElement.dataset.palette = radio.value;
+    });
+  });
+  document.querySelectorAll('input[name="theme"]').forEach(radio => {
+    radio.addEventListener('change', () => {
+      if (radio.checked) document.documentElement.dataset.theme = radio.value;
+    });
+  });
+
+  // 8. Visual Add-Node Command & Unit Generator Wizard ([data-node-wizard])
+  document.querySelectorAll('[data-node-wizard]').forEach(wiz => {
+    const centerOrigin = wiz.dataset.centerOrigin || location.origin;
+    const defaultMTLS = `https://${new URL(centerOrigin, location.origin).hostname}:29900`;
+    const modeRadios = [...wiz.querySelectorAll('[data-wiz-mode]')];
+    const displayRadios = [...wiz.querySelectorAll('[data-wiz-display]')];
+    const privRadios = [...wiz.querySelectorAll('[data-wiz-priv]')];
+    const privWrap = wiz.querySelector('[data-wiz-priv-wrap]');
+    const pathGrid = wiz.querySelector('[data-wiz-path-grid]');
+    const installWrap = wiz.querySelector('[data-wiz-install-wrap]');
+    const installDirInput = wiz.querySelector('[data-wiz-install-dir]');
+    const dirLabel = wiz.querySelector('[data-wiz-dir-label]');
+    const pathHint = wiz.querySelector('[data-wiz-path-hint]');
+    const nameInput = wiz.querySelector('[data-wiz-name]');
+    const ingressSel = wiz.querySelector('[data-wiz-ingress]');
+    const domainInput = wiz.querySelector('[data-wiz-domain]');
+    const mtlsInput = wiz.querySelector('[data-wiz-mtls]');
+    const tokenInput = wiz.querySelector('[data-wiz-token]');
+    const dirInput = wiz.querySelector('[data-wiz-dir]');
+    const replaceChk = wiz.querySelector('[data-wiz-replace]');
+    const advSummary = wiz.querySelector('[data-wiz-advanced-summary]');
+    const badgeEl = wiz.querySelector('[data-wiz-tier-badge]');
+    const outEl = wiz.querySelector('[data-wiz-output]');
+    const tabBtns = [...wiz.querySelectorAll('[data-wiz-tab]')];
+    const dlBtn = wiz.querySelector('[data-wiz-download]');
+    const dlLabel = wiz.querySelector('[data-wiz-download-label]');
+    const followupBox = wiz.querySelector('[data-wiz-followup]');
+    const followupTitle = wiz.querySelector('[data-wiz-followup-title]');
+    const followupOut = wiz.querySelector('[data-wiz-followup-output]');
+    const noteEl = wiz.querySelector('[data-wiz-note]');
+    if (mtlsInput && !mtlsInput.value) mtlsInput.value = defaultMTLS;
+
+    const IMAGE_PREFIX = 'ghcr.io/noticeping';
+    const RELEASE_BASE = 'https://github.com/noticeping/browser-platform/releases/latest/download';
+    const defaultDirs = {
+      docker: '/var/lib/bp-node',
+      aio: './bp-node-data',
+      'native:nonroot': '$HOME/bp-node',
+      'native:root': '/var/lib/bp-node'
+    };
+    const dirState = { ...defaultDirs };
+    let activeTab = 'primary';
+    let lastDownload = { filename: '', mime: 'text/plain;charset=utf-8', content: '' };
+
+    const checkedValue = (radios, fallback) => {
+      const hit = radios.find(el => el.checked);
+      return hit ? hit.value : fallback;
+    };
+    const trimSlash = raw => {
+      const v = (raw || '').trim();
+      if (!v || v === '/') return v;
+      return v.replace(/\/+$/, '');
+    };
+    const toSystemdUserPath = raw => {
+      const v = trimSlash(raw) || '$HOME/bp-node';
+      if (v === '$HOME' || v === '${HOME}' || v === '~') return '%h';
+      if (v.startsWith('$HOME/')) return '%h/' + v.slice(6);
+      if (v.startsWith('${HOME}/')) return '%h/' + v.slice(8);
+      if (v.startsWith('~/')) return '%h/' + v.slice(2);
+      return v;
+    };
+    const currentDirKey = () => {
+      const mode = checkedValue(modeRadios, 'docker');
+      return mode === 'native' ? `native:${checkedValue(privRadios, 'nonroot')}` : mode;
+    };
+    const setTab = tab => {
+      activeTab = tab;
+      tabBtns.forEach(btn => {
+        const active = btn.dataset.wizTab === tab;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-selected', String(active));
+      });
+    };
+    const slugContainer = raw => {
+      const cleaned = raw.toLowerCase().replace(/[^a-z0-9_.-]+/g, '-').replace(/^-+|-+$/g, '');
+      return cleaned || 'bp-node';
+    };
+
+    const syncPathFields = () => {
+      const mode = checkedValue(modeRadios, 'docker');
+      const priv = checkedValue(privRadios, 'nonroot');
+      const key = currentDirKey();
+      const isNativeRoot = mode === 'native' && priv === 'root';
+      if (privWrap) privWrap.hidden = mode !== 'native';
+      if (installWrap) installWrap.hidden = !isNativeRoot;
+      if (pathGrid) pathGrid.classList.toggle('is-three-col', isNativeRoot);
+      if (dirInput) {
+        dirInput.value = dirState[key] ?? defaultDirs[key] ?? '/var/lib/bp-node';
+        dirInput.placeholder = defaultDirs[key] || '/var/lib/bp-node';
+      }
+      if (dirLabel) {
+        if (mode === 'native' && priv === 'nonroot') {
+          dirLabel.innerHTML = '部署根目录（<code>$BP_ROOT</code>，可改为任意有权限目录）';
+        } else if (isNativeRoot) {
+          dirLabel.innerHTML = '数据目录（<code>--dir</code>）';
+        } else {
+          dirLabel.innerHTML = '宿主机数据目录（映射到容器 <code>/data</code>）';
+        }
+      }
+      if (pathHint) {
+        if (mode === 'docker') {
+          pathHint.textContent = '所有 SQLite、密钥、胶囊与浏览器内核统一落在宿主机该目录，并透传至 BP_HOST_DATA_DIR（需本地盘，不支持 NFS/SMB）。';
+        } else if (mode === 'aio') {
+          pathHint.textContent = '单容器全部数据与内核收敛于此目录，免挂 docker.sock（需本地盘，不支持 NFS/SMB）。';
+        } else if (priv === 'nonroot') {
+          pathHint.textContent = '二进制、数据、日志与临时文件全部收敛在 $BP_ROOT/{bin,data,logs,tmp}，全程无需 sudo（需本地盘，不支持 NFS/SMB）。';
+        } else {
+          pathHint.textContent = '二进制安装至 <程序安装目录>/bin，状态与内核存于数据目录；若想单目录收敛，可填同一父目录（如 /srv/bp-node 与 /srv/bp-node/data）。';
+        }
+      }
+    };
+
+    const setDownload = (filename, mime, content) => {
+      lastDownload = { filename, mime, content };
+      if (dlBtn) dlBtn.hidden = !filename;
+      if (dlLabel && filename) dlLabel.textContent = `下载 ${filename}`;
+    };
+
+    const renderCmd = () => {
+      const mode = checkedValue(modeRadios, 'docker');
+      const display = checkedValue(displayRadios, 'xvnc');
+      const priv = checkedValue(privRadios, 'nonroot');
+      const nodeName = (nameInput?.value || 'edge-node-01').trim();
+      const containerName = slugContainer(nodeName);
+      const ingress = ingressSel?.value || 'tunnel';
+      const domain = (domainInput?.value || 'https://node01.example.com').trim();
+      const mtlsURL = (mtlsInput?.value || defaultMTLS).trim();
+      const token = (tokenInput?.value || 'bpenroll1.<请先点击第1步签发>').trim();
+      const dataDir = trimSlash(dirInput?.value) || defaultDirs[currentDirKey()] || '/var/lib/bp-node';
+      const installDir = trimSlash(installDirInput?.value) || '/opt/bp-v3';
+      const replaceFlag = replaceChk?.checked ? ' --replace-center' : '';
+      const mtlsFlag = mtlsURL ? ` --mtls-url ${mtlsURL}` : '';
+      const nodeOrigin = ingress === 'direct' ? domain : 'http://127.0.0.1:17980';
+      const portBind = ingress === 'direct' ? '17980:17980' : '127.0.0.1:17980:17980';
+      if (domainInput) domainInput.disabled = ingress !== 'direct';
+
+      if (advSummary) {
+        const flags = [];
+        if (ingress === 'direct') flags.push(`预配直连 (${domain})`);
+        if (mtlsURL && mtlsURL !== defaultMTLS) flags.push(`mTLS: ${mtlsURL}`);
+        if (replaceChk?.checked) flags.push('换绑旧中心');
+        advSummary.textContent = flags.length
+          ? `已修改：${flags.join(' · ')}`
+          : '默认通过中心转发看屏（免节点域名与公网端口，接入后随时可在「节点管理」修改）';
+      }
+
+      const labels = mode === 'native'
+        ? (priv === 'root'
+            ? { primary: '直接后台启动 (nohup · 临时)', secondary: 'bp-node.service (systemd 系统服务 · 推荐)' }
+            : { primary: '直接后台启动 (nohup · 临时)', secondary: 'bp-node.service (systemd --user · 推荐)' })
+        : { primary: 'docker run 命令', secondary: 'compose.yaml' };
+      tabBtns.forEach(btn => {
+        btn.textContent = labels[btn.dataset.wizTab] || btn.textContent;
+      });
+
+      if (badgeEl) {
+        if (mode === 'docker') {
+          badgeEl.className = 'badge success';
+          badgeEl.textContent = 'Tier 1 · 内核级 Docker 内部隔离网段 + 独立 Relay 防漏强隔离';
+        } else if (mode === 'aio') {
+          badgeEl.className = 'badge warning';
+          badgeEl.textContent = 'Tier 2 · 单容器一体包应用层代理沙箱（免挂 docker.sock）';
+        } else if (priv === 'root') {
+          badgeEl.className = 'badge warning';
+          badgeEl.textContent = 'Tier 2 · 宿主机原生 Root 部署（支持自定义安装目录与 systemd）';
+        } else {
+          badgeEl.className = 'badge warning';
+          badgeEl.textContent = 'Tier 2 · 宿主机原生非 Root 部署（单目录收敛，免 sudo）';
+        }
+      }
+
+      setDownload('', 'text/plain;charset=utf-8', '');
+      if (followupBox) followupBox.hidden = true;
+      if (noteEl) { noteEl.hidden = true; noteEl.textContent = ''; }
+      if (!outEl) return;
+
+      const enrollTail = `--center ${centerOrigin}${mtlsFlag} --token ${token}${replaceFlag}`;
+
+      if (mode === 'aio') {
+        const aioTag = display === 'selkies' ? 'v3-selkies' : 'v3-xvnc';
+        const image = `${IMAGE_PREFIX}/bp-node-aio:${aioTag}`;
+        if (activeTab === 'secondary') {
+          const yaml = [
+            'services:',
+            '  bp-node:',
+            `    image: ${image}`,
+            `    container_name: ${containerName}`,
+            '    restart: unless-stopped',
+            '    shm_size: 1gb',
+            '    ports:',
+            `      - "${portBind}"`,
+            '    volumes:',
+            `      - ${dataDir}:/data`,
+            '    command:',
+            '      - serve',
+            '      - --dir',
+            '      - /data',
+            '      - --listen',
+            '      - 0.0.0.0:17980',
+            '      - --origin',
+            `      - ${nodeOrigin}`,
+            '      - --backend',
+            '      - native'
+          ].join('\n');
+          outEl.textContent = yaml;
+          setDownload('compose.yaml', 'text/yaml;charset=utf-8', yaml);
+          if (followupBox && followupOut) {
+            followupBox.hidden = false;
+            if (followupTitle) followupTitle.textContent = '下载或保存为 compose.yaml 后，在同目录执行启动与一次性注册：';
+            followupOut.textContent = [
+              'docker compose up -d',
+              `docker compose exec bp-node bp-node enroll --dir /data --name "${nodeName}" \\`,
+              `  ${enrollTail}`
+            ].join('\n');
+          }
+          return;
+        }
+        outEl.textContent = [
+          `docker run -d --name ${containerName} --restart unless-stopped --shm-size=1g \\`,
+          `  -p ${portBind} -v ${dataDir}:/data \\`,
+          `  ${image} \\`,
+          `  serve --dir /data --listen 0.0.0.0:17980 --origin ${nodeOrigin} --backend native`,
+          `docker exec ${containerName} bp-node enroll --dir /data --name "${nodeName}" \\`,
+          `  ${enrollTail}`
+        ].join('\n');
+        return;
+      }
+
+      if (mode === 'native') {
+        if (priv === 'nonroot') {
+          const rootDir = dataDir || '$HOME/bp-node';
+          if (activeTab === 'secondary') {
+            const unitRoot = toSystemdUserPath(rootDir);
+            const envLines = display === 'selkies'
+              ? [
+                  `Environment=BP_SELKIES_LAUNCHER=${unitRoot}/bin/bp-selkies`,
+                  `Environment=BP_SELKIES_BIN=${unitRoot}/selkies/bin/selkies`
+                ]
+              : [
+                  `Environment=BP_XVNC_LAUNCHER=${unitRoot}/bin/bp-display`,
+                  `Environment=BP_NOVNC_DIR=${unitRoot}/novnc`
+                ];
+            const serviceText = [
+              '[Unit]',
+              `Description=Browser Platform Node (${nodeName})`,
+              'After=network-online.target',
+              '',
+              '[Service]',
+              'Type=simple',
+              `Environment=TMPDIR=${unitRoot}/tmp`,
+              ...envLines,
+              'Environment=BP_WAIT_DISPLAY_SOCKET=1',
+              `ExecStart=${unitRoot}/bin/bp-node serve --dir ${unitRoot}/data --listen 127.0.0.1:17980 --origin ${nodeOrigin} --backend native`,
+              'Restart=on-failure',
+              'RestartSec=3',
+              '',
+              '[Install]',
+              'WantedBy=default.target'
+            ].join('\n');
+            outEl.textContent = serviceText;
+            setDownload('bp-node.service', 'text/plain;charset=utf-8', serviceText);
+            if (followupBox && followupOut) {
+              followupBox.hidden = false;
+              if (followupTitle) followupTitle.textContent = '下载或保存为 bp-node.service 后，在普通用户下启用用户级常驻服务并注册：';
+              followupOut.textContent = [
+                `export BP_ROOT="${rootDir}"`,
+                'mkdir -p "$BP_ROOT"/{bin,data,novnc,logs,tmp} ~/.config/systemd/user',
+                'ARCH=$(uname -m | sed \'s/x86_64/amd64/;s/aarch64/arm64/\')',
+                `curl -fsSL "${RELEASE_BASE}/bp-node-linux-\${ARCH}.tar.gz" | tar -xz -C "$BP_ROOT/bin"`,
+                'chmod +x "$BP_ROOT/bin/bp-node" "$BP_ROOT/bin/"bp-*',
+                'cp bp-node.service ~/.config/systemd/user/bp-node.service',
+                'systemctl --user daemon-reload && systemctl --user enable --now bp-node',
+                '',
+                '# 等待 1 秒后执行一次性注册',
+                `sleep 1 && "$BP_ROOT/bin/bp-node" enroll --dir "$BP_ROOT/data" --name "${nodeName}" \\`,
+                `  ${enrollTail}`
+              ].join('\n');
+            }
+          } else {
+            const launcherEnvLines = display === 'selkies'
+              ? [
+                  'BP_SELKIES_LAUNCHER="$BP_ROOT/bin/bp-selkies" \\',
+                  'BP_SELKIES_BIN="${BP_SELKIES_BIN:-$BP_ROOT/selkies/bin/selkies}" \\'
+                ]
+              : [
+                  'BP_XVNC_LAUNCHER="$BP_ROOT/bin/bp-display" \\',
+                  'BP_NOVNC_DIR="${BP_NOVNC_DIR:-$BP_ROOT/novnc}" \\'
+                ];
+            const prepHint = display === 'selkies'
+              ? '# 若系统未装 /opt/selkies，需将 selkies 目录放至 $BP_ROOT/selkies（或改指现有路径）'
+              : '# 若宿主机已有 /usr/share/novnc 可直接复用，或将 noVNC 静态文件放进 $BP_ROOT/novnc';
+            outEl.textContent = [
+              `export BP_ROOT="${rootDir}"`,
+              'mkdir -p "$BP_ROOT"/{bin,data,novnc,logs,tmp}',
+              'ARCH=$(uname -m | sed \'s/x86_64/amd64/;s/aarch64/arm64/\')',
+              `curl -fsSL "${RELEASE_BASE}/bp-node-linux-\${ARCH}.tar.gz" | tar -xz -C "$BP_ROOT/bin"`,
+              prepHint,
+              'chmod +x "$BP_ROOT/bin/bp-node" "$BP_ROOT/bin/"bp-*',
+              '',
+              '# 后台启动节点（全部数据、SQLite、密钥与浏览器内核收敛在 $BP_ROOT/data，无需 root）',
+              'TMPDIR="$BP_ROOT/tmp" \\',
+              ...launcherEnvLines,
+              'BP_WAIT_DISPLAY_SOCKET=1 \\',
+              'nohup "$BP_ROOT/bin/bp-node" serve \\',
+              '  --dir "$BP_ROOT/data" \\',
+              '  --listen 127.0.0.1:17980 \\',
+              `  --origin ${nodeOrigin} \\`,
+              '  --backend native > "$BP_ROOT/logs/bp-node.log" 2>&1 &',
+              '',
+              '# 等待 1 秒后执行一次性注册',
+              `sleep 1 && "$BP_ROOT/bin/bp-node" enroll --dir "$BP_ROOT/data" --name "${nodeName}" \\`,
+              `  ${enrollTail}`
+            ].join('\n');
+          }
+          if (noteEl) {
+            noteEl.hidden = false;
+            noteEl.innerHTML = '<div><strong>非 Root / 单目录部署要点：</strong>'
+              + '① <code>bp-node</code> 与浏览器引擎（默认 <code>--no-sandbox</code>）均无需 root，所有状态收敛在 <code>$BP_ROOT/data</code>（需本地盘，不支持 NFS/SMB）；'
+              + '② 若宿主机未预装 <code>Xvnc</code> / <code>openbox</code> 或缺共享库且无 <code>sudo</code>，可用 <code>apt download &lt;pkg&gt; &amp;&amp; dpkg-deb -x *.deb "$BP_ROOT/sysroot"</code> 解压到自有目录，启动前附加 <code>PATH</code> 与 <code>LD_LIBRARY_PATH</code>；'
+              + '③ 使用 <code>systemd --user</code> 时，如需退出 SSH 后持续运行，需开启用户 linger（<code>loginctl enable-linger "$USER"</code>）或改用 <code>nohup</code> / <code>tmux</code>（唯一系统前提为可写 <code>/tmp/.X11-unix</code>）。</div>';
+          }
+          return;
+        }
+
+        // mode === 'native' && priv === 'root'
+        const binDir = `${installDir}/bin`;
+        if (activeTab === 'secondary') {
+          const envLines = display === 'selkies'
+            ? [
+                `Environment=BP_SELKIES_LAUNCHER=${binDir}/bp-selkies`,
+                'Environment=BP_SELKIES_BIN=/opt/selkies/bin/selkies'
+              ]
+            : [
+                `Environment=BP_XVNC_LAUNCHER=${binDir}/bp-display`,
+                'Environment=BP_NOVNC_DIR=/usr/share/novnc'
+              ];
+          const serviceText = [
+            '[Unit]',
+            `Description=Browser Platform Node (${nodeName})`,
+            'After=network-online.target',
+            'Wants=network-online.target',
+            '',
+            '[Service]',
+            'Type=simple',
+            ...envLines,
+            'Environment=BP_WAIT_DISPLAY_SOCKET=1',
+            `ExecStart=${binDir}/bp-node serve --dir ${dataDir} --listen 127.0.0.1:17980 --origin ${nodeOrigin} --backend native`,
+            'Restart=on-failure',
+            'RestartSec=3',
+            'LimitNOFILE=65536',
+            '',
+            '[Install]',
+            'WantedBy=multi-user.target'
+          ].join('\n');
+          outEl.textContent = serviceText;
+          setDownload('bp-node.service', 'text/plain;charset=utf-8', serviceText);
+          if (followupBox && followupOut) {
+            followupBox.hidden = false;
+            if (followupTitle) followupTitle.textContent = '下载或保存为 bp-node.service 后，按顺序安装系统依赖、启用服务并执行注册：';
+            followupOut.textContent = [
+              'ARCH=$(uname -m | sed \'s/x86_64/amd64/;s/aarch64/arm64/\')',
+              `sudo install -d -m 755 "${binDir}" "${dataDir}"`,
+              `curl -fsSL "${RELEASE_BASE}/bp-node-linux-\${ARCH}.tar.gz" | sudo tar -xz -C "${binDir}"`,
+              `sudo "${binDir}/install-node.sh" --display ${display} --bin-dir "${binDir}"`,
+              'sudo install -m 644 bp-node.service /etc/systemd/system/bp-node.service',
+              'sudo systemctl daemon-reload && sudo systemctl enable --now bp-node',
+              '',
+              '# 等待 1 秒后执行一次性注册',
+              `sleep 1 && "${binDir}/bp-node" enroll --dir "${dataDir}" --name "${nodeName}" \\`,
+              `  ${enrollTail}`
+            ].join('\n');
+          }
+          return;
+        }
+        const launcherEnv = display === 'selkies'
+          ? `BP_SELKIES_LAUNCHER="${binDir}/bp-selkies" BP_SELKIES_BIN=/opt/selkies/bin/selkies`
+          : `BP_XVNC_LAUNCHER="${binDir}/bp-display" BP_NOVNC_DIR=/usr/share/novnc`;
+        outEl.textContent = [
+          'ARCH=$(uname -m | sed \'s/x86_64/amd64/;s/aarch64/arm64/\')',
+          `sudo install -d -m 755 "${binDir}" "${dataDir}"`,
+          `curl -fsSL "${RELEASE_BASE}/bp-node-linux-\${ARCH}.tar.gz" | sudo tar -xz -C "${binDir}"`,
+          `sudo "${binDir}/install-node.sh" --display ${display} --bin-dir "${binDir}"`,
+          `${launcherEnv} BP_WAIT_DISPLAY_SOCKET=1 \\`,
+          `  nohup "${binDir}/bp-node" serve --dir "${dataDir}" --listen 127.0.0.1:17980 --origin ${nodeOrigin} --backend native > "${dataDir}/bp-node.log" 2>&1 &`,
+          `sleep 1 && "${binDir}/bp-node" enroll --dir "${dataDir}" --name "${nodeName}" \\`,
+          `  ${enrollTail}`
+        ].join('\n');
+        return;
+      }
+
+      // mode === 'docker' (DooD Tier 1)
+      const workerKey = display === 'selkies' ? 'BP_DOCKER_WORKER_IMAGE_SELKIES' : 'BP_DOCKER_WORKER_IMAGE_XVNC';
+      const workerImg = display === 'selkies'
+        ? `${IMAGE_PREFIX}/bp-worker:v3-selkies`
+        : `${IMAGE_PREFIX}/bp-worker:v3-xvnc`;
+      if (activeTab === 'secondary') {
+        const yaml = [
+          'services:',
+          '  bp-node:',
+          `    image: ${IMAGE_PREFIX}/bp-node:v3`,
+          `    container_name: ${containerName}`,
+          '    restart: unless-stopped',
+          '    ports:',
+          `      - "${portBind}"`,
+          '    volumes:',
+          `      - ${dataDir}:/data`,
+          '      - /var/run/docker.sock:/var/run/docker.sock',
+          '    environment:',
+          `      BP_HOST_DATA_DIR: ${dataDir}`,
+          `      BP_DOCKER_RELAY_IMAGE: ${IMAGE_PREFIX}/bp-relay:v3`,
+          `      ${workerKey}: ${workerImg}`,
+          '      BP_WAIT_DISPLAY_SOCKET: "1"',
+          '    command:',
+          '      - serve',
+          '      - --dir',
+          '      - /data',
+          '      - --listen',
+          '      - 0.0.0.0:17980',
+          '      - --origin',
+          `      - ${nodeOrigin}`,
+          '      - --backend',
+          '      - docker'
+        ].join('\n');
+        outEl.textContent = yaml;
+        setDownload('compose.yaml', 'text/yaml;charset=utf-8', yaml);
+        if (followupBox && followupOut) {
+          followupBox.hidden = false;
+          if (followupTitle) followupTitle.textContent = '下载或保存为 compose.yaml 后，在同目录执行启动与一次性注册：';
+          followupOut.textContent = [
+            'docker compose up -d',
+            `docker compose exec bp-node bp-node enroll --dir /data --name "${nodeName}" \\`,
+            `  ${enrollTail}`
+          ].join('\n');
+        }
+        return;
+      }
+      outEl.textContent = [
+        `docker run -d --name ${containerName} --restart unless-stopped \\`,
+        `  -p ${portBind} \\`,
+        `  -v ${dataDir}:/data \\`,
+        '  -v /var/run/docker.sock:/var/run/docker.sock \\',
+        `  -e BP_HOST_DATA_DIR=${dataDir} \\`,
+        `  -e BP_DOCKER_RELAY_IMAGE=${IMAGE_PREFIX}/bp-relay:v3 \\`,
+        `  -e ${workerKey}=${workerImg} \\`,
+        '  -e BP_WAIT_DISPLAY_SOCKET=1 \\',
+        `  ${IMAGE_PREFIX}/bp-node:v3 \\`,
+        `  serve --dir /data --listen 0.0.0.0:17980 --origin ${nodeOrigin} --backend docker`,
+        `docker exec ${containerName} bp-node enroll --dir /data --name "${nodeName}" \\`,
+        `  ${enrollTail}`
+      ].join('\n');
+    };
+
+    modeRadios.forEach(radio => radio.addEventListener('change', () => {
+      syncPathFields();
+      renderCmd();
+    }));
+    privRadios.forEach(radio => radio.addEventListener('change', () => {
+      syncPathFields();
+      renderCmd();
+    }));
+    displayRadios.forEach(radio => radio.addEventListener('change', renderCmd));
+    dirInput?.addEventListener('input', () => {
+      dirState[currentDirKey()] = dirInput.value;
+      renderCmd();
+    });
+    tabBtns.forEach(btn => btn.addEventListener('click', () => {
+      setTab(btn.dataset.wizTab || 'primary');
+      renderCmd();
+    }));
+    dlBtn?.addEventListener('click', () => {
+      if (!lastDownload.filename || !lastDownload.content) return;
+      const blob = new Blob([lastDownload.content + '\n'], { type: lastDownload.mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = lastDownload.filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
+    [installDirInput, nameInput, ingressSel, domainInput, mtlsInput, tokenInput, replaceChk].forEach(el => {
+      el?.addEventListener('input', renderCmd);
+      el?.addEventListener('change', renderCmd);
+    });
+    syncPathFields();
+    renderCmd();
+  });
+
+  // 9. Interactive Token Scope & Expiry Pickers ([data-scope-picker])
+  document.querySelectorAll('[data-scope-picker]').forEach(picker => {
+    const modeSel = picker.querySelector('[data-scope-mode]');
+    const panels = [...picker.querySelectorAll('[data-scope-panel]')];
+    const syncScope = () => {
+      const mode = modeSel?.value || 'all';
+      panels.forEach(panel => { panel.hidden = panel.dataset.scopePanel !== mode; });
+    };
+    modeSel?.addEventListener('change', syncScope);
+    syncScope();
+    const tagInput = picker.querySelector('[data-scope-tags-input]');
+    picker.querySelectorAll('[data-add-tag]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (!tagInput) return;
+        const tag = btn.dataset.addTag || '';
+        const list = tagInput.value.split(',').map(v => v.trim()).filter(Boolean);
+        if (tag && !list.includes(tag)) list.push(tag);
+        tagInput.value = list.join(', ');
+      });
+    });
+    const expSel = picker.querySelector('[data-expiry-mode]');
+    const expWrap = picker.querySelector('[data-expiry-date-wrap]');
+    const syncExpiry = () => {
+      if (!expWrap || !expSel) return;
+      expWrap.hidden = expSel.value !== 'date';
+    };
+    expSel?.addEventListener('change', syncExpiry);
+    syncExpiry();
+  });
+
+  // 10. Structured Proxy Form Toggles ([data-proxy-form]) & Display Mode Toggle ([data-display-form])
+  document.querySelectorAll('[data-proxy-form]').forEach(form => {
+    const protoSel = form.querySelector('[data-proxy-proto]');
+    const authSel = form.querySelector('[data-proxy-auth]');
+    const credWrap = form.querySelector('[data-proxy-creds]');
+    const caWrap = form.querySelector('[data-proxy-ca]');
+    const syncProxy = () => {
+      const noAuth = (authSel?.value || 'none') === 'none';
+      if (credWrap) credWrap.hidden = noAuth;
+      if (caWrap) caWrap.hidden = (protoSel?.value || '') !== 'https';
+    };
+    protoSel?.addEventListener('change', syncProxy);
+    authSel?.addEventListener('change', syncProxy);
+    syncProxy();
+  });
+
+  document.querySelectorAll('[data-display-form]').forEach(form => {
+    const modeSel = form.querySelector('[data-display-mode]');
+    const dprSel = form.querySelector('[data-display-dpr]');
+    const syncDisplay = () => {
+      if (!modeSel || !dprSel) return;
+      const isAuto = modeSel.value === 'auto';
+      [...dprSel.options].forEach(opt => {
+        opt.disabled = isAuto ? opt.value !== 'system' : opt.value === 'system';
+      });
+      if (isAuto && dprSel.value !== 'system') dprSel.value = 'system';
+      if (!isAuto && dprSel.value === 'system') dprSel.value = 'fixed-1';
+    };
+    modeSel?.addEventListener('change', syncDisplay);
+    syncDisplay();
+  });
+
+  // 11. Batch Table Checkboxes ([data-batch-root]) & Secret Reveal Toggle ([data-secret-toggle])
+  document.querySelectorAll('[data-batch-root]').forEach(root => {
+    const allBox = root.querySelector('[data-batch-all]');
+    const items = () => [...root.querySelectorAll('[data-batch-item]')];
+    const countEl = root.querySelector('[data-batch-count]');
+    const selectedBtn = root.querySelector('[data-batch-selected-btn]');
+    const syncBatch = () => {
+      const boxes = items();
+      const checked = boxes.filter(b => b.checked).length;
+      if (allBox) {
+        allBox.checked = boxes.length > 0 && checked === boxes.length;
+        allBox.indeterminate = checked > 0 && checked < boxes.length;
+      }
+      if (countEl) countEl.textContent = checked > 0 ? `已选 ${checked} 项` : `共 ${boxes.length} 项`;
+      if (selectedBtn) selectedBtn.disabled = checked === 0;
+    };
+    allBox?.addEventListener('change', () => {
+      items().forEach(b => { b.checked = allBox.checked; });
+      syncBatch();
+    });
+    root.addEventListener('change', e => {
+      if (e.target?.matches?.('[data-batch-item]')) syncBatch();
+    });
+    syncBatch();
+  });
+
+  document.addEventListener('click', event => {
+    const toggle = event.target?.closest?.('[data-secret-toggle]');
+    if (!toggle) return;
+    const box = toggle.closest('.secret-reveal-box');
+    if (!box) return;
+    const masked = box.classList.toggle('is-masked');
+    toggle.textContent = masked ? '显示明文' : '隐藏明文';
+  });
+
+  // 12. Auto-open modal ([data-auto-open-modal]) e.g. ?clone=<id>, Quick Tag Chips & Live Broker Secret Copy
+  const autoModalId = document.querySelector('[data-auto-open-modal]')?.dataset.autoOpenModal;
+  if (autoModalId) {
+    const dlg = document.getElementById(autoModalId);
+    if (dlg && typeof dlg.showModal === 'function' && !dlg.open) dlg.showModal();
+  }
+
+  document.addEventListener('click', event => {
+    const tagBtn = event.target?.closest?.('[data-tag-append]');
+    if (tagBtn) {
+      const targetId = tagBtn.dataset.tagTarget || '';
+      const input = targetId ? document.getElementById(targetId) : tagBtn.closest('form')?.querySelector('input[name="tags"]');
+      if (!input) return;
+      const val = tagBtn.dataset.tagAppend || '';
+      const list = input.value.split(',').map(v => v.trim()).filter(Boolean);
+      if (val && !list.includes(val)) list.push(val);
+      input.value = list.join(', ');
+    }
+  });
+
+  document.addEventListener('click', async event => {
+    const btn = event.target?.closest?.('[data-cred-copy]');
+    if (!btn) return;
+    const browserId = btn.dataset.browserId || '';
+    const itemId = btn.dataset.itemId || '';
+    const field = btn.dataset.credCopy || '';
+    const target = btn.dataset.target || '';
+    if (!browserId || !itemId || !field) return;
+    const prev = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '解析中…';
+    try {
+      const resp = await fetch('/api/direct-credentials/resolve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ browser_id: browserId, item_id: itemId, field, target, reason: 'center-ui-copy' })
+      });
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      const data = await resp.json();
+      if (!data.value) throw new Error('empty');
+      await navigator.clipboard.writeText(data.value);
+      btn.textContent = field === 'totp' && data.expires_in_seconds ? `已复制 (${data.expires_in_seconds}s)` : '已复制';
+    } catch {
+      btn.textContent = '解析失败';
+    } finally {
+      btn.disabled = false;
+      setTimeout(() => { btn.textContent = prev; }, 1800);
+    }
+  });
+
+  // 13. Node-Aware Engine & Display Driver Picker ([data-node-caps-form])
+  document.querySelectorAll('[data-node-caps-form]').forEach(form => {
+    const nodeSel = form.querySelector('[data-node-select]');
+    const engineSel = form.querySelector('[data-node-engine-select]');
+    const driverSel = form.querySelector('[data-node-driver-select]');
+    const engineHint = form.querySelector('[data-node-engine-hint]');
+    const driverHint = form.querySelector('[data-node-driver-hint]');
+    if (!nodeSel) return;
+
+    const syncCaps = () => {
+      const opt = nodeSel.selectedOptions && nodeSel.selectedOptions[0];
+      let caps = { engines: [], drivers: [] };
+      try { caps = JSON.parse((opt && opt.dataset.nodeCaps) || '{}'); } catch {}
+      const engines = Array.isArray(caps.engines) ? caps.engines : [];
+      const drivers = Array.isArray(caps.drivers) ? caps.drivers : [];
+
+      if (engineSel) {
+        const versionByEngine = new Map();
+        engines.forEach(item => {
+          if (item && item.Engine && !versionByEngine.has(item.Engine)) {
+            versionByEngine.set(item.Engine, item.Version || '');
+          }
+        });
+        const known = versionByEngine.size > 0;
+        let firstEnabled = '';
+        [...engineSel.options].forEach(o => {
+          const base = o.dataset.baseLabel || o.textContent;
+          const installed = !known || versionByEngine.has(o.value);
+          o.disabled = !installed;
+          if (!known) {
+            o.textContent = base;
+          } else if (installed) {
+            const ver = versionByEngine.get(o.value);
+            o.textContent = ver ? `${base} · ${ver}` : `${base} · 已安装`;
+          } else {
+            o.textContent = `${base}（当前节点未安装）`;
+          }
+          if (!o.disabled && !firstEnabled) firstEnabled = o.value;
+        });
+        if (engineSel.selectedOptions[0]?.disabled && firstEnabled) engineSel.value = firstEnabled;
+        if (engineHint) {
+          engineHint.textContent = known
+            ? `已按所选节点过滤（已装：${[...versionByEngine.entries()].map(([k, v]) => v ? `${k} ${v}` : k).join(' / ')}）`
+            : '该节点尚未上报已装引擎列表，启动前请确认本机已安装对应内核。';
+        }
+      }
+
+      if (driverSel) {
+        const known = drivers.length > 0;
+        const allowed = new Set(drivers);
+        let firstEnabled = '';
+        [...driverSel.options].forEach(o => {
+          const base = o.dataset.baseLabel || o.textContent;
+          const ok = !known || allowed.has(o.value);
+          o.disabled = !ok;
+          o.textContent = ok ? base : `${base}（当前节点未启用）`;
+          if (!o.disabled && !firstEnabled) firstEnabled = o.value;
+        });
+        if (driverSel.selectedOptions[0]?.disabled && firstEnabled) driverSel.value = firstEnabled;
+        if (driverHint) {
+          driverHint.textContent = known
+            ? `当前节点可用驱动：${drivers.join(' / ')}`
+            : '该节点尚未上报可用显示驱动。';
+        }
+      }
+    };
+
+    nodeSel.addEventListener('change', syncCaps);
+    syncCaps();
+  });
+})();

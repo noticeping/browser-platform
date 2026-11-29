@@ -1,0 +1,87 @@
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS builder
+ARG TARGETARCH=amd64
+WORKDIR /src
+COPY v3/go.mod v3/go.sum ./
+RUN go mod download
+COPY v3/ ./
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/bp-node ./cmd/bp-node \
+ && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/bp-display ./cmd/bp-display \
+ && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/bp-selkies ./cmd/bp-selkies
+
+FROM debian:bookworm-slim AS aio-base
+LABEL org.opencontainers.image.source="https://github.com/noticeping/browser-platform"
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    fontconfig \
+    fonts-noto-cjk \
+    libasound2 \
+    libatk-bridge2.0-0 \
+    libatk1.0-0 \
+    libcups2 \
+    libdbus-1-3 \
+    libdrm2 \
+    libgbm1 \
+    libgtk-3-0 \
+    libnspr4 \
+    libnss3 \
+    libpulse0 \
+    libx11-xcb1 \
+    libxkbcommon0 \
+    libxtst6 \
+    openbox \
+    scrot \
+    x11-xserver-utils \
+    xclip \
+    xdotool \
+    xsettingsd \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /out/bp-node /usr/local/bin/bp-node
+EXPOSE 17980
+VOLUME ["/data"]
+
+FROM aio-base AS xvnc
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    novnc \
+    tigervnc-standalone-server \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /out/bp-display /usr/local/bin/bp-display
+ENV BP_XVNC_LAUNCHER=/usr/local/bin/bp-display \
+    BP_NOVNC_DIR=/usr/share/novnc \
+    BP_WAIT_DISPLAY_SOCKET=1
+ENTRYPOINT ["/usr/local/bin/bp-node"]
+CMD ["serve", "--dir", "/data", "--listen", "0.0.0.0:17980", "--backend", "native"]
+
+FROM aio-base AS selkies
+ARG TARGETARCH=amd64
+ARG SELKIES_VERSION=2.2.1
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl \
+    libegl1 \
+    libgl1-mesa-dri \
+    libpixman-1-0 \
+    libva-drm2 \
+    libva-x11-2 \
+    libva2 \
+    libwayland-server0 \
+    libxcb-dri3-0 \
+    procps \
+    pulseaudio \
+    python3 \
+    xvfb \
+    && case "${TARGETARCH}" in \
+      amd64) SELKIES_SHA="c4f3330e9774afd8975a812df4f701cd3cf5f58c7481dfbe12b4cbda49f3a753" ;; \
+      arm64) SELKIES_SHA="dfa4517d5eef9ae10105360af58ca7d1c65a72c09e704554542a6e13013ab7e5" ;; \
+      *) echo "unsupported arch: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+    && DEB_NAME="selkies-${SELKIES_VERSION}-debianbookworm-${TARGETARCH}.deb" \
+    && curl -fsSL -o "/tmp/${DEB_NAME}" "https://github.com/selkies-project/selkies/releases/download/${SELKIES_VERSION}/${DEB_NAME}" \
+    && echo "${SELKIES_SHA}  /tmp/${DEB_NAME}" | sha256sum -c - \
+    && apt-get install -y --no-install-recommends "/tmp/${DEB_NAME}" \
+    && rm -f "/tmp/${DEB_NAME}" \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /out/bp-selkies /usr/local/bin/bp-selkies
+ENV BP_SELKIES_LAUNCHER=/usr/local/bin/bp-selkies \
+    BP_SELKIES_BIN=/opt/selkies/bin/selkies \
+    BP_WAIT_DISPLAY_SOCKET=1
+ENTRYPOINT ["/usr/local/bin/bp-node"]
+CMD ["serve", "--dir", "/data", "--listen", "0.0.0.0:17980", "--backend", "native"]

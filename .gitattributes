@@ -1,0 +1,4 @@
+# Unified patches require a leading space on empty context lines.
+infra/sealskin/lifecycle/*.patch whitespace=-blank-at-eol
+infra/sealskin/adapter-patches/*.patch whitespace=-blank-at-eol,-space-before-tab
+infra/camoufox/*.patch whitespace=-blank-at-eol

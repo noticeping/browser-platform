@@ -1,0 +1,399 @@
+package noderuntime
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+)
+
+type CommandConfig struct {
+	Executable string
+	Args       []string
+	Env        map[string]string
+}
+
+type NativeBackendConfig struct {
+	EngineRoot     string
+	SelkiesCommand CommandConfig
+	XvncCommand    CommandConfig
+	WMDelete       func(context.Context, string) error
+}
+
+type NativeBackend struct{ config NativeBackendConfig }
+
+var displayMu sync.Mutex
+var nextDisplay = 100
+
+func allocDisplayNumber() string {
+	if runtime.GOOS == "windows" {
+		return ":99"
+	}
+	displayMu.Lock()
+	defer displayMu.Unlock()
+	for attempts := 0; attempts < 500; attempts++ {
+		number := nextDisplay
+		nextDisplay++
+		if nextDisplay > 599 {
+			nextDisplay = 100
+		}
+		lockPath := filepath.Join("/tmp", fmt.Sprintf(".X%d-lock", number))
+		if _, err := os.Stat(lockPath); err == nil || !errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		socketPath := filepath.Join("/tmp", ".X11-unix", fmt.Sprintf("X%d", number))
+		if _, err := os.Stat(socketPath); err == nil || !errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		return fmt.Sprintf(":%d", number)
+	}
+	return ":99"
+}
+
+func NewNativeBackend(config NativeBackendConfig) (*NativeBackend, error) {
+	if config.EngineRoot == "" || (config.SelkiesCommand.Executable == "" && config.XvncCommand.Executable == "") {
+		return nil, errors.New("native backend requires an engine root and at least one display launcher")
+	}
+	return &NativeBackend{config: config}, nil
+}
+
+func (*NativeBackend) Name() string { return "native" }
+
+func (b *NativeBackend) AvailableDisplayDrivers() []string {
+	drivers := make([]string, 0, 2)
+	if b.config.XvncCommand.Executable != "" {
+		drivers = append(drivers, "xvnc")
+	}
+	if b.config.SelkiesCommand.Executable != "" {
+		drivers = append(drivers, "selkies")
+	}
+	return drivers
+}
+
+func (*NativeBackend) IsolationTier() int { return 2 }
+
+func (*NativeBackend) Reattach(context.Context) ([]InstanceHandle, error) { return nil, nil }
+
+func (b *NativeBackend) Start(ctx context.Context, spec BackendStartSpec) (InstanceHandle, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	engineRoot := spec.EngineRoot
+	if engineRoot == "" {
+		engineRoot = b.config.EngineRoot
+	}
+	enginePath := filepath.Join(engineRoot, filepath.Clean(spec.Launch.ExecutableRel))
+	commandConfig := b.config.XvncCommand
+	if spec.DisplayDriver == "selkies" {
+		commandConfig = b.config.SelkiesCommand
+	}
+	if spec.DisplayDriver != "xvnc" && spec.DisplayDriver != "selkies" {
+		return nil, fmt.Errorf("display driver %s is not configured on this node", spec.DisplayDriver)
+	}
+	if commandConfig.Executable == "" {
+		return nil, fmt.Errorf("display driver %s is not configured on this node", spec.DisplayDriver)
+	}
+	displayCommand := exec.Command(commandConfig.Executable, append(append([]string(nil), commandConfig.Args...), spec.Display.Args...)...)
+	displayEnv := mergeEnv(processEnv(), commandConfig.Env, spec.Display.Env)
+	displayEnv["DISPLAY_SOCKET"] = spec.Display.SocketPath
+	launchEnv := mergeEnv(processEnv(), spec.Display.Env, spec.Launch.Env)
+	if spec.Display.Env["DISPLAY"] == "" {
+		display := allocDisplayNumber()
+		displayEnv["DISPLAY"] = display
+		launchEnv["DISPLAY"] = display
+	}
+	displayCommand.Env = envSlice(displayEnv)
+	var displayLog *os.File
+	if spec.Display.SocketPath != "" {
+		displayDir := filepath.Dir(spec.Display.SocketPath)
+		if err := os.MkdirAll(displayDir, 0o700); err != nil {
+			return nil, err
+		}
+		logFile, err := os.OpenFile(filepath.Join(displayDir, "display.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		if err != nil {
+			return nil, err
+		}
+		displayLog = logFile
+		displayCommand.Stderr = displayLog
+	}
+	if err := displayCommand.Start(); err != nil {
+		if displayLog != nil {
+			displayLog.Close()
+		}
+		return nil, err
+	}
+	if displayLog != nil {
+		displayLog.Close()
+	}
+	displayWait := make(chan error, 1)
+	go func() { displayWait <- displayCommand.Wait() }()
+	if os.Getenv("BP_WAIT_DISPLAY_SOCKET") == "1" && spec.Display.SocketPath != "" {
+		timer := time.NewTimer(15 * time.Second)
+		defer timer.Stop()
+		ticker := time.NewTicker(50 * time.Millisecond)
+		defer ticker.Stop()
+		ready := false
+		for !ready {
+			select {
+			case err := <-displayWait:
+				if err == nil {
+					return nil, errors.New("display exited before its socket appeared")
+				}
+				return nil, fmt.Errorf("display exited before its socket appeared: %w", err)
+			case <-ctx.Done():
+				_ = displayCommand.Process.Signal(os.Interrupt)
+				return nil, ctx.Err()
+			case <-timer.C:
+				_ = displayCommand.Process.Signal(os.Interrupt)
+				return nil, fmt.Errorf("display socket did not appear: %s", spec.Display.SocketPath)
+			case <-ticker.C:
+				if _, err := os.Stat(spec.Display.SocketPath); err == nil {
+					ready = true
+				}
+			}
+		}
+	}
+	handle := &nativeHandle{spec: spec, displayEnv: displayEnv["DISPLAY"], displayCmd: displayCommand, displayWait: displayWait,
+		done: make(chan struct{}), events: make(chan ExitEvent, 1), wmDelete: b.config.WMDelete}
+	launchEnv["BP_PROFILE_DIR"] = spec.ProfileDir
+	launchEnv["BP_CONTROL_DIR"] = spec.ControlDir
+	launchEnv["DISPLAY_SOCKET"] = spec.Display.SocketPath
+	if launchEnv["FONTCONFIG_FILE"] == "" {
+		if err := ConfigureBundledFontconfig(enginePath, spec.RuntimeDir, spec.OSPersona, launchEnv); err != nil {
+			_ = displayCommand.Process.Signal(os.Interrupt)
+			return nil, err
+		}
+	}
+	browserCommand := exec.Command(enginePath, spec.Launch.Args...)
+	browserCommand.Dir = spec.ProfileDir
+	browserCommand.Env = envSlice(launchEnv)
+	if err := browserCommand.Start(); err != nil {
+		_ = displayCommand.Process.Signal(os.Interrupt)
+		return nil, err
+	}
+	handle.browserCmd = browserCommand
+	handle.procWG.Add(2)
+	go handle.waitBrowser()
+	go handle.waitDisplay()
+	go handle.finishAfterProcesses()
+	return handle, nil
+}
+
+var systemCJKFontDirs = []string{
+	"/usr/share/fonts/opentype/noto",
+	"/usr/share/fonts/truetype/noto",
+}
+
+func appendSystemCJKFonts(config string) string {
+	idx := strings.LastIndex(config, "</fontconfig>")
+	if idx < 0 {
+		return config
+	}
+	var extra strings.Builder
+	for _, dir := range systemCJKFontDirs {
+		info, err := os.Stat(dir)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		tag := "<dir>" + dir + "</dir>"
+		if strings.Contains(config, tag) {
+			continue
+		}
+		extra.WriteString(tag)
+	}
+	if extra.Len() == 0 {
+		return config
+	}
+	return config[:idx] + extra.String() + config[idx:]
+}
+
+func ConfigureBundledFontconfig(enginePath, runtimeDir, osPersona string, launchEnv map[string]string) error {
+	engineDir := filepath.Dir(enginePath)
+	chromixTemplate := filepath.Join(engineDir, "fonts", "fonts.conf.template")
+	if _, err := os.Stat(chromixTemplate); err == nil {
+		config, err := os.ReadFile(chromixTemplate)
+		if err != nil {
+			return err
+		}
+		fontCache := filepath.Join(runtimeDir, "fontcache")
+		if err := os.MkdirAll(fontCache, 0o700); err != nil {
+			return err
+		}
+		rendered := strings.ReplaceAll(strings.ReplaceAll(string(config), "@FONTS_DIR@", filepath.Join(engineDir, "fonts")), "@CACHE_DIR@", fontCache)
+		config = []byte(appendSystemCJKFonts(rendered))
+		configPath := filepath.Join(runtimeDir, "fontconfig.conf")
+		if err := os.WriteFile(configPath, config, 0o600); err != nil {
+			return err
+		}
+		launchEnv["FONTCONFIG_FILE"] = configPath
+		return nil
+	}
+
+	osDir, osKey := "linux", "lin"
+	if osPersona == "macos" {
+		osDir, osKey = "macos", "mac"
+	}
+	if osPersona == "windows" {
+		osDir, osKey = "windows", "win"
+	}
+	camoufoxConfig := filepath.Join(engineDir, "fontconfig", osDir, "fonts.conf")
+	if _, err := os.Stat(camoufoxConfig); err != nil {
+		return nil
+	}
+	config, err := os.ReadFile(camoufoxConfig)
+	if err != nil {
+		return err
+	}
+	var groups struct {
+		ReadBy map[string][]string `json:"readBy"`
+	}
+	groupConfig, err := os.ReadFile(filepath.Join(engineDir, "fonts", "groups.json"))
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(groupConfig, &groups); err != nil {
+		return err
+	}
+	fontRoot := filepath.Join(engineDir, "fonts")
+	var fontDirs []string
+	for _, group := range groups.ReadBy[osKey] {
+		groupDir := filepath.Join(fontRoot, group)
+		if info, err := os.Stat(groupDir); err == nil && info.IsDir() {
+			fontDirs = append(fontDirs, groupDir)
+		}
+	}
+	if len(fontDirs) == 0 {
+		fontDirs = append(fontDirs, fontRoot)
+	}
+	var dirs strings.Builder
+	for _, fontDir := range fontDirs {
+		fmt.Fprintf(&dirs, "<dir>%s</dir>", fontDir)
+	}
+	rendered := strings.ReplaceAll(string(config), `<dir prefix="cwd">fonts</dir>`, dirs.String())
+	config = []byte(appendSystemCJKFonts(rendered))
+	configPath := filepath.Join(runtimeDir, "fontconfig.conf")
+	if err := os.WriteFile(configPath, config, 0o600); err != nil {
+		return err
+	}
+	launchEnv["FONTCONFIG_FILE"] = configPath
+	return nil
+}
+
+type nativeHandle struct {
+	spec        BackendStartSpec
+	displayEnv  string
+	browserCmd  *exec.Cmd
+	displayCmd  *exec.Cmd
+	displayWait chan error
+	done        chan struct{}
+	events      chan ExitEvent
+	stopOnce    sync.Once
+	mu          sync.Mutex
+	browserErr  error
+	displayErr  error
+	wmDelete    func(context.Context, string) error
+	procWG      sync.WaitGroup
+	finishOnce  sync.Once
+}
+
+func (h *nativeHandle) ID() string { return h.spec.BrowserID }
+
+func (h *nativeHandle) ProcessPID() int {
+	if h.browserCmd == nil || h.browserCmd.Process == nil {
+		return 0
+	}
+	return h.browserCmd.Process.Pid
+}
+
+func (h *nativeHandle) DisplaySocketPath() string { return h.spec.Display.SocketPath }
+
+func (h *nativeHandle) DisplayEnv() string { return h.displayEnv }
+
+func (h *nativeHandle) AutomationSocketPath() string {
+	return filepath.Join(h.spec.RuntimeDir, "automation.sock")
+}
+
+func (h *nativeHandle) WaitExit() <-chan ExitEvent { return h.events }
+
+func (h *nativeHandle) RequestGracefulStop(ctx context.Context) error {
+	select {
+	case <-h.done:
+		return nil
+	default:
+	}
+	h.stopOnce.Do(func() {
+		if h.spec.Launch.GracefulStop == "x11_wm_delete" && h.wmDelete != nil {
+			if err := h.wmDelete(ctx, h.spec.BrowserID); err != nil {
+				h.mu.Lock()
+				h.browserErr = err
+				h.mu.Unlock()
+			}
+			return
+		}
+		if h.browserCmd.Process != nil {
+			if err := h.browserCmd.Process.Signal(os.Interrupt); err != nil {
+				h.mu.Lock()
+				h.browserErr = err
+				h.mu.Unlock()
+			}
+		}
+	})
+	select {
+	case <-h.done:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("%w: %v", ErrStopOccupied, ctx.Err())
+	}
+}
+
+func (h *nativeHandle) waitBrowser() {
+	err := h.browserCmd.Wait()
+	h.mu.Lock()
+	if h.browserErr != nil {
+		err = errors.Join(h.browserErr, err)
+	}
+	h.browserErr = err
+	h.mu.Unlock()
+	if h.displayCmd.Process != nil {
+		_ = h.displayCmd.Process.Signal(os.Interrupt)
+	}
+	h.procWG.Done()
+}
+
+func (h *nativeHandle) waitDisplay() {
+	err := <-h.displayWait
+	h.mu.Lock()
+	h.displayErr = err
+	browser := h.browserCmd
+	h.mu.Unlock()
+	if browser != nil && browser.Process != nil {
+		_ = browser.Process.Signal(os.Interrupt)
+	}
+	h.procWG.Done()
+}
+
+func (h *nativeHandle) finishAfterProcesses() {
+	h.procWG.Wait()
+	h.finish()
+}
+
+func (h *nativeHandle) finish() {
+	h.finishOnce.Do(func() {
+		h.mu.Lock()
+		err := h.browserErr
+		if err == nil {
+			err = h.displayErr
+		}
+		h.mu.Unlock()
+		h.events <- ExitEvent{BrowserID: h.spec.BrowserID, Err: err, ExitedAt: time.Now()}
+		close(h.events)
+		close(h.done)
+	})
+}

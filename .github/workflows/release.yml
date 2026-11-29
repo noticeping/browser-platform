@@ -1,0 +1,198 @@
+name: Release Binaries & GHCR Images
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release version tag (defaults to VERSION file, e.g. v3.0.0)'
+        required: false
+        default: ''
+      publish_release:
+        description: 'Create/update GitHub Release with binary tarballs'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify & Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: v3/go.mod
+          cache-dependency-path: v3/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Run quick CI gate
+        run: ./scripts/ci-check.sh --quick
+
+  release-binaries:
+    name: Build & Publish Release Binaries
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: v3/go.mod
+          cache-dependency-path: v3/go.sum
+      - name: Resolve release tag
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [[ -n "${INPUT_TAG}" ]]; then
+            TAG="${INPUT_TAG}"
+          else
+            TAG="$(tr -d '[:space:]' < VERSION)"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+      - name: Build static Linux binaries (amd64 & arm64)
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for ARCH in amd64 arm64; do
+            STAGE=$(mktemp -d)
+            (
+              cd v3
+              for BIN in bp-center bp-node bp-display bp-selkies bp-relay bp-worker; do
+                CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" \
+                  go build -trimpath -ldflags="-s -w" -o "${STAGE}/${BIN}" "./cmd/${BIN}"
+              done
+            )
+            cp scripts/install-node.sh "${STAGE}/install-node.sh"
+            chmod 755 "${STAGE}"/*
+            tar -C "${STAGE}" -czf "dist/bp-node-linux-${ARCH}.tar.gz" bp-node bp-display bp-selkies install-node.sh
+            tar -C "${STAGE}" -czf "dist/bp-center-linux-${ARCH}.tar.gz" bp-center
+            tar -C "${STAGE}" -czf "dist/bp-docker-bins-linux-${ARCH}.tar.gz" bp-relay bp-worker
+            rm -rf "${STAGE}"
+          done
+          (cd dist && sha256sum *.tar.gz > SHA256SUMS.txt)
+          ls -lh dist/
+          cat dist/SHA256SUMS.txt
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/* --clobber
+          else
+            gh release create "${TAG}" dist/* \
+              --target "${GITHUB_SHA}" \
+              --title "Browser Platform ${TAG}" \
+              --generate-notes
+          fi
+
+  publish-images:
+    name: Build & Push GHCR (${{ matrix.name }})
+    needs: verify
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: bp-center
+            image: bp-center
+            dockerfile: v3/Dockerfile.center
+            target: ''
+            suffix: ''
+          - name: bp-node
+            image: bp-node
+            dockerfile: v3/Dockerfile.node
+            target: ''
+            suffix: ''
+          - name: bp-relay
+            image: bp-relay
+            dockerfile: v3/Dockerfile.relay
+            target: ''
+            suffix: ''
+          - name: bp-worker-xvnc
+            image: bp-worker
+            dockerfile: v3/Dockerfile.worker
+            target: xvnc
+            suffix: xvnc
+          - name: bp-worker-selkies
+            image: bp-worker
+            dockerfile: v3/Dockerfile.worker
+            target: selkies
+            suffix: selkies
+          - name: bp-node-aio-xvnc
+            image: bp-node-aio
+            dockerfile: v3/Dockerfile.node-aio
+            target: xvnc
+            suffix: xvnc
+          - name: bp-node-aio-selkies
+            image: bp-node-aio
+            dockerfile: v3/Dockerfile.node-aio
+            target: selkies
+            suffix: selkies
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Compute image tags
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          IMAGE: ${{ matrix.image }}
+          SUFFIX: ${{ matrix.suffix }}
+        run: |
+          set -euo pipefail
+          OWNER=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [[ -n "${INPUT_TAG}" ]]; then
+            TAG="${INPUT_TAG}"
+          else
+            TAG="$(tr -d '[:space:]' < VERSION)"
+          fi
+          BASE="ghcr.io/${OWNER}/${IMAGE}"
+          {
+            echo "tags<<EOF"
+            if [[ -n "${SUFFIX}" ]]; then
+              echo "${BASE}:v3-${SUFFIX}"
+              echo "${BASE}:${TAG}-${SUFFIX}"
+            else
+              echo "${BASE}:v3"
+              echo "${BASE}:${TAG}"
+              echo "${BASE}:latest"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+      - name: Build and push multi-arch image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          target: ${{ matrix.target }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}

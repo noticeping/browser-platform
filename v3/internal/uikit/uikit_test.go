@@ -1,0 +1,56 @@
+package uikit
+
+import (
+	"html/template"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestShellLoginHandoffAndAssets(t *testing.T) {
+	rec := httptest.NewRecorder()
+	err := RenderShell(rec, http.StatusOK, Shell{
+		RoleTitle: "自治节点工作台",
+		Palette:   "emerald",
+		Theme:     "dark",
+		ActiveNav: "browsers",
+		PageTitle: "浏览器管理",
+		Groups: []NavGroup{{
+			Title: "工作空间",
+			Items: []NavItem{{Key: "browsers", Label: "浏览器管理", Href: "/", Icon: "browser"}},
+		}},
+		Stats:    []StatCard{{Label: "实例数", Value: "3", Sub: "本地管理", Icon: "browser"}},
+		BodyHTML: template.HTML(`<section class="panel"><div class="panel-body">ready</div></section>`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `data-palette="emerald"`) || !strings.Contains(body, `data-theme="dark"`) || !strings.Contains(body, "自治节点工作台") {
+		t.Fatalf("unexpected shell output: %s", body)
+	}
+
+	cssURL := AssetURL("uikit.css")
+	assetReq := httptest.NewRequest(http.MethodGet, cssURL, nil)
+	assetRec := httptest.NewRecorder()
+	ServeAsset(assetRec, assetReq)
+	if assetRec.Code != http.StatusOK || !strings.Contains(assetRec.Header().Get("Cache-Control"), "immutable") {
+		t.Fatalf("unexpected css asset response: %d %v", assetRec.Code, assetRec.Header())
+	}
+
+	loginRec := httptest.NewRecorder()
+	if err := RenderLogin(loginRec, http.StatusOK, LoginView{
+		RoleTitle: "自治节点工作台",
+		PageTitle: "欢迎登录",
+		Subtitle:  "请输入管理员密码",
+		Palette:   "claude",
+		Theme:     "dark",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	loginBody := loginRec.Body.String()
+	if !strings.Contains(loginBody, `data-palette="claude"`) || !strings.Contains(loginBody, `data-theme="dark"`) || !strings.Contains(loginBody, "欢迎登录") {
+		t.Fatalf("unexpected login html: %s", loginBody)
+	}
+}

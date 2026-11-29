@@ -1,0 +1,3312 @@
+{{define "directory-header"}}{{end}}
+
+{{define "directory-body"}}
+<section class="panel" data-filter-root data-batch-root{{if .HasTransitional}} data-auto-refresh="3000"{{end}}{{if .Clone.Active}} data-auto-open-modal="center-create-browser"{{end}}>
+  <div class="table-toolbar">
+    <input type="search" class="search-input" data-filter-search placeholder="搜索名称、ID、节点、地区、网络代理、标签、账号或备注…">
+    <select class="filter-select" data-filter-state aria-label="按状态筛选">
+      <option value="">全部状态</option>
+      <option value="running">运行中</option>
+      <option value="stopped">已停止</option>
+      <option value="fenced">异常围栏</option>
+    </select>
+    <select class="filter-select" data-filter-node aria-label="按节点筛选">
+      <option value="">全部节点</option>
+      {{range .Nodes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
+    </select>
+    <select class="filter-select" data-filter-engine aria-label="按引擎筛选">
+      <option value="">全部引擎</option>
+      <option value="chromix">Chromix</option>
+      <option value="camoufox">Camoufox</option>
+    </select>
+    <select class="filter-select" data-filter-sort aria-label="排序方式">
+      <option value="">默认排序</option>
+      <option value="status">运行状态优先</option>
+      <option value="name">名称 A→Z</option>
+      <option value="node">节点名称</option>
+    </select>
+    <div class="toolbar-action">
+      <span class="filter-count tabular" data-filter-count style="margin-left:0"></span>
+      {{if .Nodes}}
+      <button type="button" class="btn-primary" data-modal-open="center-create-browser">{{icon "plus"}}新建浏览器</button>
+      {{else}}
+      <a class="button btn-primary" href="/nodes/enroll">{{icon "plus"}}接入第一台节点</a>
+      {{end}}
+    </div>
+  </div>
+  {{if .AllTags}}
+  <div class="tag-bar" aria-label="按标签筛选">
+    {{range .AllTags}}<button type="button" class="tag-pill" data-filter-tag="{{.}}"># {{.}}</button>{{end}}
+    <button type="button" class="tag-pill" data-filter-tag="__untagged__">未打标签</button>
+  </div>
+  {{end}}
+  {{if .Browsers}}
+  <form id="browser-batch-form" class="batch-bar" method="post" action="/browsers/batch">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <span class="batch-count tabular" data-batch-count></span>
+    <button type="submit" name="batch_action" value="start" class="btn-quiet btn-sm">{{icon "play"}}批量启动</button>
+    <button type="submit" name="batch_action" value="stop" class="btn-quiet btn-sm">{{icon "stop"}}批量停止</button>
+    <button type="submit" name="batch_action" value="clean_cache" class="btn-quiet btn-sm">{{icon "refresh"}}批量清缓存</button>
+    <button type="button" class="btn-quiet btn-sm" data-modal-open="batch-tags-modal">{{icon "edit"}}批量标签</button>
+    <button type="button" class="btn-quiet btn-sm" data-modal-open="batch-network-modal">{{icon "proxy"}}批量换网</button>
+  </form>
+  <dialog id="batch-tags-modal" aria-labelledby="batch-tags-title">
+    <div class="modal-shell stack-form">
+      <div class="modal-header">
+        <h2 id="batch-tags-title">批量调整已选浏览器标签</h2>
+        <button type="button" class="btn-quiet btn-sm" data-modal-close>关闭</button>
+      </div>
+      <div class="modal-body stack-form">
+        <label>目标标签（逗号分隔）<input type="text" name="batch_tags" form="browser-batch-form" id="batch-tags-input" placeholder="例如：电商, 欧区"></label>
+        {{if .AllTags}}
+        <div class="inline-chips">
+          <span class="field-help">点击追加：</span>
+          {{range .AllTags}}<button type="button" class="tag-pill" data-tag-append="{{.}}" data-tag-target="batch-tags-input">+ #{{.}}</button>{{end}}
+        </div>
+        {{end}}
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn-quiet" data-modal-close>取消</button>
+        <button type="submit" form="browser-batch-form" name="batch_action" value="tags_add" class="btn-primary btn-sm">追加标签</button>
+        <button type="submit" form="browser-batch-form" name="batch_action" value="tags_remove" class="btn-quiet btn-sm">移除标签</button>
+        <button type="submit" form="browser-batch-form" name="batch_action" value="tags_replace" class="btn-danger btn-sm">覆盖标签</button>
+      </div>
+    </div>
+  </dialog>
+  <dialog id="batch-network-modal" aria-labelledby="batch-network-title">
+    <div class="modal-shell stack-form">
+      <div class="modal-header">
+        <h2 id="batch-network-title">批量切换已选浏览器代理网络</h2>
+        <button type="button" class="btn-quiet btn-sm" data-modal-close>关闭</button>
+      </div>
+      <div class="modal-body stack-form">
+        <p class="field-help">仅对处于「已停止」状态的选中浏览器生效；运行中的实例会跳过并汇报数量。</p>
+        <label>目标出口网络
+          <select name="batch_global_proxy_id" form="browser-batch-form">
+            <option value="__direct__">直连 (Direct · 清除代理)</option>
+            {{range .GlobalProxies}}<option value="{{.ID}}">{{.Name}} ({{.Summary}})</option>{{end}}
+          </select>
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn-quiet" data-modal-close>取消</button>
+        <button type="submit" form="browser-batch-form" name="batch_action" value="network_switch" class="btn-primary">确认批量换网</button>
+      </div>
+    </div>
+  </dialog>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th class="col-check"><input type="checkbox" data-batch-all aria-label="全选浏览器"></th>
+          <th>浏览器</th>
+          <th>状态</th>
+          <th>运行环境</th>
+          <th>网络与资源</th>
+          <th class="col-actions">操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Browsers}}
+        <tr data-filter-row data-state="{{.FilterState}}" data-label="{{.Name}}" data-node="{{.OwnerNodeID}}" data-node-label="{{.OwnerNodeName}}" data-engine="{{.Engine}}" data-tags="{{.TagsCSV}}" data-search="{{.Name}} {{.ID}} {{.OwnerNodeName}} {{.FingerprintText}} {{.Resolution}} {{.ProxySummary}} {{.TagsCSV}} {{.Notes}} {{.SessionModeLabel}} {{range .Accounts}}{{.Site}} {{.Account}} {{end}}">
+          <td class="col-check"><input type="checkbox" name="browser_ids" value="{{.ID}}" form="browser-batch-form" data-batch-item aria-label="选择 {{.Name}}"></td>
+          <td>
+            <div class="entity-cell">
+              <span class="item-icon-box{{if .Fenced}} is-danger{{else if .IsRunning}} is-live{{end}}">{{icon "browser"}}<span class="item-status-dot{{if .Fenced}} danger{{else if .IsRunning}} online{{end}}" aria-hidden="true"></span></span>
+              <div class="entity-meta">
+                <div class="entity-title-row">
+                  <a class="cell-primary" href="/browsers/{{.ID}}" title="{{.Name}}" data-cmd-link data-cmd-title="{{.Name}}" data-cmd-sub="{{.OwnerNodeName}} · {{.EngineLabel}}">{{.Name}}</a>
+                  <button type="button" class="id-hover-badge" data-copy-text="{{.ID}}" title="浏览器 ID：{{.ID}}（点击复制）">ID</button>
+                </div>
+                <div class="entity-subline">
+                  <span class="inline-dot {{if .NodeOnline}}online{{else}}warn{{end}}" aria-hidden="true"></span>
+                  <span title="{{if .NodeOnline}}节点在线 · {{.NodeFreshness}}{{else}}节点离线 · {{.NodeFreshness}}{{end}}">{{.OwnerNodeName}}{{if not .NodeOnline}} (离线){{end}}</span>
+                  {{if .Notes}}<span class="meta-sep">·</span><span class="entity-note" title="{{.Notes}}">{{.Notes}}</span>{{end}}
+                </div>
+                {{if or .Tags .AccountPreview}}
+                <div class="inline-chips" style="margin-top:4px">
+                  {{$bid := .ID}}
+                  {{range .Tags}}<span class="meta-chip">#{{.}}</span>{{end}}
+                  {{range .AccountPreview}}<a class="meta-chip" href="/browsers/{{$bid}}?tab=accounts" title="{{.Site}} · {{.Account}}">{{.Site}}: {{.Account}}</a>{{end}}
+                  {{if gt .ExtraAccountsCount 0}}<a class="meta-chip" href="/browsers/{{.ID}}?tab=accounts">+{{.ExtraAccountsCount}} 账号</a>{{end}}
+                </div>
+                {{end}}
+              </div>
+            </div>
+          </td>
+          <td>
+            <div class="status-stack">
+              <span class="badge {{.StateTone}}"><span class="badge-dot"></span>{{.StateLabel}}</span>
+              {{if eq .Collab.Owner "human"}}<span class="badge warning">等待人工</span>{{end}}
+              {{if and .Collab.Active (eq .Collab.Owner "ai")}}<span class="badge info">AI 协同中</span>{{end}}
+              {{if and (eq .SessionMode "account_round") .ActiveRound}}<span class="badge info">轮次中</span>{{end}}
+              {{if .HasConflict}}<span class="status-sub warn">待裁决分叉</span>{{end}}
+              {{if .Fenced}}<span class="status-sub danger">纪元围栏</span>{{end}}
+            </div>
+          </td>
+          <td>
+            <div class="cell-line-primary">
+              <span>{{.EngineLabel}}</span>
+              <span class="spec-tag" title="{{.DisplayLabel}}">{{if eq .DisplayDriver "selkies"}}Selkies{{else}}VNC{{end}}</span>
+              {{if eq .SessionMode "account_round"}}<span class="spec-tag accent">轮转</span>{{end}}
+            </div>
+            <div class="cell-line-secondary">
+              <span>{{.RegionName}}</span>
+              <span class="meta-sep">·</span>
+              <span>{{.OSLabel}}</span>
+              <span class="meta-sep">·</span>
+              <span>{{.Resolution}}</span>
+            </div>
+          </td>
+          <td>
+            <div class="cell-line-primary">
+              <span class="cell-ellipsis" title="{{.ProxySummary}}">{{.ProxySummary}}</span>
+              <span class="spec-tag">{{.OpenModeLabel}}</span>
+            </div>
+            <div class="cell-line-secondary tabular">
+              {{if or (gt .ProfileDiskMiB 0) (and .IsRunning (gt .ProcessMemMiB 0))}}
+                {{if gt .ProfileDiskMiB 0}}{{if .DiskWarn}}<span class="badge warning" title="目录占用已达软告警阈值 {{.DiskWarnThresholdMiB}} MiB（常见于 IndexedDB / Downloads / 扩展数据，不受浏览器缓存 LRU 限制）">磁盘 {{.ProfileDiskMiB}} MiB · 超阈</span>{{else}}<span>磁盘 {{.ProfileDiskMiB}} MiB</span>{{end}}{{end}}
+                {{if and (gt .ProfileDiskMiB 0) .IsRunning (gt .ProcessMemMiB 0)}}<span class="meta-sep">·</span>{{end}}
+                {{if and .IsRunning (gt .ProcessMemMiB 0)}}<span>内存 {{.ProcessMemMiB}} MiB</span>{{end}}
+              {{else}}
+                <span>{{.CacheLabel}}</span>
+              {{end}}
+            </div>
+          </td>
+          <td class="col-actions">
+            <div class="row-actions">
+              {{if not .Fenced}}
+              <form method="post" action="/browsers/{{.ID}}/open" target="_blank">
+                <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                <button type="submit" class="btn-primary btn-sm" title="{{if .IsRunning}}在新标签页打开远程画面（{{.OpenModeLabel}}）{{else}}自动启动实例并在新标签页打开远程画面{{end}}">{{icon "external"}}打开</button>
+              </form>
+              {{if .IsRunning}}
+              <form method="post" action="/browsers/{{.ID}}/stop">
+                <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                <input type="hidden" name="return" value="/">
+                <button type="submit" class="btn-quiet btn-sm">{{icon "stop"}}停止</button>
+              </form>
+              {{else}}
+              <form method="post" action="/browsers/{{.ID}}/start">
+                <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                <input type="hidden" name="return" value="/">
+                <button type="submit" class="btn-quiet btn-sm">{{icon "play"}}启动</button>
+              </form>
+              {{end}}
+              {{end}}
+              <button type="button" class="btn-quiet btn-sm btn-dots" data-row-menu="menu-{{.ID}}" aria-haspopup="menu" aria-expanded="false" aria-label="更多操作" title="更多操作">⋯</button>
+              <div id="menu-{{.ID}}" class="row-menu-popover" role="menu" popover="manual">
+                <a class="row-menu-item" role="menuitem" href="/browsers/{{.ID}}">{{icon "eye"}}查看详情</a>
+                <a class="row-menu-item" role="menuitem" href="/browsers/{{.ID}}?tab=edit">{{icon "edit"}}编辑配置</a>
+                <a class="row-menu-item" role="menuitem" href="/?clone={{.ID}}">{{icon "plus"}}克隆浏览器</a>
+                <a class="row-menu-item" role="menuitem" href="/browsers/{{.ID}}?tab=accounts">{{icon "token"}}已登录账号 ({{len .Accounts}})</a>
+                <a class="row-menu-item" role="menuitem" href="/browsers/{{.ID}}?tab=fingerprint">{{icon "fingerprint"}}指纹与 FP5 自检</a>
+                <a class="row-menu-item" role="menuitem" href="/browsers/{{.ID}}?tab=collab">{{icon "eye"}}人机协同控制</a>
+                <a class="row-menu-item" role="menuitem" href="/browsers/{{.ID}}?tab=snapshots">{{icon "cloud"}}快照与回滚{{if gt .PinnedSnapshotsCount 0}} ({{.PinnedSnapshotsCount}}){{end}}</a>
+                {{if not .IsRunning}}
+                <form method="post" action="/browsers/{{.ID}}/clean-cache">
+                  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                  <input type="hidden" name="return" value="/">
+                  <button type="submit" class="row-menu-item" role="menuitem">{{icon "refresh"}}清理缓存 (保 Cookie)</button>
+                </form>
+                {{end}}
+                {{if .HasDirectOrigin}}
+                <form method="post" action="/browsers/{{.ID}}/open" target="_blank">
+                  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                  <input type="hidden" name="mode" value="center">
+                  <button type="submit" class="row-menu-item" role="menuitem">{{icon "external"}}经中心转发打开{{if not .PreferDirect}} (默认){{end}}</button>
+                </form>
+                <form method="post" action="/browsers/{{.ID}}/open" target="_blank">
+                  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                  <input type="hidden" name="mode" value="direct">
+                  <button type="submit" class="row-menu-item" role="menuitem">{{icon "external"}}节点直连打开{{if .PreferDirect}} (默认){{end}}</button>
+                </form>
+                {{end}}
+                <a class="row-menu-item" role="menuitem" href="/browsers/{{.ID}}?tab=migrate">{{icon "migrate"}}迁移 / 灾备复活</a>
+                {{if gt .LatestStateSeq 0}}
+                <a class="row-menu-item" role="menuitem" href="/browsers/{{.ID}}/capsules/latest">{{icon "download"}}导出 .bpbundle</a>
+                {{end}}
+                <hr class="row-menu-sep">
+                <button type="button" class="row-menu-item is-danger" role="menuitem" data-modal-open="delete-browser-{{.ID}}">{{icon "trash"}}删除浏览器</button>
+              </div>
+              <dialog id="delete-browser-{{.ID}}" aria-labelledby="delete-browser-title-{{.ID}}">
+                <form class="modal-shell stack-form" method="post" action="/browsers/{{.ID}}/delete">
+                  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                  <input type="hidden" name="return" value="/">
+                  <div class="modal-header">
+                    <h2 id="delete-browser-title-{{.ID}}">确认删除浏览器</h2>
+                    <button type="button" class="btn-quiet btn-sm" data-modal-close>关闭</button>
+                  </div>
+                  <div class="modal-body stack-form">
+                    <p class="notice danger">即将删除浏览器 <strong>{{.Name}}</strong>（<code class="mono">{{.ID}}</code>），此操作会移除节点本地实例目录与中心目录记录，请确保实例已停止且已备份所需胶囊。</p>
+                    <label class="check-label">
+                      <input type="checkbox" name="confirm_delete" value="1" required>
+                      <span>我确认永久删除「{{.Name}}」</span>
+                    </label>
+                  </div>
+                  <div class="modal-footer">
+                    <button type="button" class="btn-quiet" data-modal-close>取消</button>
+                    <button type="submit" class="btn-danger">{{icon "trash"}}确认删除</button>
+                  </div>
+                </form>
+              </dialog>
+            </div>
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}
+  <div class="empty-state">
+    <strong>暂无浏览器实例</strong>
+    {{if .Nodes}}
+    <p>点击右上角「新建浏览器」创建环境，创建后直接点击「打开」即可自动启动并连接远程桌面。</p>
+    {{else}}
+    <p>当前尚未接入运行节点，请先点击右上角「接入第一台节点」完成节点注册。</p>
+    {{end}}
+  </div>
+  {{end}}
+</section>
+
+<dialog id="center-create-browser" aria-labelledby="center-create-title">
+  <form class="modal-shell stack-form" method="post" action="/browsers" data-node-caps-form>
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="modal-header">
+      <h2 id="center-create-title">{{if .Clone.Active}}克隆浏览器 · 源自「{{.Clone.SourceName}}」{{else}}新建浏览器环境{{end}}</h2>
+      <button type="button" class="btn-quiet btn-sm" data-modal-close>关闭</button>
+    </div>
+    <div class="modal-body stack-form">
+      <div class="form-two-col">
+        <label>实例名称<input type="text" name="name" value="{{.Clone.Name}}" placeholder="例如：欧区跨境主号" required></label>
+        <label>归属运行节点
+          <select name="owner_node_id" data-node-select required>
+            {{$cloneNode := .Clone.OwnerNodeID}}
+            {{range .Nodes}}<option value="{{.ID}}" data-node-caps="{{.CapabilitiesMetaJSON}}" {{if eq $cloneNode .ID}}selected{{end}}>{{.Name}} ({{if .TunnelOnline}}实时在线{{else}}{{.FreshnessText}}{{end}})</option>{{end}}
+          </select>
+        </label>
+      </div>
+      <div class="form-two-col">
+        <label>内核引擎
+          <select name="engine" data-node-engine-select>
+            <option value="chromix" data-base-label="Chromix (Chromium 原生防指纹)" {{if ne .Clone.Engine "camoufox"}}selected{{end}}>Chromix (Chromium 原生防指纹)</option>
+            <option value="camoufox" data-base-label="Camoufox (Firefox 隐私内核)" {{if eq .Clone.Engine "camoufox"}}selected{{end}}>Camoufox (Firefox 隐私内核)</option>
+          </select>
+          <span class="field-help" data-node-engine-hint></span>
+        </label>
+        <label>会话模式
+          <select name="session_mode">
+            <option value="persistent" {{if ne .Clone.SessionMode "account_round"}}selected{{end}}>普通浏览器 (持久保存登录态与胶囊)</option>
+            <option value="account_round" {{if eq .Clone.SessionMode "account_round"}}selected{{end}}>多账号轮转环境 (每轮干净临时目录 + Resin 粘性)</option>
+          </select>
+        </label>
+      </div>
+      <div class="form-two-col">
+        <label>系统人格 (OS Persona)
+          <select name="os_persona">
+            <option value="windows" {{if eq .Clone.OSPersona "windows"}}selected{{end}}>Windows Desktop</option>
+            <option value="macos" {{if eq .Clone.OSPersona "macos"}}selected{{end}}>macOS Desktop</option>
+            <option value="linux" {{if eq .Clone.OSPersona "linux"}}selected{{end}}>Linux Desktop</option>
+          </select>
+        </label>
+        <label>显示驱动
+          <select name="display_driver" data-node-driver-select>
+            <option value="xvnc" data-base-label="TigerVNC / Xvnc (轻量无损)" {{if ne .Clone.DisplayDriver "selkies"}}selected{{end}}>TigerVNC / Xvnc (轻量无损)</option>
+            <option value="selkies" data-base-label="Selkies WebStream" {{if eq .Clone.DisplayDriver "selkies"}}selected{{end}}>Selkies WebStream</option>
+          </select>
+          <span class="field-help" data-node-driver-hint></span>
+        </label>
+      </div>
+      <div class="form-two-col">
+        <label>地区与语言预设
+          <select name="region_id">
+            {{$cloneReg := .Clone.RegionID}}
+            {{range .Regions}}<option value="{{.ID}}" {{if eq $cloneReg .ID}}selected{{end}}>{{.Name}} ({{.Timezone}})</option>{{end}}
+          </select>
+        </label>
+        <label>屏幕分辨率预设
+          <select name="display_id">
+            {{$cloneDisp := .Clone.DisplayID}}
+            {{range .Displays}}<option value="{{.ID}}" {{if eq $cloneDisp .ID}}selected{{end}}>{{.Name}}</option>{{end}}
+          </select>
+        </label>
+      </div>
+      <div class="form-two-col">
+        <label>套用全局指纹模板（可选，覆盖上方地区/屏幕）
+          <select name="global_template_id">
+            <option value="">— 不使用全局模板 —</option>
+            {{range .GlobalTemplates}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
+          </select>
+        </label>
+        <label>初始打开网址 (start_url，留空则沿用全局默认)
+          <input type="url" name="start_url" value="{{if .Clone.StartURL}}{{.Clone.StartURL}}{{else}}{{.Defaults.DefaultStartURL}}{{end}}" placeholder="https://example.com">
+        </label>
+      </div>
+      <div class="form-two-col">
+        <label>网络代理池选择
+          <select name="global_proxy_id">
+            <option value="">直连 / 下方手动输入代理</option>
+            {{range .GlobalProxies}}<option value="{{.ID}}">{{.Name}} ({{.Summary}})</option>{{end}}
+          </select>
+        </label>
+        <label>或手动填写单实例代理地址
+          <input type="text" name="proxy_url" placeholder="socks5://user:pass@host:1080 或 http://...">
+        </label>
+      </div>
+      <div class="form-two-col">
+        <label>状态缓存模式
+          <select name="cache_mode">
+            <option value="local_cached" {{if ne .Clone.CacheMode "ephemeral_cache"}}selected{{end}}>本地热缓存 (秒开，停机自动封存胶囊)</option>
+            <option value="ephemeral_cache" {{if eq .Clone.CacheMode "ephemeral_cache"}}selected{{end}}>隐私即焚 (停机封存后立即清理明文目录)</option>
+          </select>
+        </label>
+        <label>失联租约保护
+          <select name="lease_policy">
+            <option value="offline_autonomous" {{if ne .Clone.LeasePolicy "strict_lease"}}selected{{end}}>离线自治 (中心维护时节点可持续运行)</option>
+            <option value="strict_lease" {{if eq .Clone.LeasePolicy "strict_lease"}}selected{{end}}>严格租约 (失联超时自动断网锁死)</option>
+          </select>
+        </label>
+      </div>
+      <div class="form-two-col">
+        <label>标签（逗号分隔）<input type="text" id="create-browser-tags" name="tags" value="{{.Clone.TagsCSV}}" placeholder="电商, 欧区, 主号"></label>
+        <label>备注<input type="text" name="notes" value="{{.Clone.Notes}}" placeholder="用途或账号说明"></label>
+      </div>
+      {{if .AllTags}}
+      <div class="inline-chips">
+        <span class="field-help">已有标签快速追加：</span>
+        {{range .AllTags}}<button type="button" class="tag-pill" data-tag-append="{{.}}" data-tag-target="create-browser-tags">+ #{{.}}</button>{{end}}
+      </div>
+      {{end}}
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn-quiet" data-modal-close>取消</button>
+      <button type="submit" class="btn-primary">{{if .Clone.Active}}创建克隆实例{{else}}立即创建{{end}}</button>
+    </div>
+  </form>
+</dialog>
+{{end}}
+
+{{define "center-browser-header"}}
+<a class="button btn-quiet" href="/">← 返回浏览器列表</a>
+<div class="actionbar-group">
+{{if not .Browser.Fenced}}
+<form method="post" action="/browsers/{{.Browser.ID}}/open" target="_blank">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <button type="submit" class="btn-primary">{{icon "external"}}{{if .Browser.IsRunning}}打开远程画面{{else}}启动并打开画面{{end}}{{if .Browser.HasDirectOrigin}} ({{if .Browser.PreferDirect}}节点直连{{else}}中心转发{{end}}){{end}}</button>
+</form>
+{{if .Browser.HasDirectOrigin}}
+<form method="post" action="/browsers/{{.Browser.ID}}/open" target="_blank">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="mode" value="{{if .Browser.PreferDirect}}center{{else}}direct{{end}}">
+  <button type="submit" class="button">{{icon "external"}}{{if .Browser.PreferDirect}}经中心转发打开{{else}}节点直连打开{{end}}</button>
+</form>
+{{end}}
+{{if .Browser.IsRunning}}
+<form method="post" action="/browsers/{{.Browser.ID}}/stop">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="return" value="/browsers/{{.Browser.ID}}">
+  <button type="submit">{{icon "stop"}}停止并封存</button>
+</form>
+{{else}}
+<form method="post" action="/browsers/{{.Browser.ID}}/start">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="return" value="/browsers/{{.Browser.ID}}">
+  <button type="submit">{{icon "play"}}仅后台启动</button>
+</form>
+{{end}}
+{{end}}
+{{if gt .Browser.LatestStateSeq 0}}
+<a class="button" href="/browsers/{{.Browser.ID}}/capsules/latest">{{icon "download"}}导出最新 .bpbundle</a>
+{{end}}
+</div>
+{{end}}
+
+{{define "center-browser-body"}}
+{{if .Conflicts}}
+<section class="panel" id="conflicts">
+  <div class="panel-heading">
+    <div>
+      <h2 style="color:var(--warning-text)">检测到离线配置并发分叉 (config_conflict)</h2>
+      <p>节点在离线自治期间修改了实例配置，中心已完整保留双方快照，请人工选择生效版本。</p>
+    </div>
+    <span class="badge warning">共 {{len .Conflicts}} 处待裁决</span>
+  </div>
+  <div class="panel-body">
+    <div class="two-cards">
+      <div class="sub-card">
+        <h3>中心当前快照 (rev #{{.Browser.ConfigRev}})</h3>
+        <div class="code-box"><code>{{.CurrentSnapshotJSON}}</code></div>
+      </div>
+      {{range .Conflicts}}
+      <div class="sub-card">
+        <h3>节点上报版本 (base #{{.BaseRev}} → new #{{.NewRev}})</h3>
+        <div class="code-box"><code>{{.SnapshotJSON}}</code></div>
+        <form class="row-actions" method="post" action="/browsers/{{$.Browser.ID}}/resolve-conflict">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <input type="hidden" name="op_id" value="{{.OpID}}">
+          <button type="submit" name="resolution" value="accept_node" class="btn-primary">采纳节点配置</button>
+          <button type="submit" name="resolution" value="keep_center">保留中心配置</button>
+        </form>
+      </div>
+      {{end}}
+    </div>
+  </div>
+</section>
+{{end}}
+
+<div class="section-tabs" data-tab-group="center-browser" role="tablist">
+  <button type="button" class="section-tab active" data-tab-target="overview" role="tab" aria-selected="true">实例概览</button>
+  <button type="button" class="section-tab" data-tab-target="edit" role="tab" aria-selected="false">编辑配置</button>
+  <button type="button" class="section-tab" data-tab-target="accounts" role="tab" aria-selected="false">已登录账号 ({{len .Browser.Accounts}})</button>
+  <button type="button" class="section-tab" data-tab-target="fingerprint" role="tab" aria-selected="false">指纹与自检</button>
+  <button type="button" class="section-tab" data-tab-target="collab" role="tab" aria-selected="false">人机协同</button>
+  <button type="button" class="section-tab" data-tab-target="policy" role="tab" aria-selected="false">运行策略</button>
+  <button type="button" class="section-tab" data-tab-target="snapshots" role="tab" aria-selected="false">快照与回滚 ({{len .Snapshots}})</button>
+  <button type="button" class="section-tab" data-tab-target="migrate" role="tab" aria-selected="false">跨机搬家与灾备</button>
+</div>
+
+<section class="panel tab-pane" data-tab-pane="center-browser" data-pane-name="overview">
+  <div class="panel-heading">
+    <div>
+      <h2>运行环境与指纹摘要</h2>
+      <p>当前承载节点：<strong>{{.Browser.OwnerNodeName}}</strong> (<code>{{.Browser.OwnerNodeID}}</code> · {{if .Browser.NodeOnline}}在线{{else}}离线{{end}})</p>
+    </div>
+    <div class="inline-chips">
+      <span class="badge{{if eq .Browser.SessionMode "account_round"}} info{{end}}">{{.Browser.SessionModeLabel}}</span>
+      <span class="badge {{.Browser.StateTone}}"><span class="badge-dot"></span>{{.Browser.StateLabel}}</span>
+    </div>
+  </div>
+  <div class="panel-body">
+    {{if eq .Browser.SessionMode "account_round"}}
+    <div class="sub-card">
+      <h3>{{icon "refresh"}}多账号轮转实时控制 (account_round)</h3>
+      <p>当前使用独立临时目录 <code>round-profile</code> 运行并动态派生指纹与 Resin 粘性出口；关闭轮次后立即清空临时数据，绝不污染基线 <code>.bpbundle</code> 胶囊。</p>
+      <div class="inline-chips">
+        {{if .Round.Active}}
+        <span class="badge success"><span class="badge-dot"></span>轮次运行中 · {{.Round.RoundID}}</span>
+        <span class="badge info">粘性账号：{{.Round.AccountKey}}</span>
+        {{else}}
+        <span class="badge">当前无活动轮次</span>
+        {{end}}
+      </div>
+      <div class="two-cards" style="margin-top:6px">
+        <form class="stack-form" method="post" action="/browsers/{{.Browser.ID}}/round/open">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <div class="form-two-col">
+            <label>粘性账号标识 (account_key)<input type="text" name="account_key" placeholder="例如：shop-de-02" required></label>
+            <label>轮次 ID（留空自动生成）<input type="text" name="round_id" placeholder="留空自动生成"></label>
+          </div>
+          <div class="form-actions"><button type="submit" class="btn-primary btn-sm">{{icon "play"}}开启 / 切换新轮次</button></div>
+        </form>
+        <form class="stack-form" method="post" action="/browsers/{{.Browser.ID}}/round/close" style="align-self:end">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <div class="form-actions"><button type="submit" class="btn-danger btn-sm"{{if not .Round.Active}} disabled{{end}}>{{icon "stop"}}关闭当前轮次并清空临时目录</button></div>
+        </form>
+      </div>
+    </div>
+    {{end}}
+
+    <dl class="detail-grid">
+      <div><dt>内核引擎 / 会话模式</dt><dd>{{.Browser.EngineLabel}} {{.Browser.EngineVersion}} · {{.Browser.SessionModeLabel}}</dd></div>
+      <div><dt>显示驱动 / 看屏模式</dt><dd>{{.Browser.DisplayLabel}} · {{.Browser.OpenModeLabel}}</dd></div>
+      <div><dt>地区 / 时区</dt><dd>{{.Browser.RegionName}} ({{.Timezone}})</dd></div>
+      <div><dt>系统人格 / 分辨率</dt><dd>{{.Browser.OSLabel}} · {{.Browser.Resolution}}</dd></div>
+      <div><dt>使用网络</dt><dd>{{.Browser.ProxySummary}}</dd></div>
+      <div><dt>初始网址 (start_url)</dt><dd class="mono">{{if .Browser.StartURL}}{{.Browser.StartURL}}{{else}}{{if .Defaults.DefaultStartURL}}全局默认：{{.Defaults.DefaultStartURL}}{{else}}空白页{{end}}{{end}}</dd></div>
+      <div><dt>空闲自停 / 缓存策略</dt><dd>{{.Browser.IdleSummary}} · {{.Browser.CacheLimitSummary}}</dd></div>
+      <div><dt>Home 占用 / 预警线</dt><dd class="tabular">Home {{.Browser.ProfileDiskMiB}} MiB{{if gt .Browser.DiskWarnThresholdMiB 0}} / 预警 {{.Browser.DiskWarnThresholdMiB}} MiB{{else}} · 预警关闭{{end}}{{if .Browser.DiskWarn}} <span class="badge warning" title="目录占用已达软告警阈值 {{.Browser.DiskWarnThresholdMiB}} MiB">超阈</span>{{end}}{{if and .Browser.IsRunning (gt .Browser.ProcessMemMiB 0)}} · RAM {{.Browser.ProcessMemMiB}} MiB{{end}}</dd></div>
+      <div><dt>缓存 / 租约策略</dt><dd>{{.Browser.CacheLabel}} · {{.Browser.LeaseLabel}}</dd></div>
+    </dl>
+
+    <details style="padding:12px 14px;border-radius:10px;background:var(--bg-surface-subtle);border:1px solid var(--border-subtle)">
+      <summary style="cursor:pointer;font-weight:600;font-size:13px;color:var(--text-secondary)">底层胶囊与一致性元数据 (ID / Epoch / 封存时间)</summary>
+      <dl class="detail-grid" style="margin-top:12px">
+        <div><dt>Browser ID</dt><dd class="mono">{{.Browser.ID}}</dd></div>
+        <div><dt>权属纪元 / 配置修订</dt><dd class="mono">Epoch #{{.Browser.OwnerEpoch}} · rev #{{.Browser.ConfigRev}}</dd></div>
+        <div><dt>最新胶囊封存时间</dt><dd class="mono">{{.CapsuleTimeText}}{{if gt .Browser.LatestStateSeq 0}} <span class="cell-sub">(Seq #{{.Browser.LatestStateSeq}})</span>{{end}}</dd></div>
+        <div><dt>最新胶囊 SHA-256</dt><dd class="mono">{{if .CapsuleSHA256}}{{.CapsuleSHA256}}{{else}}尚未封存胶囊{{end}}</dd></div>
+        <div><dt>租约截止时间</dt><dd class="mono">{{.LeaseDeadlineText}}</dd></div>
+      </dl>
+    </details>
+
+    <div class="panel-heading" style="padding:12px 0 0;border-top:1px solid var(--border-subtle);border-bottom:0">
+      <div>
+        <h3 style="margin:0;font-size:14px;color:var(--danger-text)">危险操作</h3>
+        <p>删除浏览器将同时移除节点实例数据与中心目录记录（需先停止实例）。</p>
+      </div>
+      <button type="button" class="btn-danger" data-modal-open="delete-detail-browser">{{icon "trash"}}删除此浏览器</button>
+    </div>
+    <dialog id="delete-detail-browser" aria-labelledby="delete-detail-title">
+      <form class="modal-shell stack-form" method="post" action="/browsers/{{.Browser.ID}}/delete">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <input type="hidden" name="return" value="/browsers/{{.Browser.ID}}">
+        <div class="modal-header">
+          <h2 id="delete-detail-title">确认删除浏览器</h2>
+          <button type="button" class="btn-quiet btn-sm" data-modal-close>关闭</button>
+        </div>
+        <div class="modal-body stack-form">
+          <p class="notice danger">即将永久删除 <strong>{{.Browser.Name}}</strong>（<code class="mono">{{.Browser.ID}}</code>）。请确认实例已停止。</p>
+          <label class="check-label"><input type="checkbox" name="confirm_delete" value="1" required><span>我确认永久删除此浏览器及其节点本地目录</span></label>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn-quiet" data-modal-close>取消</button>
+          <button type="submit" class="btn-danger">{{icon "trash"}}确认删除</button>
+        </div>
+      </form>
+    </dialog>
+  </div>
+</section>
+
+<section class="panel tab-pane" data-tab-pane="center-browser" data-pane-name="edit" hidden>
+  <div class="panel-heading">
+    <div>
+      <h2>编辑实例配置</h2>
+      <p>在浏览器处于「已停止」且归属节点在线时，修改将实时下发节点落盘并同步递增配置版本（当前 <code>rev #{{.Browser.ConfigRev}}</code>）。</p>
+    </div>
+  </div>
+  <div class="panel-body">
+    <form class="stack-form" method="post" action="/browsers/{{.Browser.ID}}/config">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <div class="form-two-col">
+        <label>实例名称<input type="text" name="name" value="{{.Browser.Name}}" required></label>
+        <label>会话模式
+          <select name="session_mode">
+            <option value="persistent" {{if ne .Browser.SessionMode "account_round"}}selected{{end}}>普通浏览器 (持久保存登录态)</option>
+            <option value="account_round" {{if eq .Browser.SessionMode "account_round"}}selected{{end}}>多账号轮转环境 (每轮干净临时目录)</option>
+          </select>
+        </label>
+      </div>
+      <div class="form-two-col">
+        <label>内核引擎（只读 · 创建后不可变更）
+          <input type="text" value="{{.Browser.EngineLabel}}{{if .Browser.EngineVersion}} {{.Browser.EngineVersion}}{{end}}（归属节点：{{.Browser.OwnerNodeName}}）" disabled>
+        </label>
+        <label>显示驱动（按归属节点能力过滤）
+          <select name="display_driver">
+            {{range .DisplayDriverOptions}}
+            <option value="{{.Value}}" {{if .Selected}}selected{{end}}{{if and (not .Supported) (not .Selected)}} disabled{{end}}>{{.Label}}</option>
+            {{end}}
+          </select>
+          {{if .CurrentDriverUnsupported}}<span class="field-help" style="color:var(--warning-text)">当前所选驱动在节点 {{.Browser.OwnerNodeName}} 上未启用，建议切换为该节点已启用的驱动。</span>{{end}}
+          {{if not .OwnerDriversKnown}}<span class="field-help">该节点尚未上报可用驱动列表，保存后启动前请确认本机已配置对应驱动。</span>{{end}}
+        </label>
+      </div>
+      <div class="form-two-col">
+        <label>初始打开网址 (start_url)
+          <input type="url" name="start_url" value="{{.Browser.StartURL}}" placeholder="留空则沿用全局默认">
+        </label>
+        <label>系统人格 (OS Persona)
+          <select name="os_persona">
+            <option value="windows" {{if eq .Browser.OSPersona "windows"}}selected{{end}}>Windows Desktop</option>
+            <option value="macos" {{if eq .Browser.OSPersona "macos"}}selected{{end}}>macOS Desktop</option>
+            <option value="linux" {{if eq .Browser.OSPersona "linux"}}selected{{end}}>Linux Desktop</option>
+          </select>
+        </label>
+      </div>
+      <div class="form-two-col">
+        <label>地区与语言预设
+          <select name="region_id">
+            {{range .Regions}}<option value="{{.ID}}" {{if eq $.Browser.RegionID .ID}}selected{{end}}>{{.Name}} ({{.Timezone}})</option>{{end}}
+          </select>
+        </label>
+        <label>屏幕分辨率预设
+          <select name="display_id">
+            {{range .Displays}}<option value="{{.ID}}" {{if eq $.Browser.DisplayID .ID}}selected{{end}}>{{.Name}}</option>{{end}}
+          </select>
+        </label>
+      </div>
+      <div class="form-two-col">
+        <label>代理变更方式
+          <select name="proxy_mode">
+            <option value="keep">保持当前网络 ({{.Browser.ProxySummary}})</option>
+            <option value="set">更换为下方所选全局代理或自定义代理</option>
+            <option value="clear">清除代理改为直连 (Direct)</option>
+          </select>
+        </label>
+        <label>更换为全局代理池（当左侧选「更换」时生效）
+          <select name="global_proxy_id">
+            <option value="">— 不使用全局代理池 —</option>
+            {{range .GlobalProxies}}<option value="{{.ID}}">{{.Name}} ({{.Summary}})</option>{{end}}
+          </select>
+        </label>
+      </div>
+      <div class="form-two-col">
+        <label>或手动填写新代理地址
+          <input type="text" name="proxy_url" placeholder="socks5://user:pass@host:1080">
+        </label>
+        <label>状态缓存模式
+          <select name="cache_mode">
+            <option value="local_cached" {{if eq .Browser.CacheMode "local_cached"}}selected{{end}}>本地热缓存</option>
+            <option value="ephemeral_cache" {{if eq .Browser.CacheMode "ephemeral_cache"}}selected{{end}}>隐私即焚</option>
+          </select>
+        </label>
+      </div>
+      <div class="form-two-col">
+        <label>失联租约保护
+          <select name="lease_policy">
+            <option value="offline_autonomous" {{if eq .Browser.LeasePolicy "offline_autonomous"}}selected{{end}}>离线自治</option>
+            <option value="strict_lease" {{if eq .Browser.LeasePolicy "strict_lease"}}selected{{end}}>严格租约</option>
+          </select>
+        </label>
+        <label>标签（逗号分隔）<input type="text" id="edit-browser-tags" name="tags" value="{{.Browser.TagsCSV}}"></label>
+      </div>
+      <label>备注<input type="text" name="notes" value="{{.Browser.Notes}}"></label>
+      {{if .AllTags}}
+      <div class="inline-chips">
+        <span class="field-help">已有标签快速追加：</span>
+        {{range .AllTags}}<button type="button" class="tag-pill" data-tag-append="{{.}}" data-tag-target="edit-browser-tags">+ #{{.}}</button>{{end}}
+      </div>
+      {{end}}
+      <div class="form-actions"><button type="submit" class="btn-primary">保存配置更新</button></div>
+    </form>
+  </div>
+</section>
+
+<div class="tab-pane stack-form" data-tab-pane="center-browser" data-pane-name="accounts" hidden>
+  <section class="panel">
+    <div class="panel-heading">
+      <div>
+        <h2>已登录站点账号标注与 Vaultwarden 凭据绑定 <span class="count-pill">{{len .Browser.Accounts}}</span></h2>
+        <p>仅将非敏感站点名、账号标识与 Vaultwarden 条目 ID 存入加密胶囊；真实密码与 2FA 种子永不离开中心 <code>cred-broker.service</code>。</p>
+      </div>
+    </div>
+    {{if .Browser.Accounts}}
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>站点</th><th>登录账号</th><th>来源</th><th>状态</th><th>快捷复制与操作</th></tr></thead>
+        <tbody>
+          {{range .Browser.Accounts}}
+          <tr>
+            <td><strong>{{.Site}}</strong>{{if .Folder}}<span class="cell-sub">目录：{{.Folder}}</span>{{end}}</td>
+            <td class="mono">{{.Account}}</td>
+            <td>{{if eq .Source "broker"}}<span class="badge info">Vaultwarden</span>{{else}}<span class="badge">手动登记</span>{{end}}</td>
+            <td>{{if eq .Status "active"}}<span class="badge success">登录有效</span>{{else}}<span class="badge warning">已失效</span>{{end}}</td>
+            <td>
+              <div class="row-actions">
+                <button type="button" class="btn-quiet btn-sm" data-copy-text="{{.Account}}">复制账号</button>
+                {{if eq .Source "broker"}}
+                  {{if .HasSecret}}<button type="button" class="btn-quiet btn-sm" data-cred-copy="password" data-browser-id="{{$.Browser.ID}}" data-item-id="{{.ItemID}}" data-target="{{.Site}}">复制密码</button>{{end}}
+                  {{if .HasTOTP}}<button type="button" class="btn-quiet btn-sm" data-cred-copy="totp" data-browser-id="{{$.Browser.ID}}" data-item-id="{{.ItemID}}" data-target="{{.Site}}">复制 2FA</button>{{end}}
+                {{end}}
+                <form method="post" action="/browsers/{{$.Browser.ID}}/accounts/toggle" style="margin:0">
+                  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                  <input type="hidden" name="account_id" value="{{.ID}}">
+                  <button type="submit" class="btn-quiet btn-sm">{{if eq .Status "active"}}标为失效{{else}}标为有效{{end}}</button>
+                </form>
+                <form method="post" action="/browsers/{{$.Browser.ID}}/accounts/delete" style="margin:0">
+                  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                  <input type="hidden" name="account_id" value="{{.ID}}">
+                  <button type="submit" class="btn-danger btn-sm">{{icon "trash"}}移除</button>
+                </form>
+              </div>
+            </td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}
+    <div class="empty-state"><strong>尚未登记任何已登录账号</strong><p>可在下方手动备注常用站点账号，或直接绑定 Vaultwarden 凭据条目实现一键复制密码/2FA。</p></div>
+    {{end}}
+  </section>
+
+  <div class="two-cards">
+    <section class="panel">
+      <div class="panel-heading"><div><h2>手动登记账号标注</h2><p>用于记录此浏览器已登录的业务账号（运行中即可直接保存）。</p></div></div>
+      <div class="panel-body">
+        <form class="stack-form" method="post" action="/browsers/{{.Browser.ID}}/accounts/add">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <label>站点域名或平台名称<input type="text" name="site" placeholder="例如：amazon.de 或 GitHub" required></label>
+          <label>账号标识 / 邮箱<input type="text" name="account" placeholder="ops@example.com" required></label>
+          <label>初始状态
+            <select name="status">
+              <option value="active">登录有效</option>
+              <option value="invalid">已失效 / 待重登</option>
+            </select>
+          </label>
+          <div class="form-actions"><button type="submit" class="btn-primary btn-sm">{{icon "plus"}}添加标注</button></div>
+        </form>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-heading"><div><h2>绑定 Vaultwarden 凭据条目</h2><p>通过本机 <code>cred-broker.service</code> 实时解析密码与 2FA，节点零明文。</p></div></div>
+      <div class="panel-body">
+        {{if and .CredBroker.Reachable (not .CredBroker.Locked)}}
+        <form class="stack-form" method="post" action="/browsers/{{.Browser.ID}}/accounts/bind-broker">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <label>选择 Vaultwarden 允许目录中的条目 ({{len .BrokerItems}} 个可用)
+            <select name="item_id" required>
+              {{range .BrokerItems}}<option value="{{.ID}}">[{{.Folder}}] {{.Name}} ({{.Username}})</option>{{end}}
+            </select>
+          </label>
+          <div class="form-actions"><button type="submit" class="btn-primary btn-sm">{{icon "token"}}绑定此凭据条目</button></div>
+        </form>
+        <hr class="row-menu-sep">
+        <form class="stack-form" method="post" action="/browsers/{{.Browser.ID}}/accounts/pool-folder">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <label>多账号轮转池目录（可选，允许轮转环境按目录调用同池凭据）
+            <select name="account_pool_folder">
+              <option value="">— 不绑定目录池 —</option>
+              {{$curFolder := .Browser.AccountPoolFolder}}
+              {{range .CredBroker.AllowedFolders}}<option value="{{.}}" {{if eq $curFolder .}}selected{{end}}>{{.}}</option>{{end}}
+            </select>
+          </label>
+          <div class="form-actions"><button type="submit" class="btn-quiet btn-sm">保存目录池设置</button></div>
+        </form>
+        {{else}}
+        <p class="field-help">凭据服务当前状态：<strong>{{.CredBroker.Status}}</strong>{{if .CredBroker.Locked}}（保险库已锁定）{{end}}。请前往 <a href="/settings?tab=credentials">管理员设置 → 凭据服务</a> 核查连接与同步状态。</p>
+        {{end}}
+      </div>
+    </section>
+  </div>
+</div>
+
+<div class="tab-pane stack-form" data-tab-pane="center-browser" data-pane-name="fingerprint" hidden>
+  <section class="panel">
+    <div class="panel-heading">
+      <div>
+        <h2>Layer 1 · 冻结指纹配置参数</h2>
+        <p>创建时确定性冻结并随加密胶囊一同迁移；内核升级或跨机迁移后仍保持同一硬件与区域人格。</p>
+      </div>
+      <span class="badge">{{.Browser.EngineLabel}} {{.Browser.EngineVersion}}</span>
+    </div>
+    <div class="panel-body">
+      <dl class="detail-grid">
+        <div><dt>指纹种子 (Seed)</dt><dd class="mono">{{if gt .Fingerprint.Seed 0}}{{.Fingerprint.Seed}}{{else}}节点启动自动派生{{end}}</dd></div>
+        <div><dt>系统人格 (OS Persona)</dt><dd>{{.Browser.OSLabel}}</dd></div>
+        <div><dt>地区与时区</dt><dd>{{.Browser.RegionName}} · <span class="mono">{{.Timezone}}</span></dd></div>
+        <div><dt>语言链 (Accept-Language)</dt><dd class="mono">{{if .LanguagesCSV}}{{.LanguagesCSV}}{{else}}跟随地区默认{{end}}</dd></div>
+        <div><dt>屏幕模式 / 分辨率 / DPR</dt><dd>{{.Browser.Resolution}}{{if .Fingerprint.Display.DPR}} · <span class="mono">{{.Fingerprint.Display.DPR}}</span>{{end}}</dd></div>
+        <div><dt>硬件核心 / 内存 / 存储配额</dt><dd class="mono">{{if gt .Fingerprint.Persona.HWConcurrency 0}}{{.Fingerprint.Persona.HWConcurrency}} 核 · {{.Fingerprint.Persona.DeviceMemory}} GiB · {{.Fingerprint.Persona.StorageQuotaMB}} MiB{{else}}内核按种子派生{{end}}</dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-heading">
+      <div>
+        <h2>Layer 2 · FP5 实时 JS 指纹体检报告</h2>
+        <p>通过节点本地回环探针在运行中的真实浏览器内采集 22 项 JS / HTTP / WebGL / Canvas / WebRTC 运行时指纹信号并与冻结配置逐项比对（最近体检：{{.FP5ObservedText}}）。</p>
+      </div>
+      <form method="post" action="/browsers/{{.Browser.ID}}/fingerprint-check" style="margin:0">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <input type="hidden" name="return" value="/browsers/{{.Browser.ID}}?tab=fingerprint">
+        <button type="submit" class="btn-primary btn-sm"{{if not .Browser.IsRunning}} disabled title="请先启动浏览器实例再执行实时 JS 体检"{{end}}>{{icon "fingerprint"}}{{if .Browser.IsRunning}}立即执行 FP5 实时自检{{else}}请先启动实例再体检{{end}}</button>
+      </form>
+    </div>
+    {{if .FP5}}
+    <div class="panel-body" style="padding-bottom:0">
+      <div class="inline-chips">
+        {{if eq .FP5.Level "pass"}}<span class="badge success"><span class="badge-dot"></span>体检通过 (Pass)</span>{{end}}
+        {{if eq .FP5.Level "warn"}}<span class="badge warning"><span class="badge-dot"></span>存在待核验或轻度偏离 (Warn)</span>{{end}}
+        {{if eq .FP5.Level "error"}}<span class="badge danger"><span class="badge-dot"></span>检测到指纹风险 (Error)</span>{{end}}
+        <span class="cell-sub">{{.FP5.Summary}}</span>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>指纹信号项</th><th>冻结预期值</th><th>浏览器 JS 实测值</th><th>核验状态</th><th>说明</th></tr></thead>
+        <tbody>
+          {{range .FP5.Rows}}
+          <tr>
+            <td><strong>{{.Label}}</strong><span class="cell-sub mono">{{.Key}}</span></td>
+            <td class="mono">{{if .Expected}}{{.Expected}}{{else}}—{{end}}</td>
+            <td class="mono" style="max-width:340px;word-break:break-all">{{if .Actual}}{{.Actual}}{{else}}未采集{{end}}</td>
+            <td>
+              {{if eq .Status "match"}}<span class="badge success">匹配</span>{{end}}
+              {{if eq .Status "mismatch"}}<span class="badge danger">偏离</span>{{end}}
+              {{if eq .Status "pending"}}<span class="badge">待检测</span>{{end}}
+            </td>
+            <td><span class="cell-sub">{{if .Note}}{{.Note}}{{else}}—{{end}}</span></td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}
+    <div class="empty-state">
+      <strong>尚未执行 FP5 实时指纹体检</strong>
+      <p>启动实例后点击右上角「立即执行 FP5 实时自检」，即可在不暴露任何外网流量的前提下完成 22 项浏览器运行时指纹核验。</p>
+    </div>
+    {{end}}
+  </section>
+</div>
+
+<div class="tab-pane stack-form" data-tab-pane="center-browser" data-pane-name="collab" hidden>
+  <section class="panel">
+    <div class="panel-heading">
+      <div>
+        <h2>人机协同控制</h2>
+        <p>允许人机同屏查看并一键交接控制权；进入人工接管或开启协同查看时，系统自动暂停 AI 视觉输入并抑制空闲自停。</p>
+      </div>
+      <div class="inline-chips">
+        {{if and .Collab.Active (eq .Collab.Owner "human")}}<span class="badge warning"><span class="badge-dot"></span>等待人工配合</span>{{else if and .Collab.Active (eq .Collab.Owner "ai")}}<span class="badge info"><span class="badge-dot"></span>AI 协同操作中</span>{{else if .Collab.Allowed}}<span class="badge success">已允许 AI 协同</span>{{else}}<span class="badge">默认互斥保护</span>{{end}}
+      </div>
+    </div>
+    <div class="panel-body">
+      <p class="cell-sub" style="margin:0 0 12px;font-size:13px;line-height:1.55">
+        {{if and .Collab.Active (eq .Collab.Owner "human")}}当前控制权在<strong>人工</strong>{{if .Collab.Reason}}（原因：{{.Collab.Reason}}）{{end}}；AI 写操作已暂停，只读看屏：<strong>{{if .Collab.ReadOnlyView}}已开启{{else}}已关闭{{end}}</strong>。{{else if and .Collab.Active (eq .Collab.Owner "ai")}}当前控制权在<strong>AI 自动化代理</strong>，可随时点击接管或终止；只读看屏：<strong>{{if .Collab.ReadOnlyView}}已开启{{else}}已关闭{{end}}</strong>。{{else}}当前无进行中的 AI 操作。AI 协同接入：<strong>{{if .Collab.Allowed}}已允许{{else}}已关闭{{end}}</strong>；只读看屏保护：<strong>{{if .Collab.ReadOnlyView}}已开启{{else}}已关闭{{end}}</strong>。{{end}}
+      </p>
+      <div class="row-actions" style="flex-wrap:wrap;gap:8px">
+        {{if and .Collab.Active (eq .Collab.Owner "human")}}
+        <form method="post" action="/browsers/{{.Browser.ID}}/collab" style="margin:0">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <input type="hidden" name="action" value="resume_ai">
+          <input type="hidden" name="reason" value="人工已处理完成">
+          <button type="submit" class="btn-primary btn-sm">完成并交回 AI</button>
+        </form>
+        {{end}}
+        {{if and .Collab.Active (eq .Collab.Owner "ai")}}
+        <form method="post" action="/browsers/{{.Browser.ID}}/collab" style="margin:0">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <input type="hidden" name="action" value="takeover">
+          <input type="hidden" name="reason" value="管理员从中心详情页接管">
+          <button type="submit" class="btn-primary btn-sm"{{if not .Collab.Allowed}} disabled{{end}}>暂停 AI / 我来接管</button>
+        </form>
+        {{end}}
+        {{if not .Collab.Active}}
+        <form method="post" action="/browsers/{{.Browser.ID}}/collab" style="margin:0">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <input type="hidden" name="action" value="set_allowed">
+          <button type="submit" class="btn-quiet btn-sm">{{if .Collab.Allowed}}关闭 AI 协同{{else}}允许 AI 协同{{end}}</button>
+        </form>
+        {{end}}
+        <form method="post" action="/browsers/{{.Browser.ID}}/collab" style="margin:0">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <input type="hidden" name="action" value="toggle_readonly">
+          <button type="submit" class="btn-quiet btn-sm">{{if .Collab.ReadOnlyView}}关闭只读看屏{{else}}开启只读看屏{{end}}</button>
+        </form>
+        {{if .Collab.Active}}
+        <form method="post" action="/browsers/{{.Browser.ID}}/collab" style="margin:0">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <input type="hidden" name="action" value="abort">
+          <input type="hidden" name="reason" value="管理员中止协同">
+          <button type="submit" class="btn-danger btn-sm">终止 AI</button>
+        </form>
+        {{end}}
+      </div>
+    </div>
+  </section>
+</div>
+
+<div class="tab-pane stack-form" data-tab-pane="center-browser" data-pane-name="policy" hidden>
+  <section class="panel">
+    <div class="panel-heading">
+      <div>
+        <h2>单实例运行策略与 Home 预警覆盖</h2>
+        <p>运行中即可保存生效；设为「跟随全局」时自动继承 <a href="/settings?tab=policies">管理员设置 → 浏览器策略</a> 中的默认值。</p>
+      </div>
+    </div>
+    <div class="panel-body">
+      <form class="stack-form" method="post" action="/browsers/{{.Browser.ID}}/policy" style="max-width:780px">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <input type="hidden" name="session_mode" value="{{.Browser.SessionMode}}">
+        <input type="hidden" name="start_url" value="{{.Browser.StartURL}}">
+
+        <div class="form-two-col">
+          <label>无人看屏自动停止策略
+            <select name="idle_mode">
+              <option value="inherit" {{if eq .Browser.IdleMode "inherit"}}selected{{end}}>跟随全局策略</option>
+              <option value="off" {{if eq .Browser.IdleMode "off"}}selected{{end}}>关闭（永不自动停止）</option>
+              <option value="disconnected" {{if eq .Browser.IdleMode "disconnected"}}selected{{end}}>无人连接且无 AI 租约时定时停止</option>
+            </select>
+          </label>
+          <label>空闲超时时长 (1–1440 分钟)
+            <input type="number" name="idle_minutes" min="1" max="1440" value="{{if gt .Browser.IdleMinutes 0}}{{.Browser.IdleMinutes}}{{else}}30{{end}}">
+          </label>
+        </div>
+
+        <div class="policy-zone">
+          <div class="policy-zone-head">
+            <strong>内核磁盘缓存上限（仅管可再生缓存）</strong>
+            <span class="badge info">主动控流 · 停机自动回收</span>
+          </div>
+          <div class="form-two-col">
+            <label>缓存上限模式
+              <select name="cache_limit_mode">
+                <option value="inherit" {{if eq .Browser.CacheLimitMode "inherit"}}selected{{end}}>跟随全局缓存上限</option>
+                <option value="unlimited" {{if eq .Browser.CacheLimitMode "unlimited"}}selected{{end}}>不限制缓存大小</option>
+                <option value="limit" {{if eq .Browser.CacheLimitMode "limit"}}selected{{end}}>指定上限 (MiB)</option>
+              </select>
+            </label>
+            <label>指定上限值 (64–16384 MiB)
+              <input type="number" name="cache_limit_mib" min="64" max="16384" value="{{if gt .Browser.CacheLimitMiB 0}}{{.Browser.CacheLimitMiB}}{{else}}512{{end}}">
+            </label>
+          </div>
+          <p class="field-help">当前生效：<strong>{{.Browser.CacheLimitSummary}}</strong>（全局停机兜底倍率 {{.Defaults.CacheStopMultiplier}}×；仅回收 <code>Cache / Code Cache / GPUCache</code> 等临时缓存，保 Cookie、IndexedDB、扩展与 Downloads）。</p>
+        </div>
+
+        <div class="policy-zone">
+          <div class="policy-zone-head">
+            <strong>Home 目录总占用软告警（含缓存 + 站点数据 / 扩展 / Downloads）</strong>
+            <span class="badge warning">仅亮牌提醒 · 绝不自动删除</span>
+          </div>
+          <div class="form-two-col">
+            <label>预警模式
+              <select name="disk_warn_mode">
+                <option value="inherit" {{if eq .Browser.DiskWarnMode "inherit"}}selected{{end}}>跟随全局预警线</option>
+                <option value="off" {{if eq .Browser.DiskWarnMode "off"}}selected{{end}}>关闭此实例预警</option>
+                <option value="custom" {{if eq .Browser.DiskWarnMode "custom"}}selected{{end}}>自定义预警线 (MiB)</option>
+              </select>
+            </label>
+            <label>自定义预警值 (64–131072 MiB)
+              <input type="number" name="disk_warn_mib" min="64" max="131072" value="{{if gt .Browser.DiskWarnMiB 0}}{{.Browser.DiskWarnMiB}}{{else}}4096{{end}}">
+            </label>
+          </div>
+          <p class="field-help">当前生效：<strong>{{.Browser.DiskWarnSummary}}</strong>。重度站点（如网盘、Telegram、Discord）常驻较大 <code>IndexedDB</code> 时，可在此单独调高或关闭预警。</p>
+        </div>
+
+        <div class="form-actions"><button type="submit" class="btn-primary">保存运行策略</button></div>
+      </form>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-heading">
+      <div>
+        <h2>保 Cookie 清理磁盘缓存与下载目录</h2>
+        <p>「清理缓存」仅删除 <code>Cache / Code Cache / GPUCache / ShaderCache / cache2</code> 等可再生缓存，完整保留 Cookie、LocalStorage、IndexedDB、登录态、扩展插件与 <code>Downloads</code>；「清空 Downloads」仅清空该实例的下载目录（胶囊封存与云备份已自动跳过 <code>Downloads</code>）。</p>
+      </div>
+      <span class="badge {{if .Browser.DiskWarn}}warning{{end}} tabular">当前 Home：{{.Browser.ProfileDiskMiB}} MiB{{if gt .Browser.DiskWarnThresholdMiB 0}} / 预警 {{.Browser.DiskWarnThresholdMiB}} MiB{{end}}</span>
+    </div>
+    <div class="panel-body">
+      <div class="row-actions">
+        <form method="post" action="/browsers/{{.Browser.ID}}/clean-cache" style="margin:0">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <input type="hidden" name="return" value="/browsers/{{.Browser.ID}}?tab=policy">
+          <button type="submit" class="btn-primary btn-sm"{{if .Browser.IsRunning}} disabled title="请先停止浏览器再清理缓存"{{end}}>{{icon "refresh"}}{{if .Browser.IsRunning}}请先停止实例再清理缓存{{else}}立即清理缓存（保 Cookie）{{end}}</button>
+        </form>
+        <button type="button" class="btn-quiet btn-sm" data-modal-open="clean-downloads-modal"{{if .Browser.IsRunning}} disabled title="请先停止浏览器再清空 Downloads"{{end}}>{{icon "trash"}}清空 Downloads</button>
+      </div>
+    </div>
+    <dialog id="clean-downloads-modal" aria-labelledby="clean-downloads-title">
+      <form class="modal-shell stack-form" method="post" action="/browsers/{{.Browser.ID}}/clean-downloads">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <input type="hidden" name="return" value="/browsers/{{.Browser.ID}}?tab=policy">
+        <div class="modal-header">
+          <h2 id="clean-downloads-title">确认清空 Downloads 下载目录</h2>
+          <button type="button" class="btn-quiet btn-sm" data-modal-close>关闭</button>
+        </div>
+        <div class="modal-body stack-form">
+          <p class="notice warning">将删除浏览器 <strong>{{.Browser.Name}}</strong> 实例目录下的 <code>Downloads/</code> 文件。不会影响 Cookie、LocalStorage、IndexedDB、登录态与扩展插件。</p>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn-quiet" data-modal-close>取消</button>
+          <button type="submit" class="btn-danger">{{icon "trash"}}确认清空 Downloads</button>
+        </div>
+      </form>
+    </dialog>
+  </section>
+</div>
+
+<div class="tab-pane stack-form" data-tab-pane="center-browser" data-pane-name="snapshots" hidden>
+  <section class="panel">
+    <div class="panel-heading">
+      <div>
+        <h2>命名 <code>.bpbundle</code> 快照与单调回滚 <span class="count-pill">{{len .Snapshots}} / 5</span></h2>
+        <p>直接复用 <code>.bpbundle v1</code> 不可变密文胶囊固定关键里程碑（最多固定 5 个）；回滚会原子解包目标快照并立即封存新的递增序号 <code>Seq #N+1</code>，确保云同步与跨节点序列严格单调。</p>
+      </div>
+    </div>
+    <div class="panel-body">
+      <form class="row-actions" method="post" action="/browsers/{{.Browser.ID}}/snapshots">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <input type="text" class="search-input" name="note" placeholder="输入快照备注（例如：主号刚过 2FA 验证）" style="max-width:420px" required>
+        <button type="submit" class="btn-primary btn-sm"{{if .Browser.IsRunning}} disabled title="请先停止浏览器再创建快照"{{end}}>{{icon "cloud"}}{{if .Browser.IsRunning}}请先停止实例{{else}}封存并固定命名快照{{end}}</button>
+      </form>
+    </div>
+    {{if .Snapshots}}
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>胶囊序号</th><th>快照备注</th><th>胶囊大小</th><th>创建时间 (UTC)</th><th>操作</th></tr></thead>
+        <tbody>
+          {{range .Snapshots}}
+          <tr>
+            <td class="mono"><strong>Seq #{{.StateSeq}}</strong></td>
+            <td>{{.Note}}</td>
+            <td class="mono tabular">{{.SizeText}}</td>
+            <td class="mono tabular">{{.CreatedText}}</td>
+            <td>
+              <div class="row-actions">
+                <button type="button" class="btn-primary btn-sm" data-modal-open="restore-snap-{{.StateSeq}}"{{if $.Browser.IsRunning}} disabled{{end}}>回滚到此快照</button>
+                <form method="post" action="/browsers/{{$.Browser.ID}}/snapshots/delete" style="margin:0">
+                  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                  <input type="hidden" name="target_seq" value="{{.StateSeq}}">
+                  <button type="submit" class="btn-quiet btn-sm">取消固定</button>
+                </form>
+              </div>
+              <dialog id="restore-snap-{{.StateSeq}}" aria-labelledby="restore-snap-title-{{.StateSeq}}">
+                <form class="modal-shell stack-form" method="post" action="/browsers/{{$.Browser.ID}}/snapshots/restore">
+                  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                  <input type="hidden" name="target_seq" value="{{.StateSeq}}">
+                  <div class="modal-header">
+                    <h2 id="restore-snap-title-{{.StateSeq}}">确认回滚快照 Seq #{{.StateSeq}}</h2>
+                    <button type="button" class="btn-quiet btn-sm" data-modal-close>关闭</button>
+                  </div>
+                  <div class="modal-body stack-form">
+                    <p class="notice warning">即将使用快照 <strong>Seq #{{.StateSeq}}（{{.Note}}）</strong> 原子替换当前浏览器数据目录，并自动封存为最新递增序号同步至中心。确认前请确保实例已停止。</p>
+                    <label class="check-label"><input type="checkbox" name="confirm_restore" value="1" required><span>我确认覆盖当前状态并回滚至 Seq #{{.StateSeq}}</span></label>
+                  </div>
+                  <div class="modal-footer">
+                    <button type="button" class="btn-quiet" data-modal-close>取消</button>
+                    <button type="submit" class="btn-primary">确认回滚</button>
+                  </div>
+                </form>
+              </dialog>
+            </td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}
+    <div class="empty-state"><strong>暂无固定命名快照</strong><p>在浏览器停止状态下，可在上方输入备注封存最多 5 个可随时回滚的命名胶囊快照。</p></div>
+    {{end}}
+  </section>
+</div>
+
+<section class="panel tab-pane" data-tab-pane="center-browser" data-pane-name="migrate" hidden>
+  <div class="panel-body">
+    <div class="two-cards">
+      <div class="sub-card" id="migrate">
+        <h3>{{icon "migrate"}}受控在线搬家 (Live Move)</h3>
+        <p>源节点停机封存最新 <code>.bpbundle</code> 上传中心 → 单事务切换 <code>owner_epoch + 1</code> → 目标节点自动解包就绪。</p>
+        {{if .TargetNodes}}
+        <form class="stack-form" method="post" action="/browsers/{{.Browser.ID}}/move">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <label>选择目标迁入节点
+            <select name="target_node_id" required>
+              {{range .TargetNodes}}<option value="{{.ID}}">{{.Name}} ({{.FreshnessText}})</option>{{end}}
+            </select>
+          </label>
+          <div class="form-actions"><button type="submit" class="btn-primary btn-sm">{{icon "migrate"}}发起受控搬家</button></div>
+        </form>
+        {{else}}
+        <p class="field-help">当前仅有 1 台已接入节点，接入第 2 台节点后即可一键跨机搬家。</p>
+        {{end}}
+      </div>
+
+      <div class="sub-card sub-card-danger" id="failover">
+        <h3>{{icon "shield"}}失联节点异地灾备复活 (Failover)</h3>
+        <p>原承载节点失联时，在备用节点上基于最新备份胶囊恢复实例并自动递增权属纪元隔离旧机。</p>
+        {{if .TargetNodes}}
+        <form class="stack-form" method="post" action="/browsers/{{.Browser.ID}}/failover">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <label>选择接管目标节点
+            <select name="target_node_id" required>
+              {{range .TargetNodes}}<option value="{{.ID}}">{{.Name}} ({{.FreshnessText}})</option>{{end}}
+            </select>
+          </label>
+          <label class="check-label">
+            <input type="checkbox" name="confirm_autonomous_force" value="1">
+            <span>若为 <code>离线自治</code> 模式，我确认旧节点已下线（重连将被自动围栏阻断）。</span>
+          </label>
+          <div class="form-actions"><button type="submit" class="btn-danger btn-sm">{{icon "shield"}}异地接管复活</button></div>
+        </form>
+        {{else}}
+        <p class="field-help">接入备用节点后可在此执行异地灾备接管。</p>
+        {{end}}
+      </div>
+    </div>
+  </div>
+</section>
+{{end}}
+
+{{define "nodes-header"}}{{end}}
+
+{{define "nodes-body"}}
+{{if or .HasCertAlert .CenterCertAlert}}
+<div class="notice danger" role="alert">
+  <span><strong>mTLS 证书到期预警：</strong>{{if .HasCertAlert}}存在节点客户端证书将在 10 天内到期或已过期，请点击下方「轮换证书」在线换证；{{end}}{{if .CenterCertAlert}}中心私有 CA 临近到期，请在 <a href="/settings?tab=security">管理员设置 → 安全与审计</a> 核查。{{end}}</span>
+</div>
+{{end}}
+<section class="panel"{{if .HasRotatingCert}} data-auto-refresh="3000"{{end}}>
+  <div class="panel-heading">
+    <div>
+      <h2>节点列表 <span class="count-pill">{{len .Nodes}}</span>{{if .HasRotatingCert}} <span class="badge warning">证书轮换中</span>{{end}}</h2>
+      <p>默认经中心 <code>mTLS</code> 反向通道转发看屏（免节点域名与公网端口）；亦可按节点选配独立 HTTPS 域名直连。</p>
+    </div>
+    <div class="panel-heading-actions">
+      <a class="button btn-primary" href="/nodes/enroll">{{icon "plus"}}接入新节点</a>
+    </div>
+  </div>
+  {{if .Nodes}}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>节点</th>
+          <th>通道与证书</th>
+          <th>引擎与显示</th>
+          <th>实例与资源</th>
+          <th class="col-actions">操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Nodes}}
+        <tr>
+          <td>
+            <div class="entity-cell">
+              <span class="item-icon-box{{if .TunnelOnline}} is-live{{else if eq .FreshnessTone "warning"}} is-warn{{end}}">{{icon "node"}}<span class="item-status-dot{{if .TunnelOnline}} online{{else if eq .FreshnessTone "warning"}} warn{{end}}" aria-hidden="true"></span></span>
+              <div class="entity-meta">
+                <div class="entity-title-row">
+                  <span class="cell-primary" title="{{.Name}}">{{.Name}}</span>
+                  <button type="button" class="id-hover-badge" data-copy-text="{{.ID}}" title="节点 ID：{{.ID}}（点击复制）">ID</button>
+                </div>
+                <div class="entity-subline">
+                  <span class="mono">{{if .RemoteIP}}{{.RemoteIP}}{{else}}IP 待上报{{end}}</span>
+                  <span class="meta-sep">·</span>
+                  <span>{{.TierLabel}}</span>
+                  {{if .GOOS}}<span class="meta-sep">·</span><span class="mono">{{.GOOS}}/{{.GOARCH}}</span>{{end}}
+                </div>
+              </div>
+            </div>
+          </td>
+          <td>
+            <div class="status-stack">
+              <div class="node-contact-row">
+                <button type="button" class="badge {{if .TunnelOnline}}success{{else}}{{.FreshnessTone}}{{end}} node-contact-trigger" data-node-contact popovertarget="contact-{{.ID}}" title="{{.ContactDetails}}">
+                  <span class="badge-dot"></span>{{if .TunnelOnline}}实时在线{{else}}{{.FreshnessText}}{{end}} ⓘ
+                </button>
+                <span class="spec-tag">{{if .PreferDirect}}优先直连{{else}}中心转发{{end}}</span>
+              </div>
+              <div id="contact-{{.ID}}" class="node-contact-popover" role="tooltip" popover>{{.ContactDetails}}</div>
+              <span class="status-sub{{if eq .CertStatusTone "danger"}} danger{{else if eq .CertStatusTone "warning"}} warn{{end}}" title="{{if .CertNotAfterText}}到期 {{.CertNotAfterText}} · {{end}}序列号 {{.CertSerial}}">
+                <span class="inline-dot {{if eq .CertStatusTone "danger"}}danger{{else if eq .CertStatusTone "warning"}}warn{{else}}online{{end}}" aria-hidden="true"></span>
+                <span>证书 {{.CertStatusText}}</span>
+              </span>
+            </div>
+          </td>
+          <td>
+            <div class="cap-grid">
+              <div class="cap-row">
+                <span class="cap-key">内核</span>
+                {{range .InstalledEngines}}<span class="spec-tag" title="{{.Engine}} {{.Version}}">{{.Engine}}</span>{{else}}<span class="cell-sub" style="margin:0">待登记</span>{{end}}
+              </div>
+              <div class="cap-row">
+                <span class="cap-key">显示</span>
+                {{range .DisplayDrivers}}<span class="spec-tag accent">{{.}}</span>{{else}}<span class="cell-sub" style="margin:0">待上报</span>{{end}}
+              </div>
+            </div>
+          </td>
+          <td class="node-load-cell">
+            <div class="node-load-head tabular">
+              <strong>{{.ActiveBrowsers}} / {{.BrowserCount}}</strong>
+              <span>运行 / 受管</span>
+            </div>
+            <div class="res-grid">
+              <div class="res-row" title="内存{{if ge .MemPct 0}} {{.MemPct}}%（{{.MemText}}）{{else}} 待上报{{end}}">
+                <span class="res-label">内存</span>
+                {{if ge .MemPct 0}}<progress class="res-progress {{.MemTone}}" value="{{.MemPct}}" max="100" aria-hidden="true"></progress>{{else}}<span></span>{{end}}
+                <span class="res-val tabular">{{.MemText}}</span>
+              </div>
+              <div class="res-row" title="磁盘{{if ge .DiskPct 0}} {{.DiskPct}}%（{{.DiskText}}）{{else}} 待上报{{end}}">
+                <span class="res-label">磁盘</span>
+                {{if ge .DiskPct 0}}<progress class="res-progress {{.DiskTone}}" value="{{.DiskPct}}" max="100" aria-hidden="true"></progress>{{else}}<span></span>{{end}}
+                <span class="res-val tabular">{{.DiskText}}</span>
+              </div>
+            </div>
+          </td>
+          <td class="col-actions">
+            <div class="row-actions">
+              <a class="button btn-primary btn-sm" href="/nodes/{{.ID}}/engines">{{icon "cpu"}}引擎</a>
+              <button type="button" class="btn-quiet btn-sm" data-modal-open="node-direct-{{.ID}}">{{icon "edit"}}配置</button>
+              <button type="button" class="btn-quiet btn-sm btn-dots" data-row-menu="node-menu-{{.ID}}" aria-haspopup="menu" aria-expanded="false" aria-label="更多节点操作" title="更多操作">⋯</button>
+              <div id="node-menu-{{.ID}}" class="row-menu-popover" role="menu" popover="manual">
+                <button type="button" class="row-menu-item" role="menuitem" data-modal-open="node-direct-{{.ID}}">{{icon "edit"}}编辑节点与看屏策略</button>
+                <a class="row-menu-item" role="menuitem" href="/nodes/{{.ID}}/engines">{{icon "cpu"}}引擎管理</a>
+                <hr class="row-menu-sep">
+                <form method="post" action="/nodes/{{.ID}}/report">
+                  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                  <button type="submit" class="row-menu-item" role="menuitem"{{if not .TunnelOnline}} disabled{{end}}>{{icon "refresh"}}立即刷新上报</button>
+                </form>
+                <form method="post" action="/nodes/{{.ID}}/renew-cert">
+                  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                  <button type="submit" class="row-menu-item" role="menuitem"{{if .PendingCertSerial}} disabled{{end}}>{{icon "shield"}}{{if .PendingCertSerial}}证书轮换中…{{else}}轮换 mTLS 证书{{end}}</button>
+                </form>
+              </div>
+            </div>
+            <dialog id="node-direct-{{.ID}}" aria-labelledby="node-direct-title-{{.ID}}">
+              <form class="modal-shell stack-form" method="post" action="/nodes/{{.ID}}/direct">
+                <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                <div class="modal-header">
+                  <h2 id="node-direct-title-{{.ID}}">编辑节点与看屏策略 · {{.Name}}</h2>
+                  <button type="button" class="btn-quiet btn-sm" data-modal-close>关闭</button>
+                </div>
+                <div class="modal-body stack-form">
+                  <label>节点名称<input type="text" name="node_name" value="{{.Name}}" maxlength="64" required></label>
+                  <label>节点心跳间隔覆写（秒 · 留空或 0 表示跟随全局默认 {{.GlobalHeartbeatSeconds}}s，支持 10–300）
+                    <input type="number" name="heartbeat_interval_seconds" min="0" max="300" value="{{if gt .HeartbeatIntervalSeconds 0}}{{.HeartbeatIntervalSeconds}}{{end}}" placeholder="留空跟随全局（当前生效 {{.EffectiveHeartbeatSeconds}}s）">
+                  </label>
+                  <label>可选节点独立直连域名（留空则仅使用中心转发）
+                    <input type="url" name="direct_origin" value="{{.DirectOrigin}}" placeholder="例如：https://node01.example.com">
+                  </label>
+                  <p class="field-help">填写后，中心签发 45 秒一次性 Ed25519 免密票据直连该节点看屏，全程无需登录节点面板。</p>
+                  <label class="check-label">
+                    <input type="checkbox" name="prefer_direct" value="1" {{if .PreferDirect}}checked{{end}}>
+                    <span>点击主列表「打开」时默认优先走此节点直连域名（不勾选则默认走中心转发，「更多 ⋯」菜单中仍可随时切换）</span>
+                  </label>
+                </div>
+                <div class="modal-footer">
+                  <button type="button" class="btn-quiet" data-modal-close>取消</button>
+                  <button type="submit" class="btn-primary">保存设置</button>
+                </div>
+              </form>
+            </dialog>
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}
+  <div class="empty-state">
+    <strong>尚未接入任何节点</strong>
+    <p>点击右上角「接入新节点」打开交互向导，复制一条命令即可完成节点部署与 mTLS 注册。</p>
+    <div style="margin-top:14px"><a class="button btn-primary" href="/nodes/enroll">{{icon "plus"}}接入第一台节点</a></div>
+  </div>
+  {{end}}
+</section>
+{{end}}
+
+{{define "node-engines-header"}}{{end}}
+
+{{define "node-engines-body"}}
+{{if not .Online}}
+<div class="notice warning" role="alert">节点当前反向 mTLS 通道离线，无法实时读写节点引擎目录；请待节点重新上线后刷新。</div>
+{{end}}
+{{if .LoadError}}
+<div class="notice danger" role="alert">{{.LoadError}}</div>
+{{end}}
+<section class="panel">
+  <div class="panel-heading">
+    <div>
+      <h2>节点已登记内核引擎 <span class="count-pill">{{len .Engines}}</span></h2>
+      <p>目标平台：<code class="mono">{{if .GOOS}}{{.GOOS}}/{{.GOARCH}}{{else}}待上报{{end}}</code>{{if .EngineRoot}} · 引擎根目录：<code class="mono">{{.EngineRoot}}</code>{{end}}</p>
+    </div>
+    <div class="panel-heading-actions">
+      <span class="badge {{if .Online}}success{{else}}warning{{end}}"><span class="badge-dot"></span>{{if .Online}}mTLS 实时在线{{else}}离线{{end}}</span>
+      <form method="post" action="/nodes/{{.Node.ID}}/report">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <input type="hidden" name="return" value="/nodes/{{.Node.ID}}/engines">
+        <button type="submit" class="btn-quiet btn-sm"{{if not .Online}} disabled{{end}}>{{icon "refresh"}}立即刷新上报</button>
+      </form>
+      <a class="button btn-quiet btn-sm" href="/nodes">← 返回节点管理</a>
+    </div>
+  </div>
+  {{if .Engines}}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>引擎</th><th>版本</th><th>架构</th><th>安装目录</th><th>登记时间</th><th>操作</th></tr></thead>
+      <tbody>
+        {{range .Engines}}
+        <tr>
+          <td><span class="badge">{{.Engine}}</span></td>
+          <td class="mono">{{.Version}}</td>
+          <td class="mono">{{.GOOS}}/{{.GOARCH}}</td>
+          <td class="mono">{{.InstallDir}}</td>
+          <td class="mono">{{.InstalledText}}</td>
+          <td>
+            <form method="post" action="/nodes/{{$.Node.ID}}/engines/delete" style="margin:0">
+              <input type="hidden" name="csrf" value="{{$.CSRF}}">
+              <input type="hidden" name="engine" value="{{.Engine}}">
+              <input type="hidden" name="version" value="{{.Version}}">
+              <input type="hidden" name="goos" value="{{.GOOS}}">
+              <input type="hidden" name="goarch" value="{{.GOARCH}}">
+              <button type="submit" class="btn-danger btn-sm"{{if not $.Online}} disabled{{end}}>{{icon "trash"}}移除登记</button>
+            </form>
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}
+  <div class="empty-state"><strong>该节点尚未登记任何引擎</strong><p>在下方登记宿主机已解压的 Chromix 或 Camoufox 引擎目录后即可生效。</p></div>
+  {{end}}
+</section>
+
+<section class="panel">
+  <div class="panel-heading">
+    <div>
+      <h2>登记 / 更新节点引擎</h2>
+      <p>通过反向 mTLS 通道直接写入该节点 <code>node.db</code> 引擎表（默认目录留空时自动拼接节点引擎根目录）。</p>
+    </div>
+  </div>
+  <div class="panel-body">
+    <form class="stack-form" method="post" action="/nodes/{{.Node.ID}}/engines">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <div class="form-two-col">
+        <label>内核引擎
+          <select name="engine">
+            <option value="chromix">chromix (Chromium 防指纹内核)</option>
+            <option value="camoufox">camoufox (Firefox 隐私内核)</option>
+          </select>
+        </label>
+        <label>版本号<input type="text" name="version" placeholder="例如：157.0.8103.78 或 159.0-beta.43" required></label>
+      </div>
+      <div class="form-two-col">
+        <label>目标系统 / 架构
+          <div class="form-two-col">
+            <input type="text" name="goos" value="{{if .GOOS}}{{.GOOS}}{{else}}linux{{end}}" placeholder="linux">
+            <input type="text" name="goarch" value="{{if .GOARCH}}{{.GOARCH}}{{else}}amd64{{end}}" placeholder="amd64">
+          </div>
+        </label>
+        <label>节点安装目录（留空则自动按根目录 + 引擎名）<input type="text" name="install_dir" placeholder="{{if .EngineRoot}}{{.EngineRoot}}/chromix{{else}}/opt/bp-v3/engines/chromix{{end}}"></label>
+      </div>
+      <div class="form-actions"><button type="submit" class="btn-primary"{{if not .Online}} disabled{{end}}>{{icon "plus"}}登记并下发节点</button></div>
+    </form>
+  </div>
+</section>
+{{end}}
+
+{{define "commands-body"}}
+<section class="panel">
+  <div class="panel-heading">
+    <div>
+      <h2>中心操作记录 <span class="count-pill">{{len .Rows}}</span></h2>
+      <p>每页展示最新 20 条记录，自动保留最近 2000 条新建、启停、改配、搬家、灾备与证书轮换操作轨迹。</p>
+    </div>
+  </div>
+  {{if .Rows}}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>时间 (UTC)</th><th>操作</th><th>节点</th><th>浏览器</th><th>状态</th><th>结果代码</th></tr></thead>
+      <tbody>
+        {{range .Rows}}
+        <tr>
+          <td class="mono tabular">{{.TimeText}}</td>
+          <td><strong>{{.ActionLabel}}</strong><span class="cell-sub mono">{{.Action}}</span></td>
+          <td>
+            {{if .NodeName}}<span class="cell-primary">{{.NodeName}}</span>{{end}}
+            {{if .NodeID}}<button type="button" class="id-hover-badge" data-copy-text="{{.NodeID}}" title="节点 ID：{{.NodeID}}（点击复制）">ID</button>{{else}}<span class="cell-sub">—</span>{{end}}
+          </td>
+          <td>
+            {{if .BrowserName}}<a class="cell-primary" href="/browsers/{{.BrowserID}}">{{.BrowserName}}</a>{{end}}
+            {{if .BrowserID}}<button type="button" class="id-hover-badge" data-copy-text="{{.BrowserID}}" title="浏览器 ID：{{.BrowserID}}（点击复制）">ID</button>{{else}}<span class="cell-sub">—</span>{{end}}
+          </td>
+          <td><span class="badge {{.StateTone}}"><span class="badge-dot"></span>{{.State}}</span></td>
+          <td class="mono">{{if .ResultCode}}{{.ResultCode}}{{else}}—{{end}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  <nav class="pagination" aria-label="操作记录分页">
+    <a class="button btn-quiet btn-sm" href="/commands">首页</a>
+    {{if gt .NextBeforeID 0}}<a class="button btn-quiet btn-sm" href="/commands?before={{.NextBeforeID}}">下一页 · 更早记录 →</a>{{end}}
+  </nav>
+  {{else}}
+  <div class="empty-state"><strong>暂无操作记录</strong><p>发起浏览器创建、启停、改配、搬家或节点证书轮换后会记录在这里。</p></div>
+  {{end}}
+</section>
+{{end}}
+
+{{define "node-enroll-header"}}{{end}}
+
+{{define "node-enroll-body"}}
+{{if .MintedEnrollToken}}
+<div class="notice success" role="alert">
+  <div>
+    <strong>已签发一次性节点注册令牌（30 分钟内有效，已自动填入下方生成命令）：</strong>
+    <div class="mono" id="minted-enroll-token" style="margin-top:6px;word-break:break-all">{{.MintedEnrollToken}}</div>
+  </div>
+  <button type="button" class="btn-sm" data-copy-target="minted-enroll-token">复制令牌</button>
+</div>
+{{end}}
+
+<section class="panel" id="wizard" data-node-wizard data-center-origin="{{.CenterOrigin}}">
+  <div class="panel-heading">
+    <div>
+      <h2>接入新节点命令生成向导</h2>
+      <p>新节点默认主动连接中心的 <code>mTLS (:29900)</code> 建立反向通道，无需配置节点域名或公网 Web 端口；先选安装形态与显示驱动，即可复制命令或下载部署文件。</p>
+    </div>
+    <div class="panel-heading-actions">
+      <span class="badge success" data-wiz-tier-badge>Tier 1 · 内核级 Docker 内部隔离网段 + 独立 Relay 防漏强隔离</span>
+      <a class="button btn-quiet btn-sm" href="/nodes">← 返回节点管理</a>
+    </div>
+  </div>
+  <div class="panel-body stack-form">
+    <div class="wiz-step-box">
+      <form method="post" action="/nodes/tokens" class="wiz-token-head">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <input type="hidden" name="return" value="/nodes/enroll">
+        <div>
+          <div class="wiz-step-title"><span class="wiz-step-num">1</span>签发一次性节点注册令牌</div>
+          <p class="field-help">单次注册消费后立即失效；也可直接粘贴此前已签发的有效令牌。</p>
+        </div>
+        <button type="submit" class="btn-primary">{{icon "token"}}签发一次性注册令牌</button>
+      </form>
+      <label class="wiz-inline-field">
+        <span class="wiz-inline-label">当前令牌</span>
+        <input type="text" class="mono" data-wiz-token value="{{if .MintedEnrollToken}}{{.MintedEnrollToken}}{{else}}bpenroll1.<请先点击右侧签发>{{end}}">
+      </label>
+    </div>
+
+    <div class="wiz-section">
+      <div class="wiz-step-title"><span class="wiz-step-num">2</span>选择安装形态（3 选 1）与显示驱动（2 选 1）</div>
+      <div class="wiz-mode-grid" role="radiogroup" aria-label="节点安装形态">
+        <label class="wiz-mode-card">
+          <input type="radio" class="wiz-sr-radio" name="wiz_mode" data-wiz-mode value="docker" checked>
+          <div class="wiz-card-top">
+            <strong>Docker 兄弟容器 (DooD)</strong>
+            <span class="badge success">Tier 1 · 推荐</span>
+          </div>
+          <p>每个浏览器运行于独立隔离容器与专属内部网段，实现内核级防漏强隔离。</p>
+          <span class="wiz-card-meta">Linux · 需挂载 docker.sock</span>
+        </label>
+        <label class="wiz-mode-card">
+          <input type="radio" class="wiz-sr-radio" name="wiz_mode" data-wiz-mode value="aio">
+          <div class="wiz-card-top">
+            <strong>单容器一体包 (AIO)</strong>
+            <span class="badge warning">Tier 2</span>
+          </div>
+          <p>免挂 docker.sock，单容器内置节点进程与显示服务，适合容器云、NAS 与桌面端。</p>
+          <span class="wiz-card-meta">Linux / macOS / Windows</span>
+        </label>
+        <label class="wiz-mode-card">
+          <input type="radio" class="wiz-sr-radio" name="wiz_mode" data-wiz-mode value="native">
+          <div class="wiz-card-top">
+            <strong>宿主机原生进程 (Native)</strong>
+            <span class="badge warning">Tier 2</span>
+          </div>
+          <p>零容器开销，显式区分非 Root 单目录与原生 Root 系统部署，可自由指定目录。</p>
+          <span class="wiz-card-meta">Debian 12/13 · Ubuntu 24.04</span>
+        </label>
+      </div>
+
+      <div class="wiz-seg-grid" role="radiogroup" aria-label="显示驱动">
+        <label class="wiz-seg-card">
+          <input type="radio" class="wiz-sr-radio" name="wiz_display" data-wiz-display value="xvnc" checked>
+          <strong>TigerVNC / Xvnc</strong>
+          <span>极简轻量、低内存占用、兼容性广</span>
+        </label>
+        <label class="wiz-seg-card">
+          <input type="radio" class="wiz-sr-radio" name="wiz_display" data-wiz-display value="selkies">
+          <strong>正版 Selkies 2.2</strong>
+          <span>WebCodecs 高清串流 + 隔离音频与文件传输</span>
+        </label>
+      </div>
+    </div>
+
+    <div class="wiz-step-box wiz-config-zone">
+      <div class="wiz-step-title"><span class="wiz-step-num">3</span>配置节点名称与安装路径</div>
+
+      <div class="wiz-priv-wrap" data-wiz-priv-wrap hidden>
+        <span class="wiz-sub-label">宿主机权限方式</span>
+        <div class="wiz-seg-grid" role="radiogroup" aria-label="宿主机权限方式">
+          <label class="wiz-seg-card">
+            <input type="radio" class="wiz-sr-radio" name="wiz_priv" data-wiz-priv value="nonroot" checked>
+            <strong>非 Root（仅自有目录权限）</strong>
+            <span>无需 sudo，程序、数据与日志全部收敛在单一目录</span>
+          </label>
+          <label class="wiz-seg-card">
+            <input type="radio" class="wiz-sr-radio" name="wiz_priv" data-wiz-priv value="root">
+            <strong>原生 Root（系统级安装）</strong>
+            <span>自动安装系统依赖，程序安装目录与数据目录可分别指定</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="wiz-path-grid" data-wiz-path-grid>
+        <label>
+          <span>节点名称</span>
+          <input type="text" data-wiz-name value="edge-node-01" placeholder="节点显示名称">
+        </label>
+        <label data-wiz-install-wrap hidden>
+          <span>程序安装目录（二进制装入 <code>&lt;目录&gt;/bin</code>）</span>
+          <input type="text" class="mono" data-wiz-install-dir value="/opt/bp-v3" placeholder="/opt/bp-v3 或 /srv/bp-node">
+        </label>
+        <label>
+          <span data-wiz-dir-label>宿主机数据目录（映射到容器 <code>/data</code>）</span>
+          <input type="text" class="mono" data-wiz-dir value="/var/lib/bp-node" placeholder="/var/lib/bp-node">
+        </label>
+      </div>
+      <p class="field-help" data-wiz-path-hint>容器内所有 SQLite、密钥、胶囊与内核统一写入宿主机数据目录（需本地磁盘，不支持 NFS/SMB）。</p>
+    </div>
+
+    <div class="wiz-section">
+      <div class="wiz-step-title"><span class="wiz-step-num">4</span>复制安装命令或下载配置文件</div>
+      <div class="wiz-output-card">
+        <div class="wiz-output-head">
+          <div class="wiz-tab-list" role="tablist" aria-label="部署交付方式">
+            <button type="button" class="wiz-tab active" data-wiz-tab="primary" role="tab" aria-selected="true">docker run 命令</button>
+            <button type="button" class="wiz-tab" data-wiz-tab="secondary" role="tab" aria-selected="false">compose.yaml</button>
+          </div>
+          <div class="wiz-output-actions">
+            <button type="button" class="btn-sm" data-wiz-download hidden>{{icon "download"}}<span data-wiz-download-label>下载 compose.yaml</span></button>
+            <button type="button" class="btn-sm" data-copy-target="wiz-generated-cmd">一键复制</button>
+          </div>
+        </div>
+        <div class="code-box wiz-code-main"><code id="wiz-generated-cmd" data-wiz-output></code></div>
+        <div class="wiz-followup" data-wiz-followup hidden>
+          <div class="code-box-head">
+            <span data-wiz-followup-title>保存文件后执行启动与注册：</span>
+            <button type="button" class="btn-sm" data-copy-target="wiz-followup-cmd">复制启动命令</button>
+          </div>
+          <code id="wiz-followup-cmd" data-wiz-followup-output></code>
+        </div>
+      </div>
+    </div>
+
+    <div class="notice info" data-wiz-note hidden></div>
+
+    <details class="wiz-advanced" data-wiz-advanced>
+      <summary>
+        <span>高级与可选配置</span>
+        <span class="wiz-advanced-summary" data-wiz-advanced-summary>默认通过中心转发看屏（免节点域名与公网端口，接入后随时可在「节点管理」修改）</span>
+      </summary>
+      <div class="wiz-advanced-body stack-form">
+        <div class="form-two-col">
+          <label>中心 mTLS 接入地址
+            <input type="url" class="mono" data-wiz-mtls placeholder="https://mybrowser.example.com:29900">
+          </label>
+          <label>看屏访问模式（可在接入后随时切换）
+            <select data-wiz-ingress>
+              <option value="tunnel">默认中心转发（推荐 · 免节点域名、免公网端口）</option>
+              <option value="direct">预配节点直连（节点已有独立 HTTPS 域名时启用）</option>
+            </select>
+          </label>
+        </div>
+        <div class="form-two-col">
+          <label>节点独立 HTTPS 域名（仅预配直连时填写）
+            <input type="url" class="mono" data-wiz-domain value="https://node01.example.com" disabled>
+          </label>
+          <label class="check-label" style="align-self:end;padding-bottom:9px">
+            <input type="checkbox" data-wiz-replace>
+            <span>显式换绑中心 (<code>--replace-center</code>，仅迁移存量旧节点时勾选)</span>
+          </label>
+        </div>
+      </div>
+    </details>
+  </div>
+</section>
+{{end}}
+
+{{define "fingerprints-header"}}{{end}}
+
+{{define "fp-health-header"}}{{end}}
+
+{{define "fp-health-body"}}
+<div class="stack-form">
+  <section class="panel">
+    <div class="panel-heading">
+      <div>
+        <h2>跨节点内核版本对齐与 GeoIP 检测状态</h2>
+        <p>实时对比全部受管实例正在使用的浏览器内核版本分布，避免同集群不同节点因内核大版本漂移引发风控异常。</p>
+      </div>
+      <div class="inline-chips">
+        {{if .Report.Summary.EngineDrift}}
+        <span class="badge warning"><span class="badge-dot"></span>存在跨节点版本漂移 ⚠</span>
+        {{else}}
+        <span class="badge success"><span class="badge-dot"></span>集群内核版本一致</span>
+        {{end}}
+        {{if .Report.Summary.GeoIPEnabled}}
+        <span class="badge info" title="{{.Report.Summary.GeoIPSource}}">GeoIP 核验已启用</span>
+        {{else}}
+        <span class="badge">GeoIP 未配置</span>
+        {{end}}
+      </div>
+    </div>
+    <div class="panel-body">
+      {{if .Report.Summary.EngineVersions}}
+      <div class="inline-chips">
+        {{range .Report.Summary.EngineVersions}}
+        <span class="tag-chip mono">{{.Engine}} {{if .Version}}{{.Version}}{{else}}默认版本{{end}} · {{.Count}} 个实例</span>
+        {{end}}
+      </div>
+      {{else}}
+      <p class="field-help">暂无浏览器实例版本分布数据。</p>
+      {{end}}
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-heading">
+      <div>
+        <h2>全集群指纹健康与漂移矩阵 <span class="count-pill">{{len .Report.Rows}}</span></h2>
+        <p>逐实例展示地区时区预期国家、代理声明/实测 GeoIP 国家与最新 FP5 运行时体检结果。</p>
+      </div>
+      <div class="panel-heading-actions">
+        <form method="post" action="/fingerprints/health/check-batch">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <button type="submit" class="btn-primary">{{icon "refresh"}}批量体检运行中实例 ({{.Report.Summary.Running}})</button>
+        </form>
+      </div>
+    </div>
+    {{if .Report.Rows}}
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>浏览器实例 / 节点</th>
+            <th>内核与人格</th>
+            <th>地区与时区 (预期国家)</th>
+            <th>代理声明 / GeoIP 实测</th>
+            <th>漂移与风险</th>
+            <th>FP5 实时体检</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          {{range .Report.Rows}}
+          <tr>
+            <td>
+              <a class="cell-primary" href="/browsers/{{.BrowserID}}?tab=fingerprint">{{.BrowserName}}</a>
+              <span class="cell-sub">{{.OwnerNodeName}} · {{if eq .RunState "running"}}运行中{{else}}已停止{{end}}</span>
+            </td>
+            <td>
+              <span class="badge">{{.Engine}} {{.EngineVersion}}</span>
+              <span class="cell-sub">{{.OS}}</span>
+            </td>
+            <td>
+              <span class="cell-primary">{{if .Region}}{{.Region}}{{else}}默认区域{{end}}</span>
+              <span class="cell-sub mono">{{.Timezone}}{{if .ExpectedCountry}} · 预期 {{.ExpectedCountry}}{{end}}</span>
+            </td>
+            <td class="mono">
+              {{if or .ProxyDeclaredCountry .ProxyDetectedCountry}}
+              声明：{{if .ProxyDeclaredCountry}}{{.ProxyDeclaredCountry}}{{else}}—{{end}} / 实测：{{if .ProxyDetectedCountry}}{{.ProxyDetectedCountry}}{{else}}未测{{end}}
+              {{else}}
+              <span class="cell-sub">直连 / 未关联代理</span>
+              {{end}}
+            </td>
+            <td>
+              {{if eq .OverallLevel "ok"}}<span class="badge success">健康</span>{{end}}
+              {{if eq .OverallLevel "risk"}}<span class="badge danger">存在风险</span>{{end}}
+              {{if eq .OverallLevel "stale"}}<span class="badge warning">待体检</span>{{end}}
+              {{if eq .OverallLevel "stopped"}}<span class="badge">已停止</span>{{end}}
+              {{range .DriftReasons}}<span class="cell-sub" style="color:var(--danger-text)">⚠ {{.}}</span>{{end}}
+            </td>
+            <td>
+              {{if .FP5}}
+              <span class="badge {{if eq .FP5.Level "pass"}}success{{else if eq .FP5.Level "error"}}danger{{else}}warning{{end}}">{{.FP5.Level}}</span>
+              <span class="cell-sub">{{.FP5.Summary}}</span>
+              {{else}}
+              <span class="cell-sub">尚未执行</span>
+              {{end}}
+            </td>
+            <td>
+              <div class="row-actions">
+                <form method="post" action="/browsers/{{.BrowserID}}/fingerprint-check" style="margin:0">
+                  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                  <input type="hidden" name="return" value="/fingerprints/health">
+                  <button type="submit" class="btn-primary btn-sm"{{if not .CanProbe}} disabled title="仅支持对运行中且通道在线的实例体检"{{end}}>立即体检</button>
+                </form>
+                <a class="button btn-quiet btn-sm" href="/browsers/{{.BrowserID}}?tab=fingerprint">详情</a>
+              </div>
+            </td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}
+    <div class="empty-state"><strong>暂无受管浏览器实例</strong><p>创建并启动浏览器后，此处将自动汇总全集群指纹健康状态。</p></div>
+    {{end}}
+  </section>
+</div>
+{{end}}
+
+{{define "fingerprints-body"}}
+<div class="section-tabs" data-tab-group="fingerprints-tabs" role="tablist">
+  <button type="button" class="section-tab active" data-tab-target="custom" role="tab" aria-selected="true">自定义全局模板 ({{len .Templates}})</button>
+  <button type="button" class="section-tab" data-tab-target="regions" role="tab" aria-selected="false">地区与语言预设 ({{len .RegionRows}})</button>
+  <button type="button" class="section-tab" data-tab-target="displays" role="tab" aria-selected="false">屏幕规格预设 ({{len .DisplayRows}})</button>
+</div>
+
+<section class="panel tab-pane" data-tab-pane="fingerprints-tabs" data-pane-name="custom">
+  <div class="panel-heading">
+    <div>
+      <h2>全局指纹模板库 <span class="count-pill">{{len .Templates}}</span></h2>
+      <p>保存在中心供新建任意节点浏览器时一键选用，支持组合内置或自定义地区与屏幕预设。</p>
+    </div>
+    <button type="button" class="btn-primary btn-sm" data-modal-open="create-global-template">{{icon "plus"}}新建全局模板</button>
+  </div>
+  {{if .Templates}}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>模板名称</th><th>系统人格</th><th>地区与时区</th><th>屏幕规格</th><th>更新时间</th><th>操作</th></tr></thead>
+      <tbody>
+        {{range .Templates}}
+        <tr>
+          <td><span class="cell-primary">{{.Name}}</span><span class="cell-sub mono">{{.ID}}</span></td>
+          <td><span class="badge">{{.OSPersona}}</span></td>
+          <td>{{.RegionName}}</td>
+          <td>{{.DisplayName}}</td>
+          <td class="mono">{{.UpdatedText}}</td>
+          <td>
+            <form method="post" action="/presets/templates/{{.ID}}/delete" style="margin:0">
+              <input type="hidden" name="csrf" value="{{$.CSRF}}">
+              <button type="submit" class="btn-danger btn-sm">{{icon "trash"}}删除</button>
+            </form>
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}
+  <div class="empty-state">
+    <strong>暂无自定义全局模板</strong>
+    <p>新建浏览器可直接选用内置或自定义地区与分辨率，也可点击右上角保存常用组合模板。</p>
+  </div>
+  {{end}}
+</section>
+
+<section class="panel tab-pane" data-tab-pane="fingerprints-tabs" data-pane-name="regions" hidden>
+  <div class="panel-heading">
+    <div>
+      <h2>地区与语言预设 <span class="count-pill">{{len .RegionRows}}</span></h2>
+      <p>包含内置基线地区与管理员新增的自定义地区；自定义地区可在新建/编辑浏览器与全局模板中直接选用。</p>
+    </div>
+    <button type="button" class="btn-primary btn-sm" data-modal-open="create-custom-region">{{icon "plus"}}新建自定义地区</button>
+  </div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>预设 ID</th><th>国家 / 地区</th><th>来源</th><th>时区 (Timezone)</th><th>Accept-Language 语言链</th><th>操作</th></tr></thead>
+      <tbody>
+        {{range .RegionRows}}
+        <tr>
+          <td class="mono">{{.ID}}</td>
+          <td><span class="cell-primary">{{.Name}}</span></td>
+          <td>{{if .IsCustom}}<span class="badge info">自定义</span>{{else}}<span class="badge">内置</span>{{end}}</td>
+          <td class="mono">{{.Timezone}}</td>
+          <td class="mono">{{.LanguagesCSV}}</td>
+          <td>
+            {{if .IsCustom}}
+            <div class="row-actions">
+              <button type="button" class="btn-quiet btn-sm" data-modal-open="edit-region-{{.ID}}">{{icon "edit"}}编辑</button>
+              <form method="post" action="/presets/regions/{{.ID}}/delete" style="margin:0">
+                <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                <button type="submit" class="btn-danger btn-sm">{{icon "trash"}}删除</button>
+              </form>
+            </div>
+            <dialog id="edit-region-{{.ID}}" aria-labelledby="edit-region-title-{{.ID}}">
+              <form class="modal-shell stack-form" method="post" action="/presets/regions">
+                <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                <input type="hidden" name="id" value="{{.ID}}">
+                <div class="modal-header">
+                  <h2 id="edit-region-title-{{.ID}}">编辑自定义地区 · {{.ID}}</h2>
+                  <button type="button" class="btn-quiet btn-sm" data-modal-close>关闭</button>
+                </div>
+                <div class="modal-body stack-form">
+                  <label>地区名称<input type="text" name="name" value="{{.Name}}" required></label>
+                  <label>IANA 时区<input type="text" name="timezone" value="{{.Timezone}}" placeholder="例如：Europe/Paris" required></label>
+                  <label>语言链（逗号分隔）<input type="text" name="languages" value="{{.LanguagesCSV}}" placeholder="例如：fr-FR, fr, en-US" required></label>
+                </div>
+                <div class="modal-footer">
+                  <button type="button" class="btn-quiet" data-modal-close>取消</button>
+                  <button type="submit" class="btn-primary">保存修改</button>
+                </div>
+              </form>
+            </dialog>
+            {{else}}<span class="cell-sub">—</span>{{end}}
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel tab-pane" data-tab-pane="fingerprints-tabs" data-pane-name="displays" hidden>
+  <div class="panel-heading">
+    <div>
+      <h2>屏幕规格预设 <span class="count-pill">{{len .DisplayRows}}</span></h2>
+      <p>支持新增固定分辨率（1x / 2x / 3x DPR）或自适应窗口规格，自动下发 Chromix / Camoufox 内核参数。</p>
+    </div>
+    <button type="button" class="btn-primary btn-sm" data-modal-open="create-custom-display">{{icon "plus"}}新建自定义屏幕</button>
+  </div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>预设 ID</th><th>屏幕规格名称</th><th>来源</th><th>模式</th><th>分辨率</th><th>DPR 缩放</th><th>操作</th></tr></thead>
+      <tbody>
+        {{range .DisplayRows}}
+        <tr>
+          <td class="mono">{{.ID}}</td>
+          <td><span class="cell-primary">{{.Name}}</span></td>
+          <td>{{if .IsCustom}}<span class="badge info">自定义</span>{{else}}<span class="badge">内置</span>{{end}}</td>
+          <td>{{if eq .Mode "auto"}}自适应{{else}}固定尺寸{{end}}</td>
+          <td class="mono">{{.Width}} × {{.Height}}</td>
+          <td class="mono">{{.DPR}}</td>
+          <td>
+            {{if .IsCustom}}
+            <div class="row-actions">
+              <button type="button" class="btn-quiet btn-sm" data-modal-open="edit-display-{{.ID}}">{{icon "edit"}}编辑</button>
+              <form method="post" action="/presets/displays/{{.ID}}/delete" style="margin:0">
+                <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                <button type="submit" class="btn-danger btn-sm">{{icon "trash"}}删除</button>
+              </form>
+            </div>
+            <dialog id="edit-display-{{.ID}}" aria-labelledby="edit-display-title-{{.ID}}">
+              <form class="modal-shell stack-form" method="post" action="/presets/displays" data-display-form>
+                <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                <input type="hidden" name="id" value="{{.ID}}">
+                <div class="modal-header">
+                  <h2 id="edit-display-title-{{.ID}}">编辑自定义屏幕 · {{.ID}}</h2>
+                  <button type="button" class="btn-quiet btn-sm" data-modal-close>关闭</button>
+                </div>
+                <div class="modal-body stack-form">
+                  <label>屏幕名称<input type="text" name="name" value="{{.Name}}" required></label>
+                  <div class="form-two-col">
+                    <label>适配模式
+                      <select name="mode" data-display-mode>
+                        <option value="fixed" {{if eq .Mode "fixed"}}selected{{end}}>固定分辨率 (fixed)</option>
+                        <option value="auto" {{if eq .Mode "auto"}}selected{{end}}>跟随窗口自适应 (auto)</option>
+                      </select>
+                    </label>
+                    <label>DPR 像素比
+                      <select name="dpr" data-display-dpr>
+                        <option value="fixed-1" {{if eq .DPR "fixed-1"}}selected{{end}}>1x 标准屏 (fixed-1)</option>
+                        <option value="fixed-2" {{if eq .DPR "fixed-2"}}selected{{end}}>2x Retina (fixed-2)</option>
+                        <option value="fixed-3" {{if eq .DPR "fixed-3"}}selected{{end}}>3x 高分屏 (fixed-3)</option>
+                        <option value="system" {{if eq .DPR "system"}}selected{{end}}>跟随宿主机 (system)</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div class="form-two-col">
+                    <label>宽度 (640–3840)<input type="number" name="width" min="640" max="3840" value="{{.Width}}" required></label>
+                    <label>高度 (480–2160)<input type="number" name="height" min="480" max="2160" value="{{.Height}}" required></label>
+                  </div>
+                </div>
+                <div class="modal-footer">
+                  <button type="button" class="btn-quiet" data-modal-close>取消</button>
+                  <button type="submit" class="btn-primary">保存修改</button>
+                </div>
+              </form>
+            </dialog>
+            {{else}}<span class="cell-sub">—</span>{{end}}
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<dialog id="create-global-template" aria-labelledby="create-template-title">
+  <form class="modal-shell stack-form" method="post" action="/presets/templates">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="modal-header">
+      <h2 id="create-template-title">新建全局指纹模板</h2>
+      <button type="button" class="btn-quiet btn-sm" data-modal-close>关闭</button>
+    </div>
+    <div class="modal-body stack-form">
+      <label>模板名称<input type="text" name="name" placeholder="例如：美东 Windows 标准电商环境" required></label>
+      <div class="form-two-col">
+        <label>系统人格
+          <select name="os_persona">
+            <option value="windows">Windows Desktop</option>
+            <option value="macos">macOS Desktop</option>
+            <option value="linux">Linux Desktop</option>
+          </select>
+        </label>
+        <label>基准地区
+          <select name="region_id">{{range .Regions}}<option value="{{.ID}}">{{.Name}} ({{.Timezone}})</option>{{end}}</select>
+        </label>
+      </div>
+      <label>基准屏幕分辨率
+        <select name="display_id">{{range .Displays}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+      </label>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn-quiet" data-modal-close>取消</button>
+      <button type="submit" class="btn-primary">保存模板</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="create-custom-region" aria-labelledby="create-region-title">
+  <form class="modal-shell stack-form" method="post" action="/presets/regions">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="modal-header">
+      <h2 id="create-region-title">新建自定义地区预设</h2>
+      <button type="button" class="btn-quiet btn-sm" data-modal-close>关闭</button>
+    </div>
+    <div class="modal-body stack-form">
+      <div class="form-two-col">
+        <label>预设 ID（小写字母开头）<input type="text" name="id" pattern="[a-z][a-z0-9_-]{1,63}" placeholder="例如：region-fr-paris" required></label>
+        <label>显示名称<input type="text" name="name" placeholder="例如：法国 · 巴黎" required></label>
+      </div>
+      <div class="form-two-col">
+        <label>IANA 时区<input type="text" name="timezone" placeholder="例如：Europe/Paris" required></label>
+        <label>Accept-Language 语言链（逗号分隔）<input type="text" name="languages" placeholder="fr-FR, fr, en-US" required></label>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn-quiet" data-modal-close>取消</button>
+      <button type="submit" class="btn-primary">保存自定义地区</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="create-custom-display" aria-labelledby="create-display-title">
+  <form class="modal-shell stack-form" method="post" action="/presets/displays" data-display-form>
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="modal-header">
+      <h2 id="create-display-title">新建自定义屏幕预设</h2>
+      <button type="button" class="btn-quiet btn-sm" data-modal-close>关闭</button>
+    </div>
+    <div class="modal-body stack-form">
+      <div class="form-two-col">
+        <label>预设 ID（小写字母开头）<input type="text" name="id" pattern="[a-z][a-z0-9_-]{1,63}" placeholder="例如：display-macbook-14" required></label>
+        <label>显示名称<input type="text" name="name" placeholder="例如：MacBook 14&quot; 2x (1512×982)" required></label>
+      </div>
+      <div class="form-two-col">
+        <label>适配模式
+          <select name="mode" data-display-mode>
+            <option value="fixed">固定分辨率 (fixed)</option>
+            <option value="auto">跟随窗口自适应 (auto)</option>
+          </select>
+        </label>
+        <label>DPR 像素比
+          <select name="dpr" data-display-dpr>
+            <option value="fixed-1">1x 标准屏 (fixed-1)</option>
+            <option value="fixed-2">2x Retina (fixed-2)</option>
+            <option value="fixed-3">3x 高分屏 (fixed-3)</option>
+            <option value="system">跟随宿主机 (system)</option>
+          </select>
+        </label>
+      </div>
+      <div class="form-two-col">
+        <label>宽度 (640–3840)<input type="number" name="width" min="640" max="3840" value="1512" required></label>
+        <label>高度 (480–2160)<input type="number" name="height" min="480" max="2160" value="982" required></label>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn-quiet" data-modal-close>取消</button>
+      <button type="submit" class="btn-primary">保存自定义屏幕</button>
+    </div>
+  </form>
+</dialog>
+{{end}}
+
+{{define "proxies-header"}}{{end}}
+
+{{define "proxies-body"}}
+<section class="panel" data-batch-root>
+  <div class="panel-heading">
+    <div>
+      <h2>全局加密代理池 <span class="count-pill">{{len .Proxies}}</span></h2>
+      <p>密码使用中心主密钥 <code>AES-256-GCM</code> 加密落盘；支持 <strong>Resin 动态粘性账号</strong>（按浏览器/轮次自动拼接 <code>前缀.账号</code> 粘性出口）与多节点实测巡检。</p>
+    </div>
+    <div class="panel-heading-actions">
+      {{if .GeoIPEnabled}}
+      <span class="badge success" title="GeoIP 库：{{.GeoIPSource}}"><span class="badge-dot"></span>GeoIP 国家核验已启用</span>
+      {{else}}
+      <span class="badge" title="将 DB-IP / MaxMind .mmdb 放于 {{.GeoIPDefault}} 或设置 BP_GEOIP_MMDB 即可启用离线国家核验">GeoIP 未配置（仅测连通）</span>
+      {{end}}
+      <button type="button" class="btn-primary" data-modal-open="create-global-proxy">{{icon "plus"}}添加全局代理</button>
+    </div>
+  </div>
+  {{if and .Proxies .Nodes}}
+  <form id="proxy-batch-form" class="batch-bar" method="post" action="/proxies/verify-batch">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600">
+      <span>巡检节点</span>
+      <select class="filter-select" name="node_id" required>
+        {{range .Nodes}}<option value="{{.ID}}">{{.Name}} ({{if .TunnelOnline}}实时在线{{else}}{{.FreshnessText}}{{end}})</option>{{end}}
+      </select>
+    </label>
+    <span class="batch-count tabular" data-batch-count></span>
+    <button type="submit" name="scope" value="selected" class="btn-quiet btn-sm" data-batch-selected-btn disabled>{{icon "refresh"}}巡检已选</button>
+    <button type="submit" name="scope" value="all" class="btn-primary btn-sm">{{icon "refresh"}}巡检全部启用代理</button>
+  </form>
+  {{end}}
+  {{if .Proxies}}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th style="width:36px"><input type="checkbox" data-batch-all aria-label="全选代理"></th>
+          <th>代理名称</th>
+          <th>协议与出口配置</th>
+          <th>使用中浏览器</th>
+          <th>最近连通性</th>
+          <th>状态</th>
+          <th>操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Proxies}}
+        <tr>
+          <td><input type="checkbox" name="proxy_ids" value="{{.ID}}" form="proxy-batch-form" data-batch-item aria-label="选择 {{.Name}}"></td>
+          <td>
+            <div class="entity-title-row">
+              <span class="cell-primary">{{.Name}}</span>
+              <button type="button" class="id-hover-badge" data-copy-text="{{.ID}}" title="代理 ID：{{.ID}}（点击复制）">ID</button>
+            </div>
+            <div class="inline-chips" style="margin-top:4px">
+              {{if .IsStickyResin}}<span class="badge info" title="支持 Resin 粘性会话：节点按浏览器或轮次动态附加 .account 后缀">Resin 粘性</span>{{end}}
+              <span class="cell-sub">{{.UpdatedText}}</span>
+            </div>
+          </td>
+          <td>
+            <div class="inline-chips">
+              <span class="badge">{{.ProtocolLabel}}</span>
+              <span class="mono">{{.Host}}:{{.Port}}</span>
+            </div>
+            <span class="cell-sub">{{.AuthLabel}}{{if .Username}} (<span class="mono">{{.Username}}</span>){{end}} · {{.ExitIPModeLabel}}{{if .ExitCountry}} · 声明 {{.ExitCountry}}{{end}}</span>
+          </td>
+          <td>
+            {{if .ReferencingBrowsers}}
+            <div class="inline-chips">
+              {{range .ReferencingBrowsers}}<a class="tag-chip" href="/browsers/{{.ID}}">{{.Name}}</a>{{end}}
+            </div>
+            {{else}}<span class="cell-sub">未被引用</span>{{end}}
+          </td>
+          <td>
+            {{if .HasProbe}}
+              {{if .ProbeOK}}
+              <div class="inline-chips">
+                <span class="badge success"><span class="badge-dot"></span>连通 {{.ProbeLatencyMs}} ms</span>
+                {{if .ProbeCountry}}<span class="badge{{if .ProbeMismatch}} warning{{end}}">{{.ProbeCountry}}{{if .ProbeMismatch}} ⚠ 不一致{{end}}</span>{{end}}
+              </div>
+              <span class="cell-sub mono">{{if .ProbeExitIP}}{{.ProbeExitIP}} · {{end}}{{.ProbeNodeName}} · {{.ProbeTimeText}}</span>
+              {{else}}
+              <span class="badge danger" title="{{.ProbeError}}"><span class="badge-dot"></span>测通失败</span>
+              <span class="cell-sub">{{.ProbeNodeName}} · {{.ProbeTimeText}}</span>
+              {{end}}
+            {{else}}<span class="cell-sub">尚未检测</span>{{end}}
+          </td>
+          <td>
+            {{if .IsActive}}<span class="badge success">启用</span>{{else}}<span class="badge">已停用</span>{{end}}
+          </td>
+          <td>
+            <div class="row-actions">
+              <button type="button" class="btn-quiet btn-sm" data-modal-open="edit-proxy-{{.ID}}">{{icon "edit"}}编辑</button>
+              {{if $.Nodes}}
+              <button type="button" class="btn-quiet btn-sm" data-modal-open="test-proxy-{{.ID}}">{{icon "refresh"}}测通</button>
+              {{end}}
+              <form method="post" action="/presets/proxies/{{.ID}}/toggle" style="margin:0">
+                <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                <input type="hidden" name="state" value="{{if .IsActive}}disabled{{else}}active{{end}}">
+                <button type="submit" class="btn-quiet btn-sm">{{if .IsActive}}停用{{else}}启用{{end}}</button>
+              </form>
+              <button type="button" class="btn-danger btn-sm" data-modal-open="delete-proxy-{{.ID}}">{{icon "trash"}}删除</button>
+            </div>
+
+            <dialog id="edit-proxy-{{.ID}}" aria-labelledby="edit-proxy-title-{{.ID}}">
+              <form class="modal-shell stack-form" method="post" action="/presets/proxies" data-proxy-form>
+                <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                <input type="hidden" name="id" value="{{.ID}}">
+                <div class="modal-header">
+                  <h2 id="edit-proxy-title-{{.ID}}">编辑全局代理 · {{.Name}}</h2>
+                  <button type="button" class="btn-quiet btn-sm" data-modal-close>关闭</button>
+                </div>
+                <div class="modal-body stack-form">
+                  <div class="form-two-col">
+                    <label>代理名称<input type="text" name="name" value="{{.Name}}" required></label>
+                    <label>协议类型
+                      <select name="protocol" data-proxy-proto>
+                        <option value="socks5" {{if eq .Protocol "socks5"}}selected{{end}}>SOCKS5</option>
+                        <option value="http" {{if eq .Protocol "http"}}selected{{end}}>HTTP</option>
+                        <option value="https" {{if eq .Protocol "https"}}selected{{end}}>HTTPS</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div class="form-two-col">
+                    <label>服务器主机 / IP<input type="text" name="host" value="{{.Host}}" required></label>
+                    <label>端口 (1–65535)<input type="number" name="port" min="1" max="65535" value="{{.Port}}" required></label>
+                  </div>
+                  <div class="form-two-col">
+                    <label>认证方式
+                      <select name="auth" data-proxy-auth>
+                        <option value="none" {{if eq .Auth "none"}}selected{{end}}>无认证</option>
+                        <option value="username_password" {{if eq .Auth "username_password"}}selected{{end}}>用户名 / 密码</option>
+                        <option value="basic" {{if eq .Auth "basic"}}selected{{end}}>HTTP Basic</option>
+                      </select>
+                    </label>
+                    <label>动态粘性账号模式 (Resin)
+                      <select name="username_suffix_mode">
+                        <option value="" {{if eq .UsernameSuffixMode ""}}selected{{end}}>标准固定凭据</option>
+                        <option value="dot" {{if eq .UsernameSuffixMode "dot"}}selected{{end}}>Resin 粘性（前缀.账号）</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div class="form-two-col" data-proxy-creds>
+                    <label>认证用户名 / 平台前缀<input type="text" name="username" value="{{.Username}}" autocomplete="off"></label>
+                    <label>认证密码（{{if .HasPassword}}已加密保存，留空保持不变{{else}}选填{{end}}）<input type="password" name="password" autocomplete="new-password"></label>
+                  </div>
+                  <div class="form-two-col">
+                    <label>出口 IP 形态
+                      <select name="exit_ip_mode">
+                        <option value="dynamic" {{if eq .ExitIPMode "dynamic"}}selected{{end}}>动态出口 IP</option>
+                        <option value="fixed" {{if eq .ExitIPMode "fixed"}}selected{{end}}>固定静态 IP</option>
+                      </select>
+                    </label>
+                    <label>声明出口国家（用于 GeoIP 一致性核验）
+                      <select name="exit_country">
+                        {{$curCountry := .ExitCountry}}
+                        {{range $.CountryOptions}}<option value="{{.ID}}" {{if eq $curCountry .ID}}selected{{end}}>{{.Name}}</option>{{end}}
+                      </select>
+                    </label>
+                  </div>
+                  <div class="form-two-col">
+                    <label>状态
+                      <select name="state">
+                        <option value="active" {{if .IsActive}}selected{{end}}>启用</option>
+                        <option value="disabled" {{if not .IsActive}}selected{{end}}>停用</option>
+                      </select>
+                    </label>
+                  </div>
+                  <label data-proxy-ca>可选 HTTPS 代理私有 CA 证书 (PEM)
+                    <textarea name="ca_pem" rows="3" placeholder="-----BEGIN CERTIFICATE-----">{{.CAPEM}}</textarea>
+                  </label>
+                </div>
+                <div class="modal-footer">
+                  <button type="button" class="btn-quiet" data-modal-close>取消</button>
+                  <button type="submit" class="btn-primary">保存代理修改</button>
+                </div>
+              </form>
+            </dialog>
+
+            {{if $.Nodes}}
+            <dialog id="test-proxy-{{.ID}}" aria-labelledby="test-proxy-title-{{.ID}}">
+              <form class="modal-shell stack-form" method="post" action="/presets/proxies/{{.ID}}/test">
+                <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                <div class="modal-header">
+                  <h2 id="test-proxy-title-{{.ID}}">连通性与出口 IP 测通 · {{.Name}}</h2>
+                  <button type="button" class="btn-quiet btn-sm" data-modal-close>关闭</button>
+                </div>
+                <div class="modal-body stack-form">
+                  <p class="field-help">中心将通过反向 <code>mTLS</code> 通道通知所选节点实测代理握手延迟与出口 IP，并自动核对 GeoIP 国家。</p>
+                  <label>选择执行测通的节点
+                    <select name="node_id" required>
+                      {{range $.Nodes}}<option value="{{.ID}}">{{.Name}} ({{if .TunnelOnline}}实时在线{{else}}{{.FreshnessText}}{{end}})</option>{{end}}
+                    </select>
+                  </label>
+                </div>
+                <div class="modal-footer">
+                  <button type="button" class="btn-quiet" data-modal-close>取消</button>
+                  <button type="submit" class="btn-primary">{{icon "refresh"}}立即开始测通</button>
+                </div>
+              </form>
+            </dialog>
+            {{end}}
+
+            <dialog id="delete-proxy-{{.ID}}" aria-labelledby="delete-proxy-title-{{.ID}}">
+              <form class="modal-shell stack-form" method="post" action="/presets/proxies/{{.ID}}/delete">
+                <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                <div class="modal-header">
+                  <h2 id="delete-proxy-title-{{.ID}}">确认删除代理</h2>
+                  <button type="button" class="btn-quiet btn-sm" data-modal-close>关闭</button>
+                </div>
+                <div class="modal-body stack-form">
+                  <p class="notice danger">确定要删除全局代理 <strong>{{.Name}}</strong>（<code class="mono">{{.Host}}:{{.Port}}</code>）吗？{{if .ReferencingBrowsers}}当前仍有 {{len .ReferencingBrowsers}} 个浏览器记录引用此代理（已下发到节点的实例不会中断，但后续改配需重新指定代理）。{{end}}</p>
+                </div>
+                <div class="modal-footer">
+                  <button type="button" class="btn-quiet" data-modal-close>取消</button>
+                  <button type="submit" class="btn-danger">{{icon "trash"}}确认删除</button>
+                </div>
+              </form>
+            </dialog>
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}
+  <div class="empty-state">
+    <strong>代理池暂无记录</strong>
+    <p>点击右上角「添加全局代理」录入 SOCKS5 / HTTP / HTTPS 或 Resin 动态粘性代理。</p>
+  </div>
+  {{end}}
+</section>
+
+<dialog id="create-global-proxy" aria-labelledby="create-proxy-title">
+  <form class="modal-shell stack-form" method="post" action="/presets/proxies" data-proxy-form>
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="modal-header">
+      <h2 id="create-proxy-title">添加全局加密代理</h2>
+      <button type="button" class="btn-quiet btn-sm" data-modal-close>关闭</button>
+    </div>
+    <div class="modal-body stack-form">
+      <div class="form-two-col">
+        <label>代理名称<input type="text" name="name" placeholder="例如：德国住宅 Resin 出口 #1" required></label>
+        <label>协议类型
+          <select name="protocol" data-proxy-proto>
+            <option value="socks5">SOCKS5</option>
+            <option value="http">HTTP</option>
+            <option value="https">HTTPS</option>
+          </select>
+        </label>
+      </div>
+      <div class="form-two-col">
+        <label>服务器主机 / IP<input type="text" name="host" placeholder="proxy.example.com 或 1.2.3.4" required></label>
+        <label>端口 (1–65535)<input type="number" name="port" min="1" max="65535" value="1080" required></label>
+      </div>
+      <div class="form-two-col">
+        <label>认证方式
+          <select name="auth" data-proxy-auth>
+            <option value="username_password">用户名 / 密码</option>
+            <option value="basic">HTTP Basic</option>
+            <option value="none">无认证</option>
+          </select>
+        </label>
+        <label>动态粘性账号模式 (Resin)
+          <select name="username_suffix_mode">
+            <option value="">标准固定凭据</option>
+            <option value="dot">Resin 粘性（前缀.账号）</option>
+          </select>
+        </label>
+      </div>
+      <div class="form-two-col" data-proxy-creds>
+        <label>认证用户名 / 平台前缀<input type="text" name="username" autocomplete="off" placeholder="例如：resin_de_pool"></label>
+        <label>认证密码（AES-256-GCM 加密保存）<input type="password" name="password" autocomplete="new-password"></label>
+      </div>
+      <div class="form-two-col">
+        <label>出口 IP 形态
+          <select name="exit_ip_mode">
+            <option value="dynamic">动态出口 IP</option>
+            <option value="fixed">固定静态 IP</option>
+          </select>
+        </label>
+        <label>声明出口国家（用于 GeoIP 一致性核验）
+          <select name="exit_country">
+            {{range .CountryOptions}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
+          </select>
+        </label>
+      </div>
+      <label data-proxy-ca>可选 HTTPS 代理私有 CA 证书 (PEM)
+        <textarea name="ca_pem" rows="3" placeholder="-----BEGIN CERTIFICATE-----"></textarea>
+      </label>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn-quiet" data-modal-close>取消</button>
+      <button type="submit" class="btn-primary">加密保存</button>
+    </div>
+  </form>
+</dialog>
+{{end}}
+
+{{define "tokens-header"}}{{end}}
+
+{{define "tokens-body"}}
+{{if .MintedToken}}
+<div class="notice success" role="alert">
+  <div>
+    <strong>已签发新 MCP 令牌（后续也可随时在列表中点击「查看 / 编辑」解密查看）：</strong>
+    <div class="mono" id="minted-center-token" style="margin-top:6px;word-break:break-all">{{.MintedToken}}</div>
+  </div>
+  <button type="button" class="btn-sm" data-copy-target="minted-center-token">复制令牌</button>
+</div>
+{{end}}
+
+<section class="panel">
+  <div class="panel-heading">
+    <div>
+      <h2>全局 <code>/mcp</code> 接入与 OAuth 2.0 发现端点</h2>
+      <p>AI 客户端既可使用手动签发的 <code>bpai1.*</code> Bearer Token，也可通过标准 OAuth 2.0 PKCE 流程自动注册并授权连接。</p>
+    </div>
+    <div class="panel-heading-actions">
+      <a class="button btn-quiet" href="/audit/mcp">{{icon "eye"}}MCP 调用审计</a>
+      <button type="button" class="btn-primary" data-modal-open="create-mcp-token">{{icon "plus"}}新建 MCP 令牌</button>
+    </div>
+  </div>
+  <div class="panel-body">
+    <div class="two-cards">
+      <div class="code-box">
+        <div class="code-box-head">
+          <span>Streamable HTTP 手动令牌接入配置</span>
+          <button type="button" class="btn-sm" data-copy-target="center-mcp-snippet">复制配置</button>
+        </div>
+        <code id="center-mcp-snippet">{{.MCPSnippet}}</code>
+      </div>
+      <div class="code-box">
+        <div class="code-box-head">
+          <span>OAuth 2.0 PKCE 自动发现端点 (MCP Clients)</span>
+          <button type="button" class="btn-sm" data-copy-target="center-oauth-discovery">复制地址</button>
+        </div>
+        <code id="center-oauth-discovery">{{.OAuthDiscoveryURL}}</code>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="panel-heading">
+    <div>
+      <h2>已签发令牌与 OAuth 授权 <span class="count-pill">{{len .Tokens}}</span></h2>
+      <p>支持按单浏览器、多浏览器勾选或 <code>#标签</code> 动态授权；新建符合标签的浏览器会自动落入对应令牌权限。</p>
+    </div>
+  </div>
+  {{if .Tokens}}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>名称 / 客户端</th><th>来源</th><th>授权范围</th><th>有效期</th><th>最近使用</th><th>状态</th><th>操作</th></tr></thead>
+      <tbody>
+        {{range .Tokens}}
+        <tr>
+          <td>
+            <div class="entity-title-row">
+              <span class="cell-primary">{{.Label}}</span>
+              <span class="mono cell-sub">{{.ShortID}}</span>
+            </div>
+            {{if .AllowCredentialFill}}<span class="badge warning" style="margin-top:4px">允许 AI 填密</span>{{end}}
+          </td>
+          <td><span class="badge{{if eq .Kind "oauth"}} info{{end}}">{{.SourceLabel}}</span></td>
+          <td>
+            <span class="cell-primary">{{.ScopeSummary}}</span>
+            {{if .ScopeChips}}
+            <div class="inline-chips" style="margin-top:4px">{{range .ScopeChips}}<span class="tag-chip">{{.}}</span>{{end}}</div>
+            {{end}}
+          </td>
+          <td class="mono">{{.ExpiresText}}</td>
+          <td class="mono">{{.LastUsedText}}</td>
+          <td><span class="badge {{.StatusTone}}"><span class="badge-dot"></span>{{.StatusText}}</span></td>
+          <td>
+            <div class="row-actions">
+              {{if eq .Kind "manual"}}
+              <button type="button" class="btn-quiet btn-sm" data-modal-open="edit-token-{{.ShortID}}">{{icon "edit"}}查看 / 编辑</button>
+              {{if .Active}}
+              <form method="post" action="/tokens/{{.ShortID}}/revoke" style="margin:0">
+                <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                <button type="submit" class="btn-quiet btn-sm">吊销</button>
+              </form>
+              {{end}}
+              <button type="button" class="btn-danger btn-sm" data-modal-open="del-token-{{.ShortID}}">{{icon "trash"}}删除</button>
+              {{else}}
+              {{if .Active}}
+              <form method="post" action="/tokens/oauth/{{.ID}}/revoke" style="margin:0">
+                <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                <button type="submit" class="btn-quiet btn-sm">吊销</button>
+              </form>
+              {{end}}
+              <button type="button" class="btn-danger btn-sm" data-modal-open="del-oauth-{{.ShortID}}">{{icon "trash"}}删除</button>
+              {{end}}
+            </div>
+
+            {{if eq .Kind "manual"}}
+            <dialog id="edit-token-{{.ShortID}}" aria-labelledby="edit-token-title-{{.ShortID}}">
+              <form class="modal-shell stack-form" method="post" action="/tokens/{{.ID}}/edit" data-scope-picker>
+                <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                <div class="modal-header">
+                  <h2 id="edit-token-title-{{.ShortID}}">查看与编辑令牌 · {{.Label}}</h2>
+                  <button type="button" class="btn-quiet btn-sm" data-modal-close>关闭</button>
+                </div>
+                <div class="modal-body stack-form">
+                  {{if .SecretPlain}}
+                  <div>
+                    <span class="field-help" style="display:block;margin-bottom:6px">令牌明文（AES-256-GCM 加密存库，支持随时查看与复制）</span>
+                    <div class="secret-reveal-box is-masked">
+                      <code id="secret-{{.ShortID}}">{{.SecretPlain}}</code>
+                      <button type="button" class="btn-quiet btn-xs" data-secret-toggle>显示明文</button>
+                      <button type="button" class="btn-quiet btn-xs" data-copy-target="secret-{{.ShortID}}">复制</button>
+                    </div>
+                  </div>
+                  {{end}}
+                  <label>令牌备注名称<input type="text" name="label" value="{{.Label}}" placeholder="例如：Claude Desktop 电商助手"></label>
+                  <label>授权范围模式
+                    <select name="scope_mode" data-scope-mode>
+                      <option value="all" {{if eq .ScopeMode "all"}}selected{{end}}>全部受管浏览器 (*)</option>
+                      <option value="single" {{if eq .ScopeMode "single"}}selected{{end}}>单个浏览器</option>
+                      <option value="browsers" {{if eq .ScopeMode "browsers"}}selected{{end}}>指定多个浏览器</option>
+                      <option value="tags" {{if eq .ScopeMode "tags"}}selected{{end}}>按标签动态匹配</option>
+                    </select>
+                  </label>
+                  <div data-scope-panel="single">
+                    <label>选择单个浏览器
+                      <select name="scope_browser_id">
+                        {{$curSingle := .ScopeBrowserID}}
+                        {{range $.Browsers}}<option value="{{.ID}}" {{if eq $curSingle .ID}}selected{{end}}>{{.Name}} ({{.ID}})</option>{{end}}
+                      </select>
+                    </label>
+                  </div>
+                  <div data-scope-panel="browsers">
+                    <span class="field-help" style="display:block;margin-bottom:6px">勾选允许此令牌访问的浏览器实例：</span>
+                    <div class="scope-grid">
+                      {{range .ScopeBrowserChecks}}
+                      <label class="check-label"><input type="checkbox" name="scope_browser_ids" value="{{.ID}}" {{if .Checked}}checked{{end}}><span>{{.Name}}</span></label>
+                      {{end}}
+                    </div>
+                  </div>
+                  <div data-scope-panel="tags" class="stack-form">
+                    <label>匹配标签（逗号分隔，命中任意一个标签即放行）
+                      <input type="text" name="scope_tags" value="{{.ScopeTagsCSV}}" data-scope-tags-input placeholder="例如：电商, 欧区">
+                    </label>
+                    {{if $.AllTags}}
+                    <div class="inline-chips">
+                      <span class="field-help">快速点选已有标签：</span>
+                      {{range $.AllTags}}<button type="button" class="tag-pill" data-add-tag="{{.}}">+ #{{.}}</button>{{end}}
+                    </div>
+                    {{end}}
+                  </div>
+                  <div class="form-two-col">
+                    <label>有效期模式
+                      <select name="expiry_mode" data-expiry-mode>
+                        <option value="permanent" {{if eq .ExpiresDate ""}}selected{{end}}>永久有效</option>
+                        <option value="date" {{if ne .ExpiresDate ""}}selected{{end}}>指定截止日期 (UTC)</option>
+                      </select>
+                    </label>
+                    <label data-expiry-date-wrap>过期日期 (YYYY-MM-DD)
+                      <input type="text" name="expires_date" value="{{.ExpiresDate}}" placeholder="2026-12-31">
+                    </label>
+                  </div>
+                  <label class="check-label">
+                    <input type="checkbox" name="allow_credential_fill" value="1" {{if .AllowCredentialFill}}checked{{end}}>
+                    <span>允许此令牌调用凭据注入工具（高权限：仅对受信任 AI 助手开启）</span>
+                  </label>
+                </div>
+                <div class="modal-footer">
+                  <button type="button" class="btn-quiet" data-modal-close>取消</button>
+                  <button type="submit" class="btn-primary">保存令牌设置</button>
+                </div>
+              </form>
+            </dialog>
+
+            <dialog id="del-token-{{.ShortID}}" aria-labelledby="del-token-title-{{.ShortID}}">
+              <form class="modal-shell stack-form" method="post" action="/tokens/{{.ShortID}}/delete">
+                <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                <div class="modal-header">
+                  <h2 id="del-token-title-{{.ShortID}}">确认删除令牌</h2>
+                  <button type="button" class="btn-quiet btn-sm" data-modal-close>关闭</button>
+                </div>
+                <div class="modal-body"><p class="notice danger">确定永久删除手动令牌 <strong>{{.Label}}</strong>？删除后该密钥将立即失效且不可恢复。</p></div>
+                <div class="modal-footer">
+                  <button type="button" class="btn-quiet" data-modal-close>取消</button>
+                  <button type="submit" class="btn-danger">{{icon "trash"}}确认删除</button>
+                </div>
+              </form>
+            </dialog>
+            {{else}}
+            <dialog id="del-oauth-{{.ShortID}}" aria-labelledby="del-oauth-title-{{.ShortID}}">
+              <form class="modal-shell stack-form" method="post" action="/tokens/oauth/{{.ID}}/delete">
+                <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                <div class="modal-header">
+                  <h2 id="del-oauth-title-{{.ShortID}}">确认删除 OAuth 授权</h2>
+                  <button type="button" class="btn-quiet btn-sm" data-modal-close>关闭</button>
+                </div>
+                <div class="modal-body"><p class="notice danger">确定永久删除 OAuth 客户端 <strong>{{.Label}}</strong> 的授权记录？</p></div>
+                <div class="modal-footer">
+                  <button type="button" class="btn-quiet" data-modal-close>取消</button>
+                  <button type="submit" class="btn-danger">{{icon "trash"}}确认删除</button>
+                </div>
+              </form>
+            </dialog>
+            {{end}}
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}
+  <div class="empty-state">
+    <strong>尚未签发任何 MCP 令牌或 OAuth 授权</strong>
+    <p>点击右上角「新建 MCP 令牌」创建受控范围的 AI 访问令牌。</p>
+  </div>
+  {{end}}
+</section>
+
+<dialog id="create-mcp-token" aria-labelledby="create-token-title">
+  <form class="modal-shell stack-form" method="post" action="/tokens" data-scope-picker>
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="modal-header">
+      <h2 id="create-token-title">新建全局 MCP 访问令牌</h2>
+      <button type="button" class="btn-quiet btn-sm" data-modal-close>关闭</button>
+    </div>
+    <div class="modal-body stack-form">
+      <label>令牌名称 / 用途备注<input type="text" name="label" placeholder="例如：Claude Desktop 日常运营" required></label>
+      <label>授权范围模式
+        <select name="scope_mode" data-scope-mode>
+          <option value="all">全部受管浏览器 (*)</option>
+          <option value="single">单个浏览器</option>
+          <option value="browsers">指定多个浏览器</option>
+          <option value="tags">按标签动态匹配</option>
+        </select>
+      </label>
+      <div data-scope-panel="single">
+        <label>选择单个浏览器
+          <select name="scope_browser_id">
+            {{range .Browsers}}<option value="{{.ID}}">{{.Name}} ({{.ID}})</option>{{end}}
+          </select>
+        </label>
+      </div>
+      <div data-scope-panel="browsers">
+        <span class="field-help" style="display:block;margin-bottom:6px">勾选允许访问的浏览器：</span>
+        <div class="scope-grid">
+          {{range .Browsers}}
+          <label class="check-label"><input type="checkbox" name="scope_browser_ids" value="{{.ID}}"><span>{{.Name}}</span></label>
+          {{end}}
+        </div>
+      </div>
+      <div data-scope-panel="tags" class="stack-form">
+        <label>匹配标签（逗号分隔）
+          <input type="text" name="scope_tags" data-scope-tags-input placeholder="例如：电商, 欧区">
+        </label>
+        {{if .AllTags}}
+        <div class="inline-chips">
+          <span class="field-help">点击追加现有标签：</span>
+          {{range .AllTags}}<button type="button" class="tag-pill" data-add-tag="{{.}}">+ #{{.}}</button>{{end}}
+        </div>
+        {{end}}
+      </div>
+      <div class="form-two-col">
+        <label>有效期模式
+          <select name="expiry_mode" data-expiry-mode>
+            <option value="permanent">永久有效</option>
+            <option value="date">指定截止日期 (UTC)</option>
+          </select>
+        </label>
+        <label data-expiry-date-wrap>过期日期 (YYYY-MM-DD)
+          <input type="text" name="expires_date" placeholder="2026-12-31">
+        </label>
+      </div>
+      <label class="check-label">
+        <input type="checkbox" name="allow_credential_fill" value="1">
+        <span>允许此令牌调用凭据注入工具（高权限：默认关闭）</span>
+      </label>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn-quiet" data-modal-close>取消</button>
+      <button type="submit" class="btn-primary">{{icon "token"}}立即签发令牌</button>
+    </div>
+  </form>
+</dialog>
+{{end}}
+
+{{define "mcp-audit-header"}}{{end}}
+
+{{define "mcp-audit-body"}}
+<div class="stats-grid">
+  <div class="stat-card">
+    <div><p>筛选调用数</p><strong class="tabular">{{.Summary.Total}}</strong><small>成功 {{.Summary.Succeeded}} / 失败 {{.Summary.Failed}}</small></div>
+    <span class="stat-icon">{{icon "command"}}</span>
+  </div>
+  <div class="stat-card">
+    <div><p>调用成功率</p><strong class="tabular">{{.SuccessRateText}}</strong><small>按当前筛选范围统计</small></div>
+    <span class="stat-icon green">{{icon "shield"}}</span>
+  </div>
+  <div class="stat-card">
+    <div><p>平均 / P95 耗时</p><strong class="tabular">{{.Summary.AvgMs}} / {{.Summary.P95Ms}} ms</strong><small>端到端工具响应延迟</small></div>
+    <span class="stat-icon">{{icon "cpu"}}</span>
+  </div>
+  <div class="stat-card">
+    <div><p>最大耗时</p><strong class="tabular">{{.Summary.MaxMs}} ms</strong><small>峰值单次调用延迟</small></div>
+    <span class="stat-icon amber">{{icon "refresh"}}</span>
+  </div>
+</div>
+
+<section class="panel">
+  <form class="table-toolbar" method="get" action="/audit/mcp">
+    <select class="filter-select" name="browser_id" aria-label="按浏览器筛选">
+      <option value="">全部浏览器</option>
+      {{$curB := .Filter.BrowserID}}
+      {{range .Browsers}}<option value="{{.ID}}" {{if eq $curB .ID}}selected{{end}}>{{.Name}}</option>{{end}}
+    </select>
+    <select class="filter-select" name="token_id" aria-label="按令牌筛选">
+      <option value="">全部令牌</option>
+      {{$curT := .Filter.TokenID}}
+      {{range .Tokens}}<option value="{{.ID}}" {{if eq $curT .ID}}selected{{end}}>{{.Name}}</option>{{end}}
+    </select>
+    <input type="text" class="filter-select" name="tool" value="{{.Filter.Tool}}" placeholder="工具名（如 browser_status）" style="min-width:150px">
+    <select class="filter-select" name="result" aria-label="按结果筛选">
+      <option value="" {{if eq .Filter.Result ""}}selected{{end}}>全部结果</option>
+      <option value="ok" {{if eq .Filter.Result "ok"}}selected{{end}}>仅成功</option>
+      <option value="err" {{if eq .Filter.Result "err"}}selected{{end}}>仅失败</option>
+    </select>
+    <input type="search" class="search-input" name="q" value="{{.Filter.Query}}" placeholder="搜索参数摘要、错误码或说明…">
+    <select class="filter-select" name="limit" aria-label="显示条数">
+      <option value="50" {{if eq .Filter.Limit 50}}selected{{end}}>50 条</option>
+      <option value="100" {{if eq .Filter.Limit 100}}selected{{end}}>100 条</option>
+      <option value="200" {{if eq .Filter.Limit 200}}selected{{end}}>200 条</option>
+      <option value="500" {{if eq .Filter.Limit 500}}selected{{end}}>500 条</option>
+    </select>
+    <button type="submit" class="btn-primary btn-sm">{{icon "search"}}筛选</button>
+    <a class="button btn-quiet btn-sm" href="/audit/mcp">重置</a>
+  </form>
+  {{if or .Summary.TopTools .Summary.TopErrors}}
+  <div class="facet-bar">
+    {{if .Summary.TopTools}}
+    <span class="facet-label">高频工具：</span>
+    {{range .Summary.TopTools}}<a class="tag-pill" href="/audit/mcp?tool={{.Name}}">{{.Name}} ({{.Count}})</a>{{end}}
+    {{end}}
+    {{if .Summary.TopErrors}}
+    <span class="facet-label" style="margin-left:8px">主要错误码：</span>
+    {{range .Summary.TopErrors}}<a class="tag-pill" href="/audit/mcp?result=err&amp;q={{.Name}}">{{.Name}} ({{.Count}})</a>{{end}}
+    {{end}}
+  </div>
+  {{end}}
+  {{if .Rows}}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>时间 (UTC)</th><th>调用令牌</th><th>浏览器</th><th>工具与参数摘要</th><th>耗时</th><th>来源 IP</th><th>结果</th></tr></thead>
+      <tbody>
+        {{range .Rows}}
+        <tr>
+          <td class="mono tabular">{{.TimeText}}</td>
+          <td><span class="cell-primary">{{.TokenLabel}}</span></td>
+          <td>
+            {{if .BrowserName}}<a class="cell-primary" href="/browsers/{{.BrowserID}}">{{.BrowserName}}</a>{{end}}
+            {{if .BrowserID}}<span class="cell-sub mono">{{.BrowserID}}</span>{{else}}<span class="cell-sub">—</span>{{end}}
+          </td>
+          <td>
+            <span class="badge">{{.Tool}}</span>
+            <span class="cell-sub mono">{{.ArgsSummary}}</span>
+          </td>
+          <td class="mono tabular">{{.DurationMs}} ms</td>
+          <td class="mono">{{if .RemoteIP}}{{.RemoteIP}}{{else}}—{{end}}</td>
+          <td>
+            {{if .OK}}<span class="badge success">成功</span>{{else}}<span class="badge danger" title="{{.Summary}}">失败 {{.ErrorCode}}</span>{{end}}
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}
+  <div class="empty-state">
+    <strong>暂无符合条件的 MCP 调用审计记录</strong>
+    <p>AI 客户端通过 <code>/mcp</code> 发起工具调用后，每次调用的耗时、令牌归属与结果会自动记录在此。</p>
+  </div>
+  {{end}}
+</section>
+{{end}}
+
+{{define "oauth-authorize-body"}}
+<section class="panel" style="max-width:640px">
+  <div class="panel-heading">
+    <div>
+      <h2>外部客户端请求 OAuth 2.0 授权</h2>
+      <p>客户端 <strong>{{.ClientName}}</strong> 正申请访问本中心的 MCP 自动化接口。</p>
+    </div>
+    <span class="badge info">PKCE S256</span>
+  </div>
+  <div class="panel-body">
+    <dl class="detail-grid">
+      <div><dt>客户端名称</dt><dd>{{.ClientName}}</dd></div>
+      <div><dt>Client ID</dt><dd class="mono">{{.ClientID}}</dd></div>
+      <div><dt>回调地址 (Redirect URI)</dt><dd class="mono">{{.RedirectURI}}</dd></div>
+    </dl>
+    <form class="stack-form" method="post" action="/oauth/authorize" data-scope-picker>
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <input type="hidden" name="client_id" value="{{.ClientID}}">
+      <input type="hidden" name="response_type" value="code">
+      <input type="hidden" name="redirect_uri" value="{{.RedirectURI}}">
+      <input type="hidden" name="state" value="{{.State}}">
+      <input type="hidden" name="code_challenge" value="{{.Challenge}}">
+      <input type="hidden" name="code_challenge_method" value="S256">
+      <input type="hidden" name="resource" value="{{.Resource}}">
+      <input type="hidden" name="scope" value="{{.ScopeJSON}}">
+      <label>授予该客户端可操作的浏览器范围
+        <select name="scope_mode" data-scope-mode>
+          <option value="all">全部受管浏览器 (*)</option>
+          <option value="single">仅限单个浏览器</option>
+          <option value="browsers">指定多个浏览器</option>
+          <option value="tags">按标签动态匹配</option>
+        </select>
+      </label>
+      <div data-scope-panel="single">
+        <label>选择单个浏览器
+          <select name="scope_browser_id">
+            {{range .Browsers}}<option value="{{.ID}}">{{.Name}} ({{.ID}})</option>{{end}}
+          </select>
+        </label>
+      </div>
+      <div data-scope-panel="browsers">
+        <div class="scope-grid">
+          {{range .Browsers}}
+          <label class="check-label"><input type="checkbox" name="scope_browser_ids" value="{{.ID}}"><span>{{.Name}}</span></label>
+          {{end}}
+        </div>
+      </div>
+      <div data-scope-panel="tags" class="stack-form">
+        <label>匹配标签（逗号分隔）<input type="text" name="scope_tags" data-scope-tags-input placeholder="例如：电商, 欧区"></label>
+        {{if .AllTags}}
+        <div class="inline-chips">
+          {{range .AllTags}}<button type="button" class="tag-pill" data-add-tag="{{.}}">+ #{{.}}</button>{{end}}
+        </div>
+        {{end}}
+      </div>
+      <label class="check-label">
+        <input type="checkbox" name="allow_credential_fill" value="true">
+        <span>允许此客户端调用凭据自动填充工具（高风险权限，默认关闭）</span>
+      </label>
+      <div class="form-actions">
+        <button type="submit" name="decision" value="deny" class="btn-quiet">拒绝授权</button>
+        <button type="submit" name="decision" value="allow" class="btn-primary">{{icon "shield"}}同意并授权</button>
+      </div>
+    </form>
+  </div>
+</section>
+{{end}}
+
+{{define "migrations-body"}}
+<section class="panel">
+  <div class="panel-heading">
+    <div>
+      <h2>跨节点迁移流水记录</h2>
+      <p>记录所有浏览器跨节点受控在线搬家（Live Move）的四阶段执行状态与纪元切换轨迹。如需对单个实例发起搬家或异地复活，请在「浏览器管理」的实例菜单中选择「迁移 / 灾备复活」。</p>
+    </div>
+  </div>
+  {{if .Migrations}}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>迁移单号</th><th>浏览器</th><th>源节点 → 目标节点</th><th>阶段状态</th><th>切换纪元 / 胶囊序号</th><th>更新时间</th></tr></thead>
+      <tbody>
+        {{range .Migrations}}
+        <tr>
+          <td class="mono">{{.ID}}</td>
+          <td>
+            <a class="cell-primary" href="/browsers/{{.BrowserID}}">{{.BrowserName}}</a>
+            <span class="cell-sub mono">{{.BrowserID}}</span>
+          </td>
+          <td class="mono">{{.SourceNodeID}} → {{.TargetNodeID}}</td>
+          <td><span class="badge {{.StageTone}}">{{.StageLabel}}</span></td>
+          <td class="mono">Epoch #{{.NewEpoch}} · Seq #{{.StateSeq}}</td>
+          <td class="mono">{{.UpdatedText}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}
+  <div class="empty-state">
+    <strong>暂无跨节点迁移记录</strong>
+    <p>接入两台及以上节点后，可在任意浏览器详情页一键完成不停数据在线搬家。</p>
+  </div>
+  {{end}}
+</section>
+{{end}}
+
+{{define "center-settings-body"}}
+<div class="section-tabs" data-tab-group="admin-settings" role="tablist">
+  <button type="button" class="section-tab active" data-tab-target="policies" role="tab" aria-selected="true">浏览器策略</button>
+  <button type="button" class="section-tab" data-tab-target="credentials" role="tab" aria-selected="false">凭据服务</button>
+  <button type="button" class="section-tab" data-tab-target="security" role="tab" aria-selected="false">安全与审计</button>
+  <button type="button" class="section-tab" data-tab-target="backup" role="tab" aria-selected="false">云备份与灾备</button>
+  <button type="button" class="section-tab" data-tab-target="password" role="tab" aria-selected="false">密码与主口令</button>
+  <button type="button" class="section-tab" data-tab-target="appearance" role="tab" aria-selected="false">界面外观</button>
+</div>
+
+<section class="panel tab-pane" data-tab-pane="admin-settings" data-pane-name="appearance" hidden>
+  <div class="panel-heading">
+    <div>
+      <h2>界面配色与明暗模式</h2>
+      <p>内置 4 套主题色板与浅色/深色模式，服务端直接渲染零闪烁。</p>
+    </div>
+  </div>
+  <div class="panel-body">
+    <form class="stack-form" method="post" action="/settings/appearance">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <input type="hidden" name="return" value="/settings">
+      <div class="palette-grid">
+        <label class="palette-card"><input type="radio" name="palette" value="ocean" {{if eq .Palette "ocean"}}checked{{end}}><strong>Ocean · 极光海蓝</strong><small>清爽深海蓝青</small></label>
+        <label class="palette-card"><input type="radio" name="palette" value="claude" {{if eq .Palette "claude"}}checked{{end}}><strong>Claude · 暖砂陶土</strong><small>温润纸感暖调</small></label>
+        <label class="palette-card"><input type="radio" name="palette" value="emerald" {{if eq .Palette "emerald"}}checked{{end}}><strong>Emerald · 翠玉琥珀</strong><small>沉稳松石翡绿</small></label>
+        <label class="palette-card"><input type="radio" name="palette" value="twilight" {{if eq .Palette "twilight"}}checked{{end}}><strong>Twilight · 暮光靛紫</strong><small>现代深靛蓝紫</small></label>
+      </div>
+      <div class="form-two-col">
+        <label>明暗模式
+          <select name="theme">
+            <option value="light" {{if eq .Theme "light"}}selected{{end}}>浅色模式 (Light)</option>
+            <option value="dark" {{if eq .Theme "dark"}}selected{{end}}>深色模式 (Dark)</option>
+          </select>
+        </label>
+        <div class="form-actions" style="align-self:end"><button type="submit" class="btn-primary">保存界面外观</button></div>
+      </div>
+    </form>
+  </div>
+</section>
+
+<div class="tab-pane stack-form" data-tab-pane="admin-settings" data-pane-name="password" hidden>
+  <section class="panel">
+    <div class="panel-heading">
+      <div>
+        <h2>修改中心管理员登录密码</h2>
+        <p>使用 <code>Argon2id</code> 抗暴力哈希存储，修改后新登录会话立即使用新密码。</p>
+      </div>
+    </div>
+    <div class="panel-body">
+      <form class="stack-form" method="post" action="/settings/password" style="max-width:520px">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <label>当前管理员密码<input type="password" name="current_password" autocomplete="current-password" required></label>
+        <label>新管理员密码（至少 8 位）<input type="password" name="new_password" minlength="8" autocomplete="new-password" required></label>
+        <div class="form-actions"><button type="submit" class="btn-primary">更新管理员密码</button></div>
+      </form>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-heading">
+      <div>
+        <h2>修改加密胶囊恢复主口令 (Recovery Passphrase)</h2>
+        <p>用于离线盲恢复 <code>.bpbundle</code> 加密胶囊的 <code>Argon2id</code> 主口令槽；修改后会原子重写 <code>vault_key.json</code>，并可选同步更新全部在线节点，不影响既有浏览器运行。</p>
+      </div>
+    </div>
+    <div class="panel-body">
+      <form class="stack-form" method="post" action="/settings/recovery-passphrase" style="max-width:520px">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <label>当前管理员密码（身份确认）<input type="password" name="current_password" autocomplete="current-password" required></label>
+        <label>新恢复主口令（至少 12 位且含 6 种以上不同字符）<input type="password" name="recovery_passphrase" minlength="12" autocomplete="new-password" required></label>
+        <label>再次输入新恢复主口令<input type="password" name="confirm_recovery_passphrase" minlength="12" autocomplete="new-password" required></label>
+        <label class="check-label">
+          <input type="checkbox" name="sync_nodes" value="1" checked>
+          <span>同时通过反向 mTLS 通道将新恢复主口令同步到所有在线节点（后续新封存胶囊均使用新主口令）</span>
+        </label>
+        <div class="form-actions"><button type="submit" class="btn-primary">{{icon "shield"}}更新恢复主口令</button></div>
+      </form>
+    </div>
+  </section>
+</div>
+
+<div class="tab-pane stack-form" data-tab-pane="admin-settings" data-pane-name="security" hidden>
+  <section class="panel">
+    <div class="panel-heading">
+      <div>
+        <h2>登录会话有效期</h2>
+        <p>控制管理员登录 Cookie 有效时长（5～10080 分钟，最长 7 天），连续 8 次登录失败将自动触发 15 分钟来源 IP 限流。</p>
+      </div>
+    </div>
+    <div class="panel-body">
+      <form class="stack-form" method="post" action="/settings/login-session" style="max-width:440px">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <label>有效时长（分钟）<input type="number" name="minutes" min="5" max="10080" step="1" value="{{.SessionMinutes}}" required></label>
+        <div class="form-actions"><button type="submit" class="btn-primary btn-sm">保存登录有效期</button></div>
+      </form>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-heading">
+      <div>
+        <h2>管理员双重认证（TOTP 2FA）</h2>
+        <p>兼容 Google Authenticator、Bitwarden、1Password 等标准 6 位 30 秒动态码应用，并配发 8 个一次性备用恢复码。</p>
+      </div>
+      {{if .TOTP.Enabled}}<span class="badge success"><span class="badge-dot"></span>已启用</span>{{else}}<span class="badge">未启用</span>{{end}}
+    </div>
+    <div class="panel-body">
+      {{if .RecoveryCodes}}
+      <div class="recovery-callout" role="status">
+        <div class="recovery-callout-head">
+          <strong>一次性备用恢复码（仅展示本次，请立即离线妥善保存）</strong>
+          <button type="button" class="btn-quiet btn-xs" data-copy-text="{{.RecoveryCodesJoined}}">复制全部</button>
+        </div>
+        <div class="recovery-codes-grid">{{range .RecoveryCodes}}<code class="recovery-code-chip">{{.}}</code>{{end}}</div>
+      </div>
+      {{end}}
+      {{if .TOTP.Enabled}}
+      <dl class="detail-grid">
+        <div><dt>当前状态</dt><dd>已开启双重认证</dd></div>
+        <div><dt>启用时间</dt><dd class="mono">{{.TOTPEnabledText}}</dd></div>
+        <div><dt>剩余一次性恢复码</dt><dd class="tabular">{{.TOTP.RecoveryCount}} 个</dd></div>
+      </dl>
+      <details>
+        <summary class="button btn-danger btn-sm">停用 TOTP 双重认证</summary>
+        <form class="stack-form" method="post" action="/settings/totp/disable" style="max-width:440px;margin-top:12px">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <label>当前管理员密码<input type="password" name="current_password" autocomplete="current-password" required></label>
+          <label>当前 6 位动态码或备用恢复码<input type="text" name="code" autocomplete="one-time-code" placeholder="输入 6 位数字或 XXXX-XXXX" required></label>
+          <div class="form-actions"><button type="submit" class="btn-danger btn-sm">确认停用</button></div>
+        </form>
+      </details>
+      {{else if .TOTPPending}}
+      <div class="totp-setup-grid">
+        <div class="totp-qr-box">{{.TOTPQRSVG}}</div>
+        <div class="stack-form">
+          <p class="field-help"><strong>第 1 步：</strong>使用认证器扫描左侧二维码，或手动录入下方 Base32 密钥（SHA1 / 6 位 / 30 秒）：</p>
+          <div class="totp-secret-box">
+            <code class="mono">{{.TOTPPendingFormatted}}</code>
+            <button type="button" class="btn-quiet btn-xs" data-copy-text="{{.TOTPPendingSecret}}">复制密钥</button>
+          </div>
+          <form class="stack-form" method="post" action="/settings/totp/confirm" style="max-width:360px">
+            <input type="hidden" name="csrf" value="{{.CSRF}}">
+            <label><strong>第 2 步：</strong>输入认证器生成的 6 位动态验证码<input type="text" name="code" inputmode="numeric" autocomplete="one-time-code" placeholder="6 位数字" required></label>
+            <div class="row-actions">
+              <button type="submit" class="btn-primary btn-sm">验证并启用 2FA</button>
+            </div>
+          </form>
+          <form method="post" action="/settings/totp/cancel" style="margin:0">
+            <input type="hidden" name="csrf" value="{{.CSRF}}">
+            <button type="submit" class="btn-quiet btn-sm">取消绑定</button>
+          </form>
+        </div>
+      </div>
+      {{else}}
+      <form method="post" action="/settings/totp/start" style="margin:0">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <button type="submit" class="btn-primary btn-sm">{{icon "shield"}}启用 TOTP 双重认证</button>
+      </form>
+      {{end}}
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-heading">
+      <div>
+        <h2>中心私有 CA 与登录安全审计 <span class="count-pill">{{.AuditTotal}}</span></h2>
+        <p>私有 CA 负责签发全部节点 mTLS 证书；下方记录登录成功、失败拦截、2FA 及主口令变更事件。</p>
+      </div>
+      <div class="row-actions">
+        <a class="button btn-sm {{if eq .AuditFilter ""}}btn-primary{{else}}btn-quiet{{end}}" href="/settings?tab=security">全部</a>
+        <a class="button btn-sm {{if eq .AuditFilter "login"}}btn-primary{{else}}btn-quiet{{end}}" href="/settings?tab=security&amp;filter=login">仅看登录</a>
+        <a class="button btn-sm {{if eq .AuditFilter "denied"}}btn-primary{{else}}btn-quiet{{end}}" href="/settings?tab=security&amp;filter=denied">仅看拦截</a>
+      </div>
+    </div>
+    <div class="panel-body">
+      <div class="audit-summary-grid">
+        <div class="audit-stat-card">
+          <span class="audit-stat-label">中心私有 CA 状态</span>
+          <strong class="audit-stat-val" style="font-size:15px"><span class="badge {{.CenterCertTone}}">{{.CenterCertText}}</span></strong>
+          <small class="cell-sub mono">到期 {{.CenterCertNotAfterText}} <button type="button" class="id-hover-badge" data-copy-text="{{.CenterCerts.Fingerprint}}" title="SHA-256：{{.CenterCerts.Fingerprint}}（点击复制）">SHA256</button></small>
+        </div>
+        <div class="audit-stat-card">
+          <span class="audit-stat-label">近 24h 登录成功</span>
+          <strong class="audit-stat-val tabular">{{.AuditLoginOK24h}}</strong>
+        </div>
+        <div class="audit-stat-card">
+          <span class="audit-stat-label">近 24h 失败 / 拦截</span>
+          <strong class="audit-stat-val tabular">{{.AuditDenied24h}}</strong>
+        </div>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>时间 (UTC)</th><th>事件</th><th>方式</th><th>来源 IP</th><th>结果</th></tr></thead>
+        <tbody>
+          {{range .AuditRows}}
+          <tr>
+            <td class="mono tabular">{{.TimeText}}</td>
+            <td><strong>{{.EventLabel}}</strong></td>
+            <td class="mono">{{if .MethodLabel}}{{.MethodLabel}}{{else}}—{{end}}</td>
+            <td class="mono" title="{{.UserAgent}}">{{if .RemoteIP}}{{.RemoteIP}}{{else}}—{{end}}</td>
+            <td>{{if .OK}}<span class="badge success">成功</span>{{else}}<span class="badge danger">{{if .Reason}}{{.Reason}}{{else}}失败{{end}}</span>{{end}}</td>
+          </tr>
+          {{else}}
+          <tr><td colspan="5" class="empty-state">暂无安全审计记录</td></tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{if gt .AuditTotalPages 1}}
+    <nav class="pagination" aria-label="登录安全审计分页">
+      {{if gt .AuditPrevPage 0}}<a class="button btn-quiet btn-sm" href="/settings?tab=security{{if .AuditFilter}}&amp;filter={{.AuditFilter}}{{end}}&amp;sec_page={{.AuditPrevPage}}">← 上一页</a>{{end}}
+      <span class="tabular" style="font-size:12px;color:var(--text-muted);margin:0 4px">第 {{.AuditPage}} / {{.AuditTotalPages}} 页（共 {{.AuditTotal}} 条）</span>
+      {{if gt .AuditNextPage 0}}<a class="button btn-quiet btn-sm" href="/settings?tab=security{{if .AuditFilter}}&amp;filter={{.AuditFilter}}{{end}}&amp;sec_page={{.AuditNextPage}}">下一页 →</a>{{end}}
+    </nav>
+    {{end}}
+  </section>
+</div>
+
+<section class="panel tab-pane" data-tab-pane="admin-settings" data-pane-name="backup" hidden>
+  <div class="panel-tabs">
+    <div class="panel-tab-list" data-tab-group="admin-backup-tabs" role="tablist">
+      <button type="button" class="panel-tab active" data-tab-target="cloud" role="tab" aria-selected="true">{{icon "cloud"}}异地云备份</button>
+      <button type="button" class="panel-tab" data-tab-target="import" role="tab" aria-selected="false">{{icon "upload"}}导入胶囊恢复</button>
+      <button type="button" class="panel-tab" data-tab-target="sqlite" role="tab" aria-selected="false">{{icon "download"}}目录库热备 (SQLite)</button>
+    </div>
+    <span class="badge {{if eq .Backup.Kind "s3"}}success{{else if eq .Backup.Kind "local"}}info{{else}}{{end}}">{{if eq .Backup.Kind "s3"}}S3 / R2 已启用{{else if eq .Backup.Kind "local"}}本地归档已启用{{else}}未开启异地云备份{{end}}</span>
+  </div>
+
+  <div class="tab-pane" data-tab-pane="admin-backup-tabs" data-pane-name="cloud">
+    <div class="panel-heading">
+      <div>
+        <h2>全局异地云备份（S3 / Cloudflare R2 / MinIO / 本地目录）</h2>
+        <p>中心加密保存 S3 Secret Key，自动将收到的 <code>.bpbundle</code> 不可变密文异步归档，并可一键统一下发给全部在线节点。</p>
+      </div>
+    </div>
+    <div class="panel-body">
+      <form class="stack-form" method="post" action="/settings/backup/cloud">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <div class="form-two-col">
+          <label>备份目标类型
+            <select name="kind">
+              <option value="none" {{if eq .Backup.Kind "none"}}selected{{end}}>关闭异地备份（仅中心与节点本地胶囊）</option>
+              <option value="s3" {{if eq .Backup.Kind "s3"}}selected{{end}}>S3 兼容对象存储（AWS S3 / Cloudflare R2 / MinIO）</option>
+              <option value="local" {{if eq .Backup.Kind "local"}}selected{{end}}>宿主机本地挂载归档目录</option>
+            </select>
+          </label>
+          <label>本地归档目录（仅选本地目录时填写）<input type="text" name="local_dir" value="{{.Backup.LocalDir}}" placeholder="/mnt/backup/bp-capsules"></label>
+        </div>
+        <div class="form-two-col">
+          <label>S3 Endpoint URL<input type="url" name="endpoint" value="{{.Backup.Endpoint}}" placeholder="https://<account>.r2.cloudflarestorage.com"></label>
+          <label>Region / Bucket
+            <div class="form-two-col">
+              <input type="text" name="region" value="{{.Backup.Region}}" placeholder="auto 或 us-east-1">
+              <input type="text" name="bucket" value="{{.Backup.Bucket}}" placeholder="my-browser-capsules">
+            </div>
+          </label>
+        </div>
+        <div class="form-two-col">
+          <label>Access Key ID<input type="text" name="access_key" value="{{.Backup.AccessKey}}" autocomplete="off"></label>
+          <label>Secret Access Key（{{if .Backup.HasSecret}}已加密保存，留空保持不变{{else}}首次启用 S3 必填{{end}}）<input type="password" name="secret_key" autocomplete="new-password"></label>
+        </div>
+        <div class="form-two-col">
+          <label>对象路径前缀（可选）<input type="text" name="prefix" value="{{.Backup.Prefix}}" placeholder="prod/"></label>
+          <label class="check-label" style="align-self:end;padding-bottom:8px">
+            <input type="checkbox" name="sync_nodes" value="1" checked>
+            <span>同时下发到全部在线节点立即生效</span>
+          </label>
+        </div>
+        <div class="form-actions"><button type="submit" class="btn-primary">{{icon "cloud"}}保存并同步云备份配置</button></div>
+      </form>
+    </div>
+  </div>
+
+  <div class="tab-pane" data-tab-pane="admin-backup-tabs" data-pane-name="import" hidden>
+    <div class="panel-heading">
+      <div>
+        <h2>导入 <code>.bpbundle</code> 胶囊并恢复到指定节点</h2>
+        <p>支持直接恢复本中心加密的胶囊（免填口令），或填写外部节点恢复主口令跨集群盲恢复单个浏览器环境。</p>
+      </div>
+    </div>
+    <div class="panel-body">
+      <form class="stack-form" method="post" action="/capsules/import" enctype="multipart/form-data">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <div class="dropzone" data-dropzone>
+          <input type="file" name="capsule" accept=".bpbundle" required hidden>
+          <strong data-dropzone-label>点击选择或拖拽 <code>.bpbundle</code> 胶囊文件到此处</strong>
+          <small>全流式 AES-256-GCM 验签解包，恢复完成后立即出现在浏览器管理列表中</small>
+        </div>
+        <div class="form-two-col">
+          <label>目标恢复节点
+            <select name="target_node_id" required>
+              {{range .Nodes}}<option value="{{.ID}}">{{.Name}} ({{if .TunnelOnline}}实时在线{{else}}{{.FreshnessText}}{{end}})</option>{{end}}
+            </select>
+          </label>
+          <label>恢复主口令（仅外部胶囊需要，本中心胶囊留空即可）<input type="password" name="passphrase" autocomplete="off" placeholder="选填"></label>
+        </div>
+        <div class="form-actions"><button type="submit" class="btn-primary">{{icon "upload"}}上传并恢复到节点</button></div>
+      </form>
+    </div>
+  </div>
+
+  <div class="tab-pane" data-tab-pane="admin-backup-tabs" data-pane-name="sqlite" hidden>
+    <div class="panel-heading">
+      <div>
+        <h2>中心目录库在线热备 (SQLite)</h2>
+        <p>通过 SQLite <code>VACUUM INTO</code> 一致性快照导出完整 <code>center.db</code>（含节点清单、代理、模板、令牌、2FA 与审计记录）。</p>
+      </div>
+    </div>
+    <div class="panel-body">
+      <form method="post" action="/settings/backup/sqlite" style="margin:0">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <button type="submit" class="btn-primary">{{icon "download"}}导出 center.db 一致性快照</button>
+      </form>
+    </div>
+  </div>
+</section>
+
+<div class="tab-pane" data-tab-pane="admin-settings" data-pane-name="policies">
+  <form class="policy-form-grid stack-form" method="post" action="/settings/policies">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+
+    <section class="panel">
+      <div class="panel-heading">
+        <div>
+          <h2>1. 浏览器默认行为</h2>
+          <p>新创建实例默认继承此处配置，单个实例可在详情页「运行策略」中单独覆写。</p>
+        </div>
+        <span class="badge info">单实例可覆写</span>
+      </div>
+      <div class="panel-body stack-form">
+        <label>新建浏览器默认初始网址 (default_start_url)
+          <input type="url" name="default_start_url" value="{{.BrowserDefaults.DefaultStartURL}}" placeholder="例如：https://browserleaks.com/ip（留空则打开空白页）">
+        </label>
+        <div class="form-two-col">
+          <label>无人看屏自动停止模式
+            <select name="global_idle_mode">
+              <option value="off" {{if ne .BrowserDefaults.GlobalIdleMode "disconnected"}}selected{{end}}>关闭（默认不自动停止）</option>
+              <option value="disconnected" {{if eq .BrowserDefaults.GlobalIdleMode "disconnected"}}selected{{end}}>无人看屏且无 AI 租约时定时停止并封存</option>
+            </select>
+          </label>
+          <label>空闲等待时长 (1–1440 分钟)
+            <input type="number" name="global_idle_minutes" min="1" max="1440" value="{{.BrowserDefaults.GlobalIdleMinutes}}" required>
+          </label>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-heading">
+        <div>
+          <h2>2. 缓存自动清理与 Home 体积预警</h2>
+          <p>两者分工明确：<strong>缓存上限</strong>仅控可再生缓存并自动回收；<strong>Home 预警线</strong>监控整个实例目录总大小（含缓存 + Cookie / IndexedDB / 扩展 / Downloads），超线仅标黄提醒绝不自动删除。</p>
+        </div>
+        <span class="badge info">单实例可覆写</span>
+      </div>
+      <div class="panel-body stack-form">
+        <div class="policy-zone">
+          <div class="policy-zone-head">
+            <strong>可再生缓存治理（LRU 限流 + 停机三级自动回收）</strong>
+            <span class="badge info">主动回收 · 保 Cookie / IndexedDB</span>
+          </div>
+          <div class="form-two-col">
+            <label>全局内核缓存上限 (MiB)
+              <input type="number" name="global_cache_limit_mib" min="0" max="16384" value="{{.BrowserDefaults.GlobalCacheLimitMiB}}">
+              <span class="field-help">0 = 不限制，或 64–16384 MiB；仅作用于 HTTP/媒体缓存。</span>
+            </label>
+            <label>停机兜底清理倍率 (1.00–3.00×)
+              <input type="number" name="cache_stop_multiplier" min="1" max="3" step="0.1" value="{{.BrowserDefaults.CacheStopMultiplier}}">
+              <span class="field-help">启用缓存上限后，停机必清图形/崩溃缓存，超上限清编译缓存，HTTP 缓存超「上限×倍率」兜底回收。</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="policy-zone">
+          <div class="policy-zone-head">
+            <strong>整个实例 Home 目录总占用预警（含缓存 + 站点数据 / 扩展 / Downloads）</strong>
+            <span class="badge warning">仅标黄提醒 · 绝不自动删除</span>
+          </div>
+          <label>单实例 Home 软告警阈值 (MiB)
+            <input type="number" name="profile_disk_warn_mib" min="0" max="131072" value="{{.BrowserDefaults.ProfileDiskWarnMiB}}">
+            <span class="field-help">0 = 关闭，或 64–131072 MiB（默认 4096）。专揪浏览器缓存 LRU 管不到的 IndexedDB / Downloads 膨胀；重度站点可在单浏览器详情页单独调高或关闭。</span>
+          </label>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-heading">
+        <div>
+          <h2>3. 节点启动护栏与心跳节奏</h2>
+          <p>宿主机级防写爆与通信策略，统一作用在节点本身，不下放到单个浏览器。</p>
+        </div>
+        <span class="badge">节点级</span>
+      </div>
+      <div class="panel-body stack-form">
+        <div class="form-two-col">
+          <label>启动最低空闲磁盘保护 (MiB)
+            <input type="number" name="min_free_disk_mib" min="0" max="131072" value="{{.BrowserDefaults.MinFreeDiskMiB}}">
+            <span class="field-help">0 = 关闭，或 256–131072（默认 2048）；低于底线时拒绝启动新实例。</span>
+          </label>
+          <label>启动最低可用内存保护 (MiB)
+            <input type="number" name="min_free_mem_mib" min="0" max="65536" value="{{.BrowserDefaults.MinFreeMemMiB}}">
+            <span class="field-help">0 = 关闭，或 128–65536（默认 512）；不影响已运行浏览器。</span>
+          </label>
+        </div>
+        <label>节点全局默认心跳间隔 (10–300 秒，默认 60 秒)
+          <input type="number" name="heartbeat_interval_seconds" min="10" max="300" value="{{.BrowserDefaults.HeartbeatIntervalSeconds}}" required>
+          <span class="field-help">所有未单独覆写的在线节点立即生效（单节点可在「节点管理」覆写）；离线判定窗口自动联动为 max(180 秒, 心跳×3)，实例状态变更仍即时防抖上报。</span>
+        </label>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="policy-footer-bar">
+        <label class="check-label">
+          <input type="checkbox" name="sync_nodes" value="1" checked>
+          <span>保存后同时推送给全部在线节点立即生效</span>
+        </label>
+        <button type="submit" class="btn-primary">保存并同步全局策略</button>
+      </div>
+    </section>
+  </form>
+</div>
+
+<div class="tab-pane stack-form" data-tab-pane="admin-settings" data-pane-name="credentials" hidden>
+  <section class="panel">
+    <div class="panel-heading">
+      <div>
+        <h2>Vaultwarden / Bitwarden 凭据代理服务 (<code>cred-broker.service</code>)</h2>
+        <p>通过本机 Unix 套接字直连外部凭据网关，仅授权指定目录条目用于浏览器快捷复制或受控 AI 填密，节点与胶囊永不落盘明文密码。</p>
+      </div>
+      {{if .CredBroker.Reachable}}
+        {{if .CredBroker.Locked}}<span class="badge warning"><span class="badge-dot"></span>已连接 · 保险库已锁定</span>{{else}}<span class="badge success"><span class="badge-dot"></span>在线 · 已解锁</span>{{end}}
+      {{else if .CredBroker.Configured}}
+        <span class="badge danger"><span class="badge-dot"></span>连接不可用</span>
+      {{else}}
+        <span class="badge">未配置</span>
+      {{end}}
+    </div>
+    <div class="panel-body">
+      {{if .CredBroker.Error}}<div class="notice warning">{{.CredBroker.Error}}</div>{{end}}
+      <dl class="detail-grid">
+        <div><dt>服务提供商</dt><dd>{{if .CredBroker.Provider}}{{.CredBroker.Provider}}{{else}}—{{end}}</dd></div>
+        <div><dt>保险库地址</dt><dd class="mono">{{if .CredBroker.VaultURL}}{{.CredBroker.VaultURL}}{{else}}—{{end}}</dd></div>
+        <div><dt>已同步条目数</dt><dd class="tabular">{{.CredBroker.ItemCount}}</dd></div>
+        <div><dt>最近同步时间</dt><dd class="mono">{{if .CredBroker.LastSyncAt}}{{.CredBroker.LastSyncAt}}{{else}}—{{end}}</dd></div>
+      </dl>
+      {{if .CredBroker.AllowedFolders}}
+      <div class="inline-chips">
+        <span class="field-help">已授权目录：</span>
+        {{range .CredBroker.AllowedFolders}}<span class="badge info">{{.}}</span>{{end}}
+      </div>
+      {{end}}
+      <div class="row-actions">
+        <form method="post" action="/settings/credentials/sync" style="margin:0">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <button type="submit" class="btn-primary btn-sm"{{if not .CredBroker.Configured}} disabled{{end}}>{{icon "refresh"}}立即同步凭据库</button>
+        </form>
+        <form method="post" action="/settings/credentials/lock" style="margin:0">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <button type="submit" class="btn-danger btn-sm"{{if not .CredBroker.Reachable}} disabled{{end}}>{{icon "shield"}}立即锁定保险库</button>
+        </form>
+      </div>
+    </div>
+  </section>
+
+  {{if .CredBrokerItems}}
+  <section class="panel">
+    <div class="panel-heading"><div><h2>已授权凭据条目清单 <span class="count-pill">{{len .CredBrokerItems}}</span></h2><p>仅展示元数据与能力标识，可在单个浏览器详情页「已登录账号」中绑定使用。</p></div></div>
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>条目名称</th><th>目录</th><th>用户名</th><th>凭据能力</th><th>更新时间</th></tr></thead>
+        <tbody>
+          {{range .CredBrokerItems}}
+          <tr>
+            <td><strong>{{.Name}}</strong><span class="cell-sub mono">{{.ID}}</span></td>
+            <td><span class="badge info">{{.Folder}}</span></td>
+            <td class="mono">{{.Username}}</td>
+            <td>
+              <div class="inline-chips">
+                {{if .HasPassword}}<span class="badge">密码</span>{{end}}
+                {{if .HasTOTP}}<span class="badge success">2FA TOTP</span>{{end}}
+              </div>
+            </td>
+            <td class="mono">{{.UpdatedAt}}</td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+  </section>
+  {{end}}
+
+  <section class="panel">
+    <div class="panel-heading">
+      <div>
+        <h2>凭据解析审计日志 <span class="count-pill">{{.CredAuditTotal}}</span></h2>
+        <p>记录通过管理中心或悬浮框触发的实时凭据读取与 2FA 解析事件，默认隐藏成功的常规 <code>sync</code> 同步记录。</p>
+      </div>
+      <div class="row-actions">
+        <a class="button btn-sm {{if not .CredAuditShowSync}}btn-primary{{else}}btn-quiet{{end}}" href="/settings?tab=credentials">仅敏感解析与异常</a>
+        <a class="button btn-sm {{if .CredAuditShowSync}}btn-primary{{else}}btn-quiet{{end}}" href="/settings?tab=credentials&amp;cred_sync=1">显示全部含 sync</a>
+      </div>
+    </div>
+    {{if .CredBrokerAudits}}
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>时间</th><th>操作</th><th>目录 / 条目</th><th>字段</th><th>目标</th><th>结果</th><th>耗时</th></tr></thead>
+        <tbody>
+          {{range .CredBrokerAudits}}
+          <tr>
+            <td class="mono tabular">{{.Timestamp}}</td>
+            <td><strong>{{.Action}}</strong></td>
+            <td>{{if .Folder}}<span class="badge">{{.Folder}}</span>{{end}}{{if .ItemID}}<span class="mono cell-sub">{{.ItemID}}</span>{{end}}{{if and (not .Folder) (not .ItemID)}}—{{end}}</td>
+            <td class="mono">{{if .Field}}{{.Field}}{{else}}—{{end}}</td>
+            <td class="mono">{{if .Target}}{{.Target}}{{else}}—{{end}}</td>
+            <td>{{if .OK}}<span class="badge success">成功</span>{{else}}<span class="badge danger">{{.ErrorCode}}</span>{{end}}</td>
+            <td class="mono tabular">{{.DurationMs}} ms</td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{if gt .CredAuditTotalPages 1}}
+    <nav class="pagination" aria-label="凭据解析审计分页">
+      {{if gt .CredAuditPrevPage 0}}<a class="button btn-quiet btn-sm" href="/settings?tab=credentials{{if .CredAuditShowSync}}&amp;cred_sync=1{{end}}&amp;cred_page={{.CredAuditPrevPage}}">← 上一页</a>{{end}}
+      <span class="tabular" style="font-size:12px;color:var(--text-muted);margin:0 4px">第 {{.CredAuditPage}} / {{.CredAuditTotalPages}} 页（共 {{.CredAuditTotal}} 条）</span>
+      {{if gt .CredAuditNextPage 0}}<a class="button btn-quiet btn-sm" href="/settings?tab=credentials{{if .CredAuditShowSync}}&amp;cred_sync=1{{end}}&amp;cred_page={{.CredAuditNextPage}}">下一页 →</a>{{end}}
+    </nav>
+    {{end}}
+    {{else}}
+    <div class="empty-state">
+      <strong>暂无凭据解析审计记录</strong>
+      {{if not .CredAuditShowSync}}<p>默认已隐藏成功的 sync 同步记录；如需排查同步历史，可切换右上角「显示全部含 sync」。</p>{{end}}
+    </div>
+    {{end}}
+  </section>
+</div>
+{{end}}

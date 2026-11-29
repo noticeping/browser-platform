@@ -1,0 +1,238 @@
+package backupsink
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/xml"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+)
+
+func TestLocalSinkPutGetAndPrune(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	sink := NewLocalSink(root)
+	for seq, content := range map[uint64]string{1: "bundle-one", 2: "bundle-two", 3: "bundle-three"} {
+		source := writeBundle(t, content)
+		if err := sink.Put(ctx, "browser-a", seq, source, digest([]byte(content))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var downloaded bytes.Buffer
+	if err := sink.Get(ctx, "browser-a", 2, &downloaded); err != nil {
+		t.Fatal(err)
+	}
+	if downloaded.String() != "bundle-two" {
+		t.Fatalf("downloaded bundle = %q", downloaded.String())
+	}
+	if err := sink.Prune(ctx, "browser-a", 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := sink.Get(ctx, "browser-a", 1, io.Discard); err == nil {
+		t.Fatal("prune retained the oldest bundle")
+	}
+	for _, seq := range []uint64{2, 3} {
+		if err := sink.Get(ctx, "browser-a", seq, io.Discard); err != nil {
+			t.Fatalf("kept sequence %d is unreadable: %v", seq, err)
+		}
+	}
+}
+
+func TestS3SinkPutGetPruneAndSigV4(t *testing.T) {
+	const accessKey, secretKey = "test-access", "test-secret"
+	objects := make(map[string][]byte)
+	var mu sync.Mutex
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read request body: %v", err)
+		}
+		if err := verifySigV4(r, body, accessKey, secretKey); err != nil {
+			t.Errorf("invalid SigV4 request: %v", err)
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		key := strings.TrimPrefix(r.URL.Path, "/test-bucket/")
+		if r.Method == http.MethodGet && r.URL.Query().Get("list-type") == "2" {
+			prefix := r.URL.Query().Get("prefix")
+			mu.Lock()
+			keys := make([]string, 0, len(objects))
+			for storedKey := range objects {
+				if strings.HasPrefix(storedKey, prefix) {
+					keys = append(keys, storedKey)
+				}
+			}
+			mu.Unlock()
+			sort.Strings(keys)
+			type listResponse struct {
+				XMLName   xml.Name `xml:"ListBucketResult"`
+				Truncated bool     `xml:"IsTruncated"`
+				Contents  []struct {
+					Key string `xml:"Key"`
+				} `xml:"Contents"`
+			}
+			response := listResponse{}
+			for _, listedKey := range keys {
+				response.Contents = append(response.Contents, struct {
+					Key string `xml:"Key"`
+				}{Key: listedKey})
+			}
+			w.Header().Set("Content-Type", "application/xml")
+			if err := xml.NewEncoder(w).Encode(response); err != nil {
+				t.Errorf("encode list response: %v", err)
+			}
+			return
+		}
+		if r.Method == http.MethodPut {
+			if r.ContentLength != int64(len(body)) {
+				t.Errorf("Content-Length = %d, body bytes = %d", r.ContentLength, len(body))
+			}
+			mu.Lock()
+			objects[key] = append([]byte(nil), body...)
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if r.Method == http.MethodGet {
+			mu.Lock()
+			stored, exists := objects[key]
+			mu.Unlock()
+			if !exists {
+				http.NotFound(w, r)
+				return
+			}
+			_, _ = w.Write(stored)
+			return
+		}
+		if r.Method == http.MethodDelete {
+			mu.Lock()
+			delete(objects, key)
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		http.Error(w, "unsupported", http.StatusMethodNotAllowed)
+	})
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	sink, err := NewS3Sink(S3Config{
+		Endpoint: server.URL, Bucket: "test-bucket", Region: "us-east-1", AccessKey: accessKey,
+		SecretKey: secretKey, Prefix: "browser-backups", Client: server.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for seq, content := range map[uint64]string{1: "bundle-one", 2: "bundle-two", 3: "bundle-three"} {
+		source := writeBundle(t, content)
+		if err := sink.Put(ctx, "browser-a", seq, source, digest([]byte(content))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var downloaded bytes.Buffer
+	if err := sink.Get(ctx, "browser-a", 2, &downloaded); err != nil {
+		t.Fatal(err)
+	}
+	if downloaded.String() != "bundle-two" {
+		t.Fatalf("downloaded S3 bundle = %q", downloaded.String())
+	}
+	if err := sink.Prune(ctx, "browser-a", 2); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(objects) != 2 {
+		t.Fatalf("S3 object count after prune = %d", len(objects))
+	}
+	if _, exists := objects["browser-backups/browser-a/seq-00000000000000000001.bpbundle"]; exists {
+		t.Fatal("S3 prune retained the oldest bundle")
+	}
+}
+
+func TestS3VirtualHostedAddressing(t *testing.T) {
+	sink, err := NewS3Sink(S3Config{
+		Endpoint: "https://storage.example.test", Bucket: "test-bucket", AccessKey: "access", SecretKey: "secret", VirtualHosted: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	objectURL := sink.objectURL("browser-a/seq-00000000000000000001.bpbundle", nil)
+	if objectURL.Host != "test-bucket.storage.example.test" || objectURL.Path != "/browser-a/seq-00000000000000000001.bpbundle" {
+		t.Fatalf("virtual hosted URL = %s", objectURL)
+	}
+}
+
+func verifySigV4(r *http.Request, body []byte, accessKey, secretKey string) error {
+	if r.Header.Get("X-Amz-Content-Sha256") == "" || r.Header.Get("X-Amz-Date") == "" {
+		return fmt.Errorf("missing X-Amz signing headers")
+	}
+	if r.Method == http.MethodPut && r.Header.Get("X-Amz-Content-Sha256") != digest(body) {
+		return fmt.Errorf("X-Amz-Content-Sha256 does not match body")
+	}
+	if r.Method != http.MethodPut && r.Header.Get("X-Amz-Content-Sha256") != emptySHA256 {
+		return fmt.Errorf("empty request has the wrong payload hash")
+	}
+	authorization := strings.TrimPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 ")
+	fields := strings.Split(authorization, ", ")
+	if len(fields) != 3 {
+		return fmt.Errorf("malformed Authorization header")
+	}
+	credential := strings.TrimPrefix(fields[0], "Credential=")
+	parts := strings.Split(credential, "/")
+	if len(parts) != 5 || parts[0] != accessKey || parts[2] != "us-east-1" || parts[3] != "s3" || parts[4] != "aws4_request" {
+		return fmt.Errorf("unexpected credential scope %q", credential)
+	}
+	if strings.TrimPrefix(fields[1], "SignedHeaders=") != "host;x-amz-content-sha256;x-amz-date" {
+		return fmt.Errorf("unexpected signed headers %q", fields[1])
+	}
+	date := r.Header.Get("X-Amz-Date")
+	canonicalHeaders := "host:" + strings.ToLower(r.Host) + "\n" +
+		"x-amz-content-sha256:" + r.Header.Get("X-Amz-Content-Sha256") + "\n" + "x-amz-date:" + date
+	query := r.URL.Query().Encode()
+	query = strings.ReplaceAll(query, "+", "%20")
+	canonicalRequest := strings.Join([]string{r.Method, r.URL.EscapedPath(), query, canonicalHeaders,
+		"host;x-amz-content-sha256;x-amz-date", r.Header.Get("X-Amz-Content-Sha256")}, "\n")
+	requestHash := sha256.Sum256([]byte(canonicalRequest))
+	scope := strings.Join(parts[1:], "/")
+	toSign := "AWS4-HMAC-SHA256\n" + date + "\n" + scope + "\n" + hex.EncodeToString(requestHash[:])
+	dateKey := testHMAC([]byte("AWS4"+secretKey), parts[1])
+	regionKey := testHMAC(dateKey, parts[2])
+	serviceKey := testHMAC(regionKey, parts[3])
+	signingKey := testHMAC(serviceKey, parts[4])
+	want := hex.EncodeToString(testHMAC(signingKey, toSign))
+	if strings.TrimPrefix(fields[2], "Signature=") != want {
+		return fmt.Errorf("signature mismatch")
+	}
+	return nil
+}
+
+func testHMAC(key []byte, value string) []byte {
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write([]byte(value))
+	return mac.Sum(nil)
+}
+
+func digest(data []byte) string {
+	hash := sha256.Sum256(data)
+	return hex.EncodeToString(hash[:])
+}
+
+func writeBundle(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "source.bpbundle")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}

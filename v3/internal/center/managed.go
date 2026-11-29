@@ -1,0 +1,918 @@
+package center
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"browser-platform/v3/internal/capsule"
+	"browser-platform/v3/internal/fptemplates"
+	"browser-platform/v3/internal/noderuntime"
+	"browser-platform/v3/internal/sqlstore"
+)
+
+type ManagedBrowserConfig struct {
+	BrowserID        string
+	OwnerNodeID      string
+	Name             string
+	Engine           string
+	OSPersona        string
+	DisplayDriver    string
+	RegionID         string
+	DisplayID        string
+	FingerprintJSON  string
+	PolicyJSON       string
+	ProxyURL         string
+	ProxyMode        string
+	ProxySuffixMode  string
+	ProxyCAPEM       string
+	GlobalTemplateID string
+	GlobalProxyID    string
+	CacheMode        string
+	LeasePolicy      string
+	Tags             []string
+	Notes            string
+}
+
+type ManagedBrowserState struct {
+	BrowserID    string `json:"browser_id"`
+	OwnerEpoch   uint64 `json:"owner_epoch"`
+	StateSeq     uint64 `json:"state_seq"`
+	ConfigRev    uint64 `json:"config_rev"`
+	RunState     string `json:"run_state"`
+	SnapshotJSON string `json:"snapshot_json"`
+}
+
+type NodeDirectSettings struct {
+	DirectOrigin             string `json:"direct_origin"`
+	PreferDirect             bool   `json:"prefer_direct"`
+	HeartbeatIntervalSeconds int    `json:"heartbeat_interval_seconds,omitempty"`
+}
+
+type directViewTicket struct {
+	NodeID       string `json:"node_id"`
+	BrowserID    string `json:"browser_id"`
+	Nonce        string `json:"nonce"`
+	ExpiresAt    int64  `json:"exp"`
+	CenterOrigin string `json:"center_origin,omitempty"`
+	CredToken    string `json:"cred_token,omitempty"`
+}
+
+type nodeRuntimeCaps struct {
+	InstalledEngines         []NodeEnginePill `json:"installed_engines"`
+	InstalledEnginesReported bool             `json:"-"`
+	DisplayDrivers           []string         `json:"display_drivers"`
+}
+
+func parseNodeRuntimeCaps(capabilitiesJSON string) nodeRuntimeCaps {
+	var raw struct {
+		DisplayDrivers   []string `json:"display_drivers"`
+		InstalledEngines *[]struct {
+			Engine  string `json:"engine"`
+			Version string `json:"version"`
+		} `json:"installed_engines"`
+	}
+	_ = json.Unmarshal([]byte(capabilitiesJSON), &raw)
+	caps := nodeRuntimeCaps{DisplayDrivers: raw.DisplayDrivers}
+	if raw.InstalledEngines == nil {
+		return caps
+	}
+	caps.InstalledEnginesReported = true
+	for _, item := range *raw.InstalledEngines {
+		if item.Engine != "" {
+			caps.InstalledEngines = append(caps.InstalledEngines, NodeEnginePill{Engine: item.Engine, Version: item.Version})
+		}
+	}
+	return caps
+}
+
+func containsString(items []string, wanted string) bool {
+	for _, item := range items {
+		if item == wanted {
+			return true
+		}
+	}
+	return false
+}
+
+func validateNodeCapability(node sqlstore.CenterNodeRecord, engine, displayDriver string) error {
+	caps := parseNodeRuntimeCaps(node.CapabilitiesJSON)
+	nodeLabel := node.Name
+	if nodeLabel == "" {
+		nodeLabel = node.ID
+	}
+	if engine != "" && len(caps.InstalledEngines) > 0 {
+		found := false
+		for _, item := range caps.InstalledEngines {
+			if item.Engine == engine {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("节点 %s 尚未安装引擎 %s，请先在「节点管理 → 引擎管理」安装", nodeLabel, engine)
+		}
+	}
+	if displayDriver != "" && len(caps.DisplayDrivers) > 0 {
+		found := false
+		for _, drv := range caps.DisplayDrivers {
+			if drv == displayDriver {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("节点 %s 未启用显示驱动 %s（可用：%s）", nodeLabel, displayDriver, strings.Join(caps.DisplayDrivers, ", "))
+		}
+	}
+	return nil
+}
+
+func managedBrowserEngine(s *Server, browser sqlstore.CenterBrowserRecord) (string, error) {
+	var snapshot browserSnapshot
+	_ = json.Unmarshal([]byte(browser.SnapshotJSON), &snapshot)
+	engine := snapshot.Engine
+	if len(browser.DesiredConfigCipher) == 0 {
+		return engine, nil
+	}
+	encoded, err := s.store.OpenDesiredBrowserConfig(browser.DesiredConfigCipher)
+	if err != nil {
+		return "", err
+	}
+	var desired centerDispatchedBrowser
+	if err := json.Unmarshal([]byte(encoded), &desired); err != nil {
+		return "", err
+	}
+	if desired.Engine != "" {
+		engine = desired.Engine
+	}
+	return engine, nil
+}
+
+func (s *Server) CreateManagedBrowser(config ManagedBrowserConfig) (record sqlstore.CenterBrowserRecord, actionErr error) {
+	defer func() { s.appendCommandLog("create", config.OwnerNodeID, config.BrowserID, actionErr) }()
+	if config.BrowserID == "" {
+		id, err := randomToken(16)
+		if err != nil {
+			return sqlstore.CenterBrowserRecord{}, err
+		}
+		config.BrowserID = "br-" + id
+	}
+	if !validIdentity(config.BrowserID) || !validIdentity(config.OwnerNodeID) {
+		return sqlstore.CenterBrowserRecord{}, errors.New("invalid browser or node ID")
+	}
+	ownerNode, err := s.store.GetNode(config.OwnerNodeID)
+	if err != nil {
+		return sqlstore.CenterBrowserRecord{}, err
+	}
+	ownerCaps := parseNodeRuntimeCaps(ownerNode.CapabilitiesJSON)
+	if config.GlobalTemplateID != "" {
+		template, err := s.store.GetGlobalTemplate(config.GlobalTemplateID)
+		if err != nil {
+			return sqlstore.CenterBrowserRecord{}, err
+		}
+		var values globalTemplateConfig
+		if err := json.Unmarshal([]byte(template.ConfigJSON), &values); err != nil {
+			return sqlstore.CenterBrowserRecord{}, err
+		}
+		if values.RegionID != "" {
+			config.RegionID = values.RegionID
+		}
+		if values.DisplayID != "" {
+			config.DisplayID = values.DisplayID
+		}
+		if values.OSPersona != "" {
+			config.OSPersona = values.OSPersona
+		}
+	}
+	if config.GlobalProxyID != "" {
+		proxy, password, err := s.store.GetGlobalProxy(config.GlobalProxyID)
+		if err != nil {
+			return sqlstore.CenterBrowserRecord{}, err
+		}
+		proxyURL, err := globalProxyURL(proxy.Server, proxy.Username, password)
+		if err != nil {
+			return sqlstore.CenterBrowserRecord{}, err
+		}
+		config.ProxyURL = proxyURL
+		metadata, err := s.proxyMetadata(config.GlobalProxyID)
+		if err != nil {
+			return sqlstore.CenterBrowserRecord{}, err
+		}
+		config.ProxySuffixMode = metadata.UsernameSuffixMode
+		config.ProxyCAPEM = metadata.CAPEM
+	}
+	if config.Name == "" {
+		config.Name = config.BrowserID
+	}
+	if config.Engine == "" {
+		config.Engine = "chromix"
+		if len(ownerCaps.InstalledEngines) > 0 {
+			config.Engine = ownerCaps.InstalledEngines[0].Engine
+		}
+	}
+	if config.OSPersona == "" {
+		config.OSPersona = "linux"
+	}
+	if config.DisplayDriver == "" {
+		config.DisplayDriver = "selkies"
+		if len(ownerCaps.DisplayDrivers) > 0 && !containsString(ownerCaps.DisplayDrivers, "selkies") {
+			config.DisplayDriver = ownerCaps.DisplayDrivers[0]
+		}
+	}
+	if err := validateNodeCapability(ownerNode, config.Engine, config.DisplayDriver); err != nil {
+		return sqlstore.CenterBrowserRecord{}, err
+	}
+	if config.RegionID == "" {
+		config.RegionID = "region-us"
+	}
+	if config.DisplayID == "" {
+		config.DisplayID = "auto"
+	}
+	if config.FingerprintJSON == "" {
+		region, ok := s.FindRegion(config.RegionID)
+		if !ok {
+			return sqlstore.CenterBrowserRecord{}, errors.New("invalid region")
+		}
+		display, ok := s.FindDisplay(config.DisplayID)
+		if !ok {
+			return sqlstore.CenterBrowserRecord{}, errors.New("invalid display")
+		}
+		fingerprint, err := json.Marshal(noderuntime.FingerprintConfig{Region: region, Display: display, OSPersona: config.OSPersona})
+		if err != nil {
+			return sqlstore.CenterBrowserRecord{}, err
+		}
+		config.FingerprintJSON = string(fingerprint)
+	}
+	if config.FingerprintJSON != "" && !json.Valid([]byte(config.FingerprintJSON)) {
+		return sqlstore.CenterBrowserRecord{}, errors.New("invalid fingerprint configuration")
+	}
+	if config.CacheMode == "" {
+		config.CacheMode = "local_cached"
+	}
+	if config.LeasePolicy != "strict_lease" && config.LeasePolicy != "offline_autonomous" {
+		config.LeasePolicy = "offline_autonomous"
+	}
+	policy := noderuntime.ParseBrowserPolicy(config.PolicyJSON)
+	if err := noderuntime.ValidateBrowserPolicy(policy); err != nil {
+		return sqlstore.CenterBrowserRecord{}, err
+	}
+	policyJSON, err := json.Marshal(policy)
+	if err != nil {
+		return sqlstore.CenterBrowserRecord{}, err
+	}
+	config.PolicyJSON = string(policyJSON)
+	pending := centerDispatchedBrowser{BrowserID: config.BrowserID, OwnerEpoch: 1, Name: config.Name, Engine: config.Engine,
+		OSPersona: config.OSPersona, DisplayDriver: config.DisplayDriver, RegionID: config.RegionID, DisplayID: config.DisplayID,
+		FingerprintJSON: config.FingerprintJSON, PolicyJSON: config.PolicyJSON, ProxyURL: config.ProxyURL, ProxySuffixMode: config.ProxySuffixMode,
+		StartURL: policy.StartURL, SessionMode: policy.SessionMode, IdleMode: policy.IdleMode, IdleMinutes: policy.IdleMinutes,
+		CacheLimitMode: policy.CacheLimitMode, CacheLimitMiB: policy.CacheLimitMiB,
+		DiskWarnMode: policy.DiskWarnMode, DiskWarnMiB: policy.DiskWarnMiB,
+		AccountPoolFolder: policy.AccountPoolFolder, Accounts: policy.Accounts,
+		ProxyCAPEM: config.ProxyCAPEM, GlobalProxyID: config.GlobalProxyID, CacheMode: config.CacheMode,
+		LeasePolicy: config.LeasePolicy, Tags: config.Tags, Notes: config.Notes}
+	encoded, err := json.Marshal(pending)
+	if err != nil {
+		return sqlstore.CenterBrowserRecord{}, err
+	}
+	if err := s.store.CreateBrowser(config.BrowserID, config.OwnerNodeID, config.LeasePolicy, 0); err != nil {
+		return sqlstore.CenterBrowserRecord{}, err
+	}
+	if err := s.store.SaveDesiredBrowserConfig(config.BrowserID, string(encoded)); err != nil {
+		return sqlstore.CenterBrowserRecord{}, err
+	}
+	snapshot, err := managedSnapshot(config)
+	if err != nil {
+		return sqlstore.CenterBrowserRecord{}, err
+	}
+	if err := s.store.SyncCenterBrowserState(config.BrowserID, config.LeasePolicy, 0, 0, 0, snapshot); err != nil {
+		return sqlstore.CenterBrowserRecord{}, err
+	}
+	if s.HasNodeTunnel(config.OwnerNodeID) {
+		state, err := s.callNodeState(context.Background(), config.OwnerNodeID, "POST", "/_center/browsers", encoded)
+		if err != nil {
+			return sqlstore.CenterBrowserRecord{}, err
+		}
+		if err := s.syncManagedBrowser(config.BrowserID, state, config.LeasePolicy, 0); err != nil {
+			return sqlstore.CenterBrowserRecord{}, err
+		}
+	}
+	return s.store.GetBrowser(config.BrowserID)
+}
+
+func managedSnapshot(config ManagedBrowserConfig) (string, error) {
+	policy := noderuntime.ParseBrowserPolicy(config.PolicyJSON)
+	var fingerprint noderuntime.FingerprintConfig
+	if config.FingerprintJSON != "" {
+		if err := json.Unmarshal([]byte(config.FingerprintJSON), &fingerprint); err != nil {
+			return "", err
+		}
+	}
+	if config.FingerprintJSON == "" {
+		for _, region := range fptemplates.BuiltinRegions() {
+			if region.ID == config.RegionID {
+				fingerprint.Region = region
+			}
+		}
+		for _, display := range fptemplates.BuiltinDisplays() {
+			if display.ID == config.DisplayID {
+				fingerprint.Display = display
+			}
+		}
+		fingerprint.OSPersona = config.OSPersona
+	}
+	proxySummary := "direct"
+	if config.ProxyURL != "" {
+		parsed, err := url.Parse(config.ProxyURL)
+		if err != nil {
+			return "", err
+		}
+		proxySummary = parsed.Scheme + " " + parsed.Host
+	}
+	snapshot := browserSnapshot{Name: config.Name, Engine: config.Engine, DisplayDriver: config.DisplayDriver,
+		RegionID: fingerprint.Region.ID, RegionName: fingerprint.Region.Name, Timezone: fingerprint.Region.Timezone,
+		OSPersona: fingerprint.OSPersona, DisplayID: fingerprint.Display.ID, DisplayModeName: fingerprint.Display.Name,
+		Resolution: fmt.Sprintf("%dx%d", fingerprint.Display.Width, fingerprint.Display.Height), ProxySummary: proxySummary,
+		CacheMode: config.CacheMode, RunState: "stopped", Tags: config.Tags, Notes: config.Notes}
+	encoded, err := json.Marshal(struct {
+		browserSnapshot
+		PolicyJSON           string                       `json:"policy_json"`
+		StartURL             string                       `json:"start_url"`
+		SessionMode          string                       `json:"session_mode"`
+		IdleMode             string                       `json:"idle_mode"`
+		IdleMinutes          int                          `json:"idle_minutes"`
+		CacheLimitMode       string                       `json:"cache_limit_mode"`
+		CacheLimitMiB        int                          `json:"cache_limit_mib"`
+		DiskWarnMode         string                       `json:"disk_warn_mode,omitempty"`
+		DiskWarnMiB          int                          `json:"disk_warn_mib,omitempty"`
+		AccountPoolFolder    string                       `json:"account_pool_folder"`
+		Accounts             []noderuntime.BrowserAccount `json:"accounts"`
+		ProfileDiskMiB       uint64                       `json:"profile_disk_mib"`
+		ProcessMemMiB        uint64                       `json:"process_mem_mib"`
+		ActiveRound          bool                         `json:"active_round"`
+		PinnedSnapshotsCount int                          `json:"pinned_snapshots_count"`
+	}{browserSnapshot: snapshot, PolicyJSON: config.PolicyJSON, StartURL: policy.StartURL,
+		SessionMode: policy.SessionMode, IdleMode: policy.IdleMode, IdleMinutes: policy.IdleMinutes,
+		CacheLimitMode: policy.CacheLimitMode, CacheLimitMiB: policy.CacheLimitMiB,
+		DiskWarnMode: policy.DiskWarnMode, DiskWarnMiB: policy.DiskWarnMiB,
+		AccountPoolFolder: policy.AccountPoolFolder, Accounts: policy.Accounts})
+	if err != nil {
+		return "", err
+	}
+	return string(encoded), nil
+}
+
+func globalProxyURL(server, username, password string) (string, error) {
+	parsed, err := url.Parse(server)
+	if err != nil {
+		return "", err
+	}
+	if parsed.Scheme == "" {
+		parsed = &url.URL{Scheme: "socks5", Host: server}
+	}
+	if parsed.Host == "" {
+		return "", errors.New("global proxy address is invalid")
+	}
+	if username != "" {
+		parsed.User = url.UserPassword(username, password)
+	}
+	return parsed.String(), nil
+}
+
+func (s *Server) StartManagedBrowser(browserID, passphrase string) (result ManagedBrowserState, actionErr error) {
+	defer func() { s.appendCommandLog("start", "", browserID, actionErr) }()
+	browser, err := s.store.GetBrowser(browserID)
+	if err != nil {
+		return ManagedBrowserState{}, err
+	}
+	if !s.HasNodeTunnel(browser.OwnerNodeID) {
+		return ManagedBrowserState{}, errors.New("owner node tunnel is offline")
+	}
+	body, _ := json.Marshal(struct {
+		Passphrase string `json:"passphrase"`
+	}{Passphrase: passphrase})
+	state, err := s.callNodeState(context.Background(), browser.OwnerNodeID, "POST", "/_center/browsers/"+browserID+"/start", body)
+	if err != nil {
+		return ManagedBrowserState{}, err
+	}
+	deadline := int64(0)
+	if state.RunState == "running" {
+		deadline = s.now().Add(time.Duration(noderuntime.NodeOfflineWindowSeconds(s.EffectiveNodeHeartbeatSeconds(browser.OwnerNodeID))) * time.Second).Unix()
+	}
+	if err := s.syncManagedBrowser(browserID, state, "", deadline); err != nil {
+		return ManagedBrowserState{}, err
+	}
+	return state, nil
+}
+
+func (s *Server) StopManagedBrowser(browserID string) (result ManagedBrowserState, actionErr error) {
+	defer func() { s.appendCommandLog("stop", "", browserID, actionErr) }()
+	browser, err := s.store.GetBrowser(browserID)
+	if err != nil {
+		return ManagedBrowserState{}, err
+	}
+	s.closeCenterViews("browser:" + browserID)
+	if !s.HasNodeTunnel(browser.OwnerNodeID) {
+		return ManagedBrowserState{}, errors.New("owner node tunnel is offline")
+	}
+	state, err := s.callNodeState(context.Background(), browser.OwnerNodeID, "POST", "/_center/browsers/"+browserID+"/stop", []byte(`{}`))
+	if err != nil {
+		return ManagedBrowserState{}, err
+	}
+	if err := s.syncManagedBrowser(browserID, state, "", 0); err != nil {
+		return ManagedBrowserState{}, err
+	}
+	return state, nil
+}
+
+func (s *Server) UpdateManagedBrowserConfig(browserID string, config ManagedBrowserConfig) (result ManagedBrowserState, actionErr error) {
+	defer func() { s.appendCommandLog("config", "", browserID, actionErr) }()
+	browser, err := s.store.GetBrowser(browserID)
+	if err != nil {
+		return ManagedBrowserState{}, err
+	}
+	if !s.HasNodeTunnel(browser.OwnerNodeID) {
+		return ManagedBrowserState{}, errors.New("owner node tunnel is offline")
+	}
+	if ownerNode, nErr := s.store.GetNode(browser.OwnerNodeID); nErr == nil {
+		if err := validateNodeCapability(ownerNode, "", config.DisplayDriver); err != nil {
+			return ManagedBrowserState{}, err
+		}
+	}
+	if config.FingerprintJSON == "" {
+		region, regionFound := s.FindRegion(config.RegionID)
+		display, displayFound := s.FindDisplay(config.DisplayID)
+		if regionFound && displayFound {
+			fingerprint, err := json.Marshal(noderuntime.FingerprintConfig{Region: region, Display: display, OSPersona: config.OSPersona})
+			if err != nil {
+				return ManagedBrowserState{}, err
+			}
+			config.FingerprintJSON = string(fingerprint)
+		}
+	}
+	if config.GlobalProxyID != "" {
+		proxy, password, err := s.store.GetGlobalProxy(config.GlobalProxyID)
+		if err != nil {
+			return ManagedBrowserState{}, err
+		}
+		config.ProxyURL, err = globalProxyURL(proxy.Server, proxy.Username, password)
+		if err != nil {
+			return ManagedBrowserState{}, err
+		}
+		config.ProxyMode = "set"
+		metadata, err := s.proxyMetadata(config.GlobalProxyID)
+		if err != nil {
+			return ManagedBrowserState{}, err
+		}
+		config.ProxySuffixMode = metadata.UsernameSuffixMode
+		config.ProxyCAPEM = metadata.CAPEM
+	}
+	payload := struct {
+		Name            string   `json:"name"`
+		DisplayDriver   string   `json:"display_driver"`
+		OSPersona       string   `json:"os_persona"`
+		RegionID        string   `json:"region_id"`
+		DisplayID       string   `json:"display_id"`
+		ProxyMode       string   `json:"proxy_mode"`
+		ProxyURL        string   `json:"proxy_url"`
+		ProxySuffixMode string   `json:"proxy_suffix_mode"`
+		ProxyCAPEM      string   `json:"proxy_ca_pem"`
+		FingerprintJSON string   `json:"fingerprint_json"`
+		PolicyJSON      string   `json:"policy_json"`
+		CacheMode       string   `json:"cache_mode"`
+		LeasePolicy     string   `json:"lease_policy"`
+		Tags            []string `json:"tags"`
+		Notes           string   `json:"notes"`
+	}{Name: config.Name, DisplayDriver: config.DisplayDriver, OSPersona: config.OSPersona,
+		RegionID: config.RegionID, DisplayID: config.DisplayID, ProxyMode: config.ProxyMode,
+		ProxyURL: config.ProxyURL, ProxySuffixMode: config.ProxySuffixMode, ProxyCAPEM: config.ProxyCAPEM,
+		FingerprintJSON: config.FingerprintJSON, PolicyJSON: config.PolicyJSON,
+		CacheMode: config.CacheMode, LeasePolicy: config.LeasePolicy,
+		Tags: config.Tags, Notes: config.Notes}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return ManagedBrowserState{}, err
+	}
+	state, err := s.callNodeState(context.Background(), browser.OwnerNodeID, "POST", "/_center/browsers/"+browserID+"/config", encoded)
+	if err != nil {
+		return ManagedBrowserState{}, err
+	}
+	if err := s.syncManagedBrowser(browserID, state, config.LeasePolicy, browser.LeaseDeadlineUnix); err != nil {
+		return ManagedBrowserState{}, err
+	}
+	var desired centerDispatchedBrowser
+	if len(browser.DesiredConfigCipher) != 0 {
+		plain, err := s.store.OpenDesiredBrowserConfig(browser.DesiredConfigCipher)
+		if err != nil {
+			return ManagedBrowserState{}, err
+		}
+		if err := json.Unmarshal([]byte(plain), &desired); err != nil {
+			return ManagedBrowserState{}, err
+		}
+	}
+	desired.Name = config.Name
+	if config.PolicyJSON != "" {
+		policy := noderuntime.ParseBrowserPolicy(config.PolicyJSON)
+		setDispatchedPolicy(&desired, policy, config.PolicyJSON)
+	}
+	desired.DisplayDriver = config.DisplayDriver
+	desired.OSPersona = config.OSPersona
+	desired.RegionID = config.RegionID
+	desired.DisplayID = config.DisplayID
+	desired.CacheMode = config.CacheMode
+	desired.LeasePolicy = config.LeasePolicy
+	desired.Tags = config.Tags
+	desired.Notes = config.Notes
+	if config.ProxyMode == "clear" {
+		desired.ProxyURL = ""
+		desired.GlobalProxyID = ""
+		desired.ProxySuffixMode = ""
+		desired.ProxyCAPEM = ""
+	}
+	if config.ProxyMode == "set" {
+		desired.ProxyURL = config.ProxyURL
+		desired.GlobalProxyID = config.GlobalProxyID
+		desired.ProxySuffixMode = config.ProxySuffixMode
+		desired.ProxyCAPEM = config.ProxyCAPEM
+	}
+	desired.ConfigRev = state.ConfigRev
+	encodedDesired, err := json.Marshal(desired)
+	if err != nil {
+		return ManagedBrowserState{}, err
+	}
+	if err := s.store.SaveDesiredBrowserConfig(browserID, string(encodedDesired)); err != nil {
+		return ManagedBrowserState{}, err
+	}
+	return state, nil
+}
+
+func setDispatchedPolicy(browser *centerDispatchedBrowser, policy noderuntime.BrowserPolicy, encoded string) {
+	browser.PolicyJSON = encoded
+	browser.StartURL = policy.StartURL
+	browser.SessionMode = policy.SessionMode
+	browser.IdleMode = policy.IdleMode
+	browser.IdleMinutes = policy.IdleMinutes
+	browser.CacheLimitMode = policy.CacheLimitMode
+	browser.CacheLimitMiB = policy.CacheLimitMiB
+	browser.DiskWarnMode = policy.DiskWarnMode
+	browser.DiskWarnMiB = policy.DiskWarnMiB
+	browser.AccountPoolFolder = policy.AccountPoolFolder
+	browser.Accounts = policy.Accounts
+}
+
+func (s *Server) DeleteManagedBrowser(browserID string) (actionErr error) {
+	defer func() { s.appendCommandLog("delete", "", browserID, actionErr) }()
+	browser, err := s.store.GetBrowser(browserID)
+	if err != nil {
+		return err
+	}
+	s.closeCenterViews("browser:" + browserID)
+	if !s.HasNodeTunnel(browser.OwnerNodeID) {
+		return errors.New("owner node tunnel is offline")
+	}
+	response, err := s.nodeTunnelRequest(context.Background(), browser.OwnerNodeID, "POST", "/_center/browsers/"+browserID+"/delete", bytes.NewReader([]byte(`{}`)), jsonHeader())
+	if err != nil {
+		return err
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("node browser delete returned HTTP %d", response.StatusCode)
+	}
+	return s.store.DeleteBrowser(browserID)
+}
+
+func (s *Server) LiveMoveManagedBrowser(browserID, targetNodeID string) (actionErr error) {
+	defer func() { s.appendCommandLog("move", targetNodeID, browserID, actionErr) }()
+	browser, err := s.store.GetBrowser(browserID)
+	if err != nil {
+		return err
+	}
+	if browser.OwnerNodeID == targetNodeID {
+		return errors.New("target node is already the owner")
+	}
+	targetNode, err := s.store.GetNode(targetNodeID)
+	if err != nil {
+		return err
+	}
+	engine, err := managedBrowserEngine(s, browser)
+	if err != nil {
+		return err
+	}
+	targetCaps := parseNodeRuntimeCaps(targetNode.CapabilitiesJSON)
+	if engine != "" && targetCaps.InstalledEnginesReported && len(targetCaps.InstalledEngines) == 0 {
+		nodeLabel := targetNode.Name
+		if nodeLabel == "" {
+			nodeLabel = targetNode.ID
+		}
+		return fmt.Errorf("节点 %s 尚未安装引擎 %s，请先在「节点管理 → 引擎管理」安装", nodeLabel, engine)
+	}
+	if err := validateNodeCapability(targetNode, engine, ""); err != nil {
+		return err
+	}
+	sourceOnline := s.HasNodeTunnel(browser.OwnerNodeID)
+	if !sourceOnline && (browser.LatestStateSeq != 0 || len(browser.DesiredConfigCipher) != 0) {
+		return errors.New("source node tunnel is offline")
+	}
+	s.closeCenterViews("browser:" + browserID)
+	migrationID, err := randomToken(12)
+	if err != nil {
+		return err
+	}
+	if err := s.store.StartMigration(migrationID, browserID, targetNodeID); err != nil {
+		return err
+	}
+	stateSeq := browser.LatestStateSeq
+	capsulePath := browser.LatestCapsulePath
+	capsuleSHA := browser.LatestCapsuleSHA256
+	if sourceOnline {
+		body, _ := json.Marshal(struct {
+			NextEpoch uint64 `json:"next_epoch"`
+		}{NextEpoch: browser.OwnerEpoch + 1})
+		response, err := s.nodeTunnelRequest(context.Background(), browser.OwnerNodeID, "POST", "/_center/browsers/"+browserID+"/seal-for-move", bytes.NewReader(body), jsonHeader())
+		if err != nil {
+			return err
+		}
+		if response.StatusCode != http.StatusOK {
+			response.Body.Close()
+			return fmt.Errorf("source seal returned HTTP %d", response.StatusCode)
+		}
+		var sealed struct {
+			StateSeq      uint64 `json:"state_seq"`
+			CapsuleSHA256 string `json:"capsule_sha256"`
+		}
+		if err := json.NewDecoder(response.Body).Decode(&sealed); err != nil {
+			response.Body.Close()
+			return err
+		}
+		response.Body.Close()
+		browser, err = s.store.GetBrowser(browserID)
+		if err != nil {
+			return err
+		}
+		stateSeq = sealed.StateSeq
+		capsulePath = browser.LatestCapsulePath
+		capsuleSHA = sealed.CapsuleSHA256
+	}
+	if err := s.store.MarkMigrationSourceSealed(migrationID, stateSeq, capsulePath, capsuleSHA); err != nil {
+		return err
+	}
+	if err := s.store.MarkMigrationSourceFenced(migrationID); err != nil {
+		return err
+	}
+	if err := s.store.ActivateMigrationTarget(migrationID); err != nil {
+		return err
+	}
+	return s.activateManagedTarget(browserID, targetNodeID)
+}
+
+func (s *Server) ActivateFailoverTarget(browserID, targetNodeID string, confirmAutonomousForce bool) (actionErr error) {
+	defer func() { s.appendCommandLog("failover", targetNodeID, browserID, actionErr) }()
+	if _, err := s.store.FailoverBrowser(browserID, targetNodeID, s.now().Unix(), confirmAutonomousForce); err != nil {
+		return err
+	}
+	s.closeCenterViews("browser:" + browserID)
+	return s.activateManagedTarget(browserID, targetNodeID)
+}
+
+func (s *Server) activateManagedTarget(browserID, targetNodeID string) error {
+	browser, err := s.store.GetBrowser(browserID)
+	if err != nil {
+		return err
+	}
+	targetNode, err := s.store.GetNode(targetNodeID)
+	if err != nil {
+		return err
+	}
+	if !s.HasNodeTunnel(targetNodeID) {
+		return nil
+	}
+	var snapshot browserSnapshot
+	_ = json.Unmarshal([]byte(browser.SnapshotJSON), &snapshot)
+	displayDriver := snapshot.DisplayDriver
+	var desired centerDispatchedBrowser
+	hasDesired := len(browser.DesiredConfigCipher) != 0
+	if hasDesired {
+		encoded, err := s.store.OpenDesiredBrowserConfig(browser.DesiredConfigCipher)
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal([]byte(encoded), &desired); err != nil {
+			return err
+		}
+		if desired.DisplayDriver != "" {
+			displayDriver = desired.DisplayDriver
+		}
+	}
+	caps := parseNodeRuntimeCaps(targetNode.CapabilitiesJSON)
+	if len(caps.DisplayDrivers) > 0 && !containsString(caps.DisplayDrivers, displayDriver) {
+		displayDriver = caps.DisplayDrivers[0]
+		if hasDesired {
+			desired.DisplayDriver = displayDriver
+			encoded, err := json.Marshal(desired)
+			if err != nil {
+				return err
+			}
+			if err := s.store.SaveDesiredBrowserConfig(browserID, string(encoded)); err != nil {
+				return err
+			}
+		}
+	}
+	request := struct {
+		OwnerEpoch    uint64                   `json:"owner_epoch"`
+		StateSeq      uint64                   `json:"state_seq"`
+		ConfigRev     uint64                   `json:"config_rev"`
+		DEKHex        string                   `json:"dek_hex"`
+		DisplayDriver string                   `json:"display_driver,omitempty"`
+		Browser       *centerDispatchedBrowser `json:"browser,omitempty"`
+	}{OwnerEpoch: browser.OwnerEpoch, StateSeq: browser.LatestStateSeq, ConfigRev: browser.ConfigRev}
+	if displayDriver != "" {
+		request.DisplayDriver = displayDriver
+	}
+	if browser.LatestStateSeq > 0 {
+		file, err := os.Open(browser.LatestCapsulePath)
+		if err != nil {
+			return err
+		}
+		header, err := capsule.InspectHeader(file)
+		file.Close()
+		if err != nil {
+			return err
+		}
+		dek, err := capsule.UnwrapCenterDEK(header, s.vaultKey.PrivateKey)
+		if err != nil {
+			return err
+		}
+		request.DEKHex = hex.EncodeToString(dek)
+		clear(dek)
+	}
+	if browser.LatestStateSeq == 0 && hasDesired {
+		desired.DisplayDriver = displayDriver
+		request.Browser = &desired
+	}
+	body, err := json.Marshal(request)
+	if err != nil {
+		return err
+	}
+	state, err := s.callNodeState(context.Background(), targetNodeID, "POST", "/_center/browsers/"+browserID+"/activate-capsule", body)
+	if err != nil {
+		return err
+	}
+	if err := s.syncManagedBrowser(browserID, state, "", 0); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *Server) callNodeState(ctx context.Context, nodeID, method, path string, body []byte) (ManagedBrowserState, error) {
+	response, err := s.nodeTunnelRequest(ctx, nodeID, method, path, bytes.NewReader(body), jsonHeader())
+	if err != nil {
+		return ManagedBrowserState{}, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return ManagedBrowserState{}, fmt.Errorf("node tunnel returned HTTP %d", response.StatusCode)
+	}
+	var state ManagedBrowserState
+	if err := json.NewDecoder(response.Body).Decode(&state); err != nil {
+		return ManagedBrowserState{}, err
+	}
+	return state, nil
+}
+
+func (s *Server) syncManagedBrowser(browserID string, state ManagedBrowserState, leasePolicy string, deadline int64) error {
+	return s.store.SyncCenterBrowserState(browserID, leasePolicy, state.ConfigRev, deadline, state.StateSeq, state.SnapshotJSON)
+}
+
+func jsonHeader() http.Header {
+	header := make(http.Header)
+	header.Set("Content-Type", "application/json")
+	return header
+}
+
+func (s *Server) NodeDirectConfig(nodeID string) (NodeDirectSettings, error) {
+	encoded, err := s.store.GetSetting("node_direct_" + nodeID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return NodeDirectSettings{}, nil
+	}
+	if err != nil {
+		return NodeDirectSettings{}, err
+	}
+	var settings NodeDirectSettings
+	err = json.Unmarshal([]byte(encoded), &settings)
+	return settings, err
+}
+
+func (s *Server) SaveNodeDirectConfig(nodeID, directOrigin string, preferDirect bool) error {
+	settings, err := s.NodeDirectConfig(nodeID)
+	if err != nil {
+		return err
+	}
+	return s.SaveNodeSettings(nodeID, directOrigin, preferDirect, settings.HeartbeatIntervalSeconds)
+}
+
+func (s *Server) SaveNodeSettings(nodeID, directOrigin string, preferDirect bool, heartbeatSeconds int) error {
+	if heartbeatSeconds != 0 && (heartbeatSeconds < noderuntime.MinHeartbeatIntervalSeconds || heartbeatSeconds > noderuntime.MaxHeartbeatIntervalSeconds) {
+		return errors.New("invalid heartbeat interval")
+	}
+	if _, err := s.store.GetNode(nodeID); err != nil {
+		return err
+	}
+	if directOrigin != "" {
+		parsed, err := url.Parse(directOrigin)
+		if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+			return errors.New("invalid direct origin")
+		}
+	}
+	encoded, err := json.Marshal(NodeDirectSettings{DirectOrigin: directOrigin, PreferDirect: preferDirect,
+		HeartbeatIntervalSeconds: heartbeatSeconds})
+	if err != nil {
+		return err
+	}
+	if err := s.store.SetSetting("node_direct_"+nodeID, string(encoded)); err != nil {
+		return err
+	}
+	if !s.HasNodeTunnel(nodeID) {
+		return nil
+	}
+	defaults, err := s.GetBrowserDefaults()
+	if err != nil {
+		return err
+	}
+	defaults.HeartbeatIntervalSeconds = s.EffectiveNodeHeartbeatSeconds(nodeID)
+	defaultsJSON, err := json.Marshal(defaults)
+	if err != nil {
+		return err
+	}
+	response, err := s.nodeTunnelRequest(context.Background(), nodeID, http.MethodPost, "/_center/policies/defaults", bytes.NewReader(defaultsJSON), jsonHeader())
+	if err != nil {
+		return err
+	}
+	response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return errors.New("node browser defaults sync failed")
+	}
+	return nil
+}
+
+func (s *Server) EffectiveNodeHeartbeatSeconds(nodeID string) int {
+	settings, err := s.NodeDirectConfig(nodeID)
+	if err == nil && settings.HeartbeatIntervalSeconds > 0 {
+		return settings.HeartbeatIntervalSeconds
+	}
+	defaults, err := s.GetBrowserDefaults()
+	if err == nil && defaults.HeartbeatIntervalSeconds > 0 {
+		return defaults.HeartbeatIntervalSeconds
+	}
+	return noderuntime.DefaultHeartbeatIntervalSeconds
+}
+
+func (s *Server) IssueDirectViewTicket(nodeID, browserID string, ttl time.Duration) (string, error) {
+	browser, err := s.store.GetBrowser(browserID)
+	if err != nil {
+		return "", err
+	}
+	if browser.OwnerNodeID != nodeID {
+		return "", errors.New("browser does not belong to node")
+	}
+	if ttl <= 0 {
+		ttl = time.Minute
+	}
+	nonce, err := randomToken(24)
+	if err != nil {
+		return "", err
+	}
+	credToken, _ := s.IssueCredToken(browserID, 30*time.Minute)
+	payload, err := json.Marshal(directViewTicket{
+		NodeID: nodeID, BrowserID: browserID, Nonce: nonce, ExpiresAt: s.now().Add(ttl).Unix(),
+		CenterOrigin: s.cfg.PanelOrigin, CredToken: credToken,
+	})
+	if err != nil {
+		return "", err
+	}
+	signature := ed25519.Sign(s.ca.privateKey, payload)
+	return base64.RawURLEncoding.EncodeToString(payload) + "." + base64.RawURLEncoding.EncodeToString(signature), nil
+}
+
+func (s *Server) appendCommandLog(action, nodeID, browserID string, actionErr error) {
+	record := sqlstore.CommandLogRecord{CreatedAt: s.now().Unix(), Actor: "admin", Action: action, NodeID: nodeID, BrowserID: browserID}
+	if actionErr != nil {
+		record.State = "failed"
+		record.ResultCode = actionErr.Error()
+		_ = s.store.AppendCommandLog(record)
+		return
+	}
+	record.State = "complete"
+	record.ResultCode = "ok"
+	_ = s.store.AppendCommandLog(record)
+}

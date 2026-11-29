@@ -1,0 +1,269 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"browser-platform/v3/internal/nodeweb"
+	"browser-platform/v3/internal/osutil"
+	"browser-platform/v3/internal/sqlstore"
+)
+
+type identityFile struct {
+	ID         string `json:"id"`
+	PrivateKey []byte `json:"private_key"`
+}
+
+type vaultFile struct {
+	EncKeyID  string `json:"enc_key_id"`
+	PublicKey []byte `json:"public_key"`
+}
+
+type enrollment struct {
+	CenterURL      string `json:"center_url"`
+	NodeID         string `json:"node_id"`
+	SigPubKey      string `json:"sig_public_key"`
+	Enrolled       int64  `json:"enrolled_at"`
+	MTLSURL        string `json:"mtls_url,omitempty"`
+	CertSerial     string `json:"cert_serial,omitempty"`
+	CertPEM        string `json:"cert_pem,omitempty"`
+	KeyCipher      []byte `json:"key_cipher,omitempty"`
+	CACertPEM      string `json:"ca_cert_pem,omitempty"`
+	CenterVaultPub string `json:"center_vault_pub_hex,omitempty"`
+}
+
+func main() {
+	command := "serve"
+	args := os.Args[1:]
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		command, args = args[0], args[1:]
+	}
+	var err error
+	if command == "serve" {
+		err = serve(args)
+	}
+	if command == "enroll" {
+		err = enroll(args)
+	}
+	if command != "serve" && command != "enroll" {
+		err = fmt.Errorf("unknown command %q", command)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func serve(args []string) error {
+	flags := flag.NewFlagSet("bp-node serve", flag.ContinueOnError)
+	dir := flags.String("dir", "./bp-node-data", "node data directory")
+	listen := flags.String("listen", "127.0.0.1:17980", "HTTP listen address")
+	origin := flags.String("origin", "", "allowed panel origin")
+	backend := flags.String("backend", "native", "runtime backend: native or docker")
+	adminPassword := flags.String("admin-password", "", "node administrator password")
+	passphrase := flags.String("passphrase", "", "capsule recovery passphrase")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return errors.New("unexpected positional arguments")
+	}
+	if *backend != "native" && *backend != "docker" {
+		return errors.New("backend must be native or docker")
+	}
+	if *origin == "" {
+		*origin = "http://" + *listen
+	}
+	port := ""
+	parsed, err := url.Parse(*origin)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return errors.New("origin must be an absolute HTTP or HTTPS origin")
+	}
+	port = parsed.Port()
+	if port == "" {
+		port = "17980"
+	}
+	server, err := nodeweb.New(nodeweb.Config{Dir: *dir, PanelOrigin: *origin, ListenPort: port, Backend: *backend,
+		AdminPassword: *adminPassword, RecoveryPassphrase: *passphrase})
+	if err != nil {
+		return err
+	}
+	defer server.Close()
+	if password := server.InitialPassword(); password != "" {
+		fmt.Fprintln(os.Stderr, "Initial node administrator password:", password)
+	}
+	httpServer := &http.Server{Addr: *listen, Handler: server, ReadHeaderTimeout: 10 * time.Second}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- httpServer.ListenAndServe() }()
+	select {
+	case err := <-serveErr:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := httpServer.Shutdown(shutdownCtx); err != nil {
+			return err
+		}
+		return nil
+	}
+}
+
+func enroll(args []string) error {
+	flags := flag.NewFlagSet("bp-node enroll", flag.ContinueOnError)
+	dir := flags.String("dir", "./bp-node-data", "node data directory")
+	center := flags.String("center", "", "management center URL")
+	name := flags.String("name", "", "node display name")
+	mtlsURL := flags.String("mtls-url", "", "center mTLS URL")
+	token := flags.String("token", "", "one-time enrollment token")
+	replaceCenter := flags.Bool("replace-center", false, "explicitly replace a previously bound center")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 || *center == "" || *token == "" {
+		return errors.New("enroll requires --center and --token")
+	}
+	centerURL, err := url.Parse(strings.TrimRight(*center, "/"))
+	if err != nil || centerURL.Scheme == "" || centerURL.Host == "" || centerURL.RawQuery != "" || centerURL.Fragment != "" {
+		return errors.New("center must be an absolute URL without query or fragment")
+	}
+	if *mtlsURL == "" {
+		*mtlsURL = centerURL.String()
+	}
+	mtlsOrigin, err := url.Parse(strings.TrimRight(*mtlsURL, "/"))
+	if err != nil || mtlsOrigin.Scheme == "" || mtlsOrigin.Host == "" || mtlsOrigin.RawQuery != "" || mtlsOrigin.Fragment != "" {
+		return errors.New("mTLS center must be an absolute URL without query or fragment")
+	}
+	store, err := sqlstore.OpenNodeStore(*dir)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	current, err := store.GetSetting("enrollment_json")
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err == nil {
+		var previous enrollment
+		if json.Unmarshal([]byte(current), &previous) == nil && previous.CenterURL != centerURL.String() && !*replaceCenter {
+			return errors.New("node is already bound to a different center, pass --replace-center to replace it")
+		}
+	}
+	var signer identityFile
+	signerBytes, err := os.ReadFile(filepath.Join(*dir, "signer.json"))
+	if err != nil {
+		return errors.New("node signer is not initialized, run bp-node serve first")
+	}
+	if err := json.Unmarshal(signerBytes, &signer); err != nil {
+		return err
+	}
+	privateKey := ed25519.PrivateKey(signer.PrivateKey)
+	if len(privateKey) != ed25519.PrivateKeySize {
+		return errors.New("node signer is invalid")
+	}
+	var vault vaultFile
+	vaultBytes, err := os.ReadFile(filepath.Join(*dir, "vault_key.json"))
+	if err != nil {
+		return errors.New("node vault key is not initialized, run bp-node serve first")
+	}
+	if err := json.Unmarshal(vaultBytes, &vault); err != nil {
+		return err
+	}
+	record := enrollment{CenterURL: centerURL.String(), MTLSURL: mtlsOrigin.String(), NodeID: signer.ID,
+		SigPubKey: hex.EncodeToString(privateKey.Public().(ed25519.PublicKey)), Enrolled: time.Now().Unix()}
+	endpoint := *centerURL
+	endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/api/v3/enroll"
+	requestBody, err := json.Marshal(struct {
+		NodeID    string `json:"node_id"`
+		Name      string `json:"name,omitempty"`
+		SigPubKey string `json:"sig_public_key"`
+		EncKeyID  string `json:"enc_key_id"`
+		VaultPub  string `json:"vault_public_key"`
+	}{NodeID: record.NodeID, Name: *name, SigPubKey: record.SigPubKey, EncKeyID: vault.EncKeyID, VaultPub: hex.EncodeToString(vault.PublicKey)})
+	if err != nil {
+		return err
+	}
+	request, err := http.NewRequest(http.MethodPost, endpoint.String(), bytes.NewReader(requestBody))
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Authorization", "Bearer "+*token)
+	request.Header.Set("Content-Type", "application/json")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return err
+	}
+	responseBody, readErr := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	closeErr := response.Body.Close()
+	if readErr != nil {
+		return readErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	fallbackLocal := response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusMethodNotAllowed
+	if fallbackLocal {
+		responseBody = nil
+	}
+	if !fallbackLocal && (response.StatusCode < 200 || response.StatusCode >= 300) {
+		return fmt.Errorf("center enrollment returned HTTP %d", response.StatusCode)
+	}
+	if len(responseBody) > 0 {
+		var responseData struct {
+			NodeID         string `json:"node_id"`
+			CertSerial     string `json:"cert_serial"`
+			CertPEM        string `json:"cert_pem"`
+			KeyPEM         string `json:"key_pem"`
+			CACertPEM      string `json:"ca_cert_pem"`
+			CenterVaultPub string `json:"center_vault_pub_hex"`
+		}
+		if err := json.Unmarshal(responseBody, &responseData); err != nil {
+			return err
+		}
+		if responseData.NodeID != "" {
+			record.NodeID = responseData.NodeID
+		}
+		record.CertSerial = responseData.CertSerial
+		record.CertPEM = responseData.CertPEM
+		record.CACertPEM = responseData.CACertPEM
+		record.CenterVaultPub = responseData.CenterVaultPub
+		if responseData.KeyPEM != "" {
+			record.KeyCipher, err = store.SealSecret(responseData.KeyPEM)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	encoded, err := json.Marshal(record)
+	if err != nil {
+		return err
+	}
+	if err := store.SetSetting("enrollment_json", string(encoded)); err != nil {
+		return err
+	}
+	if err := osutil.EnsurePrivateDir(*dir); err != nil {
+		return err
+	}
+	fmt.Fprintln(os.Stdout, "Node enrollment metadata saved for", record.CenterURL)
+	return nil
+}

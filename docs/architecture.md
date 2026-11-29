@@ -1,0 +1,57 @@
+# v3.0 系统架构与核心协议规格
+
+## 一、设计原则与组件边界
+
+`v3.0` 以**流式加密浏览器胶囊（`.bpbundle v1`）**为唯一核心资产，将系统解耦为三个独立层次：
+
+1. **浏览器胶囊（`.bpbundle v1`）**：自包含单个浏览器的身份（`br-<32hex>`）、展开后的完整冻结指纹与引擎参数、代理连接快照、运行策略、标签备注及除缓存外的 `profile/` 目录，不携带任何特定节点、中心或显示驱动的硬绑定印记（盲导入与跨节点激活统一按目标节点实际可用显示驱动适配）。
+2. **自治节点（`bp-node`）**：持有本地 `node.db`（SQLite WAL），内置本地应急/单机 Web 工作台、标准模板库、`localrelay` 与本地 `/mcp` 接口；无中心或中心离线时 100% 独立运行，入网后主动向中心维持双向 `mTLS` 心跳与反向连接池。
+3. **统一管理中心（`bp-center`）**：持有 `center.db`（SQLite WAL），作为多节点日常单入口控制台，经反向 `mTLS` 通道向归属节点下发新建/启停/改配/批量运维/命名快照回滚/多账号轮转/FP5 实时指纹体检与删除指令，默认转发远程看屏流并统一注入双悬浮窗（可选配节点直连域名免密换票），同时提供 `owner_epoch` 单写防双开裁决、四步受控跨节点在线搬家、失联节点异地复活、全局 OAuth 2.0 PKCE + `/mcp` 路由、结构化加密代理池（Resin 粘性 + 离线 GeoIP MMDB）及实时 `cred-broker.service` 凭据解析。
+4. **异地归档（`BackupSink`）**：支持节点本地 `capsules/`、中心金库与标准 S3 兼容对象存储（AWS S3 / Cloudflare R2 / MinIO），消除中心与节点同机部署时的单盘损毁风险。
+
+> **模板与代理池作用域隔离**：12 国区域与 6 档显示内置模板由代码包 `v3/internal/fptemplates` 共享；自定义模板与代理池按 `center.db`（全局）与 `node.db`（本机）严格隔离，**不做节点↔中心双向池同步**。中心选用全局代理创建或编辑某实例时，仅将该实例展开后的连接串经 `mTLS` 发往其归属节点（节点离线时以主密钥加密存于 `desired_config_cipher` 待心跳补发），节点上报仅带脱敏代理摘要；导入外部 `.bpbundle` 原样直跑，零目录污染。
+
+---
+
+## 二、`.bpbundle v1` 二进制与密码学契约
+
+### 1. 公开最小头 + 加密内层清单
+- **流布局**：`Magic("BPBNDL01", 8B) || PublicHeaderLen(uint32 BE, <= 64 KiB) || CanonicalPublicHeaderJSON || (ChunkLen uint32 BE || CiphertextChunk)...`（末块后禁止尾随数据）。
+- **`PublicHeaderJSON`（明文最小路由头）**：包含 `format_version=1`、`browser_id`、`owner_epoch`、`state_seq`、`enc_key_id`、`sig_key_id`、节点公钥封装槽、可选中心公钥封装槽（`center_slot`）、口令灾备槽及 `Ed25519` 签名（针对规范化无签名字段 JSON 字节计算）。
+- **加密内层 `manifest.json`（密文流第 1 个 tar 条目）**：存放浏览器名称、标签、备注、账号引用、代理完整连接串、Chromix/Camoufox 冻结种子与配置、`origin_platform` 及 `os_persona`，确保云存储端零业务元数据暴露。
+
+### 2. 多槽密钥封装（每次打包独立随机 32B `DEK` + 12B `stream_base_nonce`）
+- **公钥单向封存槽（`pub_slot` + 入网后的 `center_slot`）**：临时 `X25519` 密钥对经 `HKDF-SHA256(shared, salt=ephem_pk||recipient_pk, info="bpbundle-v1-x25519-kek")` 派生 32B 包装密钥，以独立 12B Nonce 的 `AES-256-GCM` 包裹 `DEK`。`noderuntime` 封存线程仅持接收公钥（内存零常驻解密私钥）；中心在受控搬家与异地复活时通过 `UnwrapCenterDEK` 解出单次内存 `DEK` 经 `mTLS` 交付目标节点，不落盘、不写日志。
+- **主口令灾备槽**：以 `Argon2id(v=0x13, t=3, m=65536 KiB, p=4, salt=16B)` 派生密钥包裹接收私钥 `recipient_sk`（AAD=`"bpbundle-v1-privkey-wrap"||enc_key_id`）。日常流式读写内存恒定 `< 16 MiB`；离线单文件盲恢复时瞬时使用 `64 MiB` Argon2id 内存。
+
+### 3. 分块 AEAD 与 `os.Root` 防穿越提取
+- `tar + zstd`（解压窗口 `<= 8 MiB`）按 `<= 4 MiB` 明文切块，块 `i` Nonce 为 `stream_base_nonce XOR (0x00000000 || uint64_be(i))`，AAD 绑定 `SHA256(CanonicalPublicHeaderJSON) || uint64_be(i) || byte(is_final)`（必须以唯一 `is_final=1` 块收尾）。
+- 提取使用 Go 标准库 `os.Root` 解入同盘 `0700` 暂存目录，强制限制总解压 `<= 2 GiB`、文件数 `<= 50,000`、路径长 `<= 1024B`，拒绝重复路径及一切符号链接/硬链接/设备节点，末块校验通过后原子切换目录。
+
+---
+
+## 三、反向 `mTLS` 控制通道、封存代次与双档租约
+
+1. **节点主动反向 `mTLS` 连接池（免节点公网端口与域名）**：
+   - 已入网节点向中心 `POST /api/v3/nodes/<id>/tunnel` 维持待命 `TLS 1.3` 双向认证连接（空闲 `20s` 单字节 `0x00` 保活，中心发送 `0x01` 即刻认领并触发节点补齐待命连接）；
+   - 认领后的连接交由节点内部仅限隧道访问的 `/_center/*` `http.Server` 处理，原生承载 HTTP/1.1 Keep-Alive 远控指令（新建、启停、在线单写改配、删除、搬家封存与目标解包）、全局 `/mcp` 转发及默认中心转发看屏 WebSocket 流。
+2. **零竞态秒停封存（消除 Stop→立即 Start 读写冲突）**：
+   - 浏览器优雅退出且进程/锁归零瞬间，在 `node.db` 原子预留 `next_state_seq = state_seq + 1` 并进入短暂 `sealing_local`（仅本地 SSD 流式写不可变密文包 `capsules/seq-N.bpbundle`）；
+   - 本地密文 `fsync` 落盘并写入 Outbox 后（`ephemeral_cache` 档在此刻清净 `profile/`），状态立即转为 `stopped` 可再次秒开；中心与 S3 上传由后台协程从只读 `capsules/` 密文包异步完成。
+   - **命名 `.bpbundle` 快照与单调回滚**：复用不可变 `.bpbundle v1` 胶囊，每实例支持最多固定 5 个命名里程碑快照（落库 `node.db:pinned_snapshots`）；回滚时在停机态原子解包目标快照并立即封存新递增序号 `Seq #N+1`，确保云归档与多节点单调序列永不回退。
+   - **普通持久与多账号轮转双模式（`persistent` / `account_round`）**：`account_round` 模式每次开启新轮次自动创建干净临时目录 `round-profile` 并派生确定性轮次指纹与 Resin 粘性出口后缀，关闭轮次后立即清除临时目录，绝不污染基线胶囊。
+3. **四步受控在线搬家**：搬家前中心先校验目标节点已安装对应浏览器引擎；随后通知源节点停机封存上传并围栏旧实例 → `preparing -> source_stopped_and_sealed -> source_fenced -> target_activated(中心单事务递增 owner_epoch 为唯一线性化点)` → 目标节点经 `mTLS` 拉取最新胶囊并用单次 `DEK` 自动解包就绪（若目标节点启用的显示驱动与源节点不同，激活时自动适配为目标节点可用驱动并同步更新期望配置）。
+4. **失联分区双档策略（`lease_policy`）**：
+   - `strict_lease`：每 `30s` 续租，`TTL = 180s`；数据面 `Relay` 直接维护单调时钟截止点，到期 1 秒内主动断开全部已建立代理 TCP 连接并拒新流，随后停机自锁；中心满 `210s` 后放行异地复活（Tier 1 下提供内核级零双出网保证）。
+   - `offline_autonomous`：断网继续本地运行；中心「⚡ 异地接管复活」须管理员确认源机已下线；旧节点重连见更高 `epoch` 立即停机转 `fenced`。
+
+---
+
+## 四、面向 `v3.1` 的 6 处全平台原生预留契约
+
+1. **`v3/internal/osutil` + 首日三端编译门禁**：核心包自 S1 起强制通过 `GOOS=linux/darwin/windows` 编译检查。
+2. **引擎四元组主键 `(engine, version, goos, goarch)`**：返回平台无关 `LaunchSpec`，`v3.1` 接入 Win/Mac 预编译包零改表结构。
+3. **`.bpbundle v1` 双层状态槽**：除 `profile/` 外预留可选 `session/{cookies,local_storage}.json` 逻辑登录态槽位。
+4. **`AutomationTarget` 接口**：解耦 `mcpserver` 与 Linux X11，`v3.1` 可直接插入 `bidiTarget` 后台驱动。
+5. **`WaitExit()` 自发关窗事件流**：用户在远程画布或未来原生桌面直接点 ❌ 关窗时自动触发封存流水线。
+6. **`DisplayDriver.Capabilities()`**：显式声明串流/音频/缩放能力，兼容未来 `direct` 本机弹窗驱动。

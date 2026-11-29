@@ -1,0 +1,18 @@
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS builder
+ARG TARGETARCH=amd64
+WORKDIR /src
+COPY v3/go.mod v3/go.sum ./
+RUN go mod download
+COPY v3/ ./
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/bp-node ./cmd/bp-node
+
+FROM debian:bookworm-slim
+LABEL org.opencontainers.image.source="https://github.com/noticeping/browser-platform"
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /out/bp-node /usr/local/bin/bp-node
+ENV BP_DOCKER_RELAY_IMAGE=bp-relay:v3 \
+    BP_WAIT_DISPLAY_SOCKET=1
+EXPOSE 17980
+VOLUME ["/data"]
+ENTRYPOINT ["/usr/local/bin/bp-node"]
+CMD ["serve", "--dir", "/data", "--listen", "0.0.0.0:17980", "--backend", "docker"]

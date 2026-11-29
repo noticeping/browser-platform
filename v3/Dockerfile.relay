@@ -1,0 +1,15 @@
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS builder
+ARG TARGETARCH=amd64
+WORKDIR /src
+COPY v3/go.mod v3/go.sum ./
+RUN go mod download
+COPY v3/ ./
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/bp-relay ./cmd/bp-relay
+
+FROM debian:bookworm-slim
+LABEL org.opencontainers.image.source="https://github.com/noticeping/browser-platform"
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /out/bp-relay /usr/local/bin/bp-relay
+EXPOSE 1080
+ENTRYPOINT ["/usr/local/bin/bp-relay"]
+CMD ["--listen", "0.0.0.0:1080", "--control-dir", "/run/bp-control"]

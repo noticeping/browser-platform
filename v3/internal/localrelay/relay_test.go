@@ -1,0 +1,316 @@
+package localrelay
+
+import (
+	"encoding/binary"
+	"io"
+	"net"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+)
+
+type fakeSOCKS struct {
+	listener net.Listener
+	target   string
+	users    chan string
+	requests chan string
+	wg       sync.WaitGroup
+}
+
+func startFakeSOCKS(t *testing.T, target string) *fakeSOCKS {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeSOCKS{listener: listener, target: target, users: make(chan string, 16), requests: make(chan string, 16)}
+	fake.wg.Add(1)
+	go func() {
+		defer fake.wg.Done()
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			fake.wg.Add(1)
+			go func() {
+				defer fake.wg.Done()
+				fake.handle(conn)
+			}()
+		}
+	}()
+	t.Cleanup(func() {
+		listener.Close()
+		fake.wg.Wait()
+	})
+	return fake
+}
+
+func (fake *fakeSOCKS) handle(conn net.Conn) {
+	defer conn.Close()
+	var greeting [2]byte
+	if _, err := io.ReadFull(conn, greeting[:]); err != nil || greeting[0] != 5 {
+		return
+	}
+	methods := make([]byte, greeting[1])
+	if _, err := io.ReadFull(conn, methods); err != nil {
+		return
+	}
+	if _, err := conn.Write([]byte{5, 2}); err != nil {
+		return
+	}
+	var authHeader [2]byte
+	if _, err := io.ReadFull(conn, authHeader[:]); err != nil || authHeader[0] != 1 {
+		return
+	}
+	username := make([]byte, authHeader[1])
+	if _, err := io.ReadFull(conn, username); err != nil {
+		return
+	}
+	var passwordLength [1]byte
+	if _, err := io.ReadFull(conn, passwordLength[:]); err != nil {
+		return
+	}
+	password := make([]byte, passwordLength[0])
+	if _, err := io.ReadFull(conn, password); err != nil {
+		return
+	}
+	fake.users <- string(username)
+	if string(password) != "upstream-secret" {
+		conn.Write([]byte{1, 1})
+		return
+	}
+	if _, err := conn.Write([]byte{1, 0}); err != nil {
+		return
+	}
+	var request [4]byte
+	if _, err := io.ReadFull(conn, request[:]); err != nil || request[0] != 5 || request[1] != 1 {
+		return
+	}
+	if request[3] != 3 {
+		return
+	}
+	var length [1]byte
+	if _, err := io.ReadFull(conn, length[:]); err != nil {
+		return
+	}
+	name := make([]byte, length[0])
+	if _, err := io.ReadFull(conn, name); err != nil {
+		return
+	}
+	host := string(name)
+	var port [2]byte
+	if _, err := io.ReadFull(conn, port[:]); err != nil {
+		return
+	}
+	fake.requests <- host
+	if host != "echo.test" {
+		conn.Write([]byte{5, 4, 0, 1, 0, 0, 0, 0, 0, 0})
+		return
+	}
+	target, err := net.Dial("tcp", fake.target)
+	if err != nil {
+		conn.Write([]byte{5, 5, 0, 1, 0, 0, 0, 0, 0, 0})
+		return
+	}
+	defer target.Close()
+	if _, err := conn.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0}); err != nil {
+		return
+	}
+	finished := make(chan struct{}, 2)
+	go func() { io.Copy(target, conn); finished <- struct{}{} }()
+	go func() { io.Copy(conn, target); finished <- struct{}{} }()
+	<-finished
+}
+
+func startEcho(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				buffer := make([]byte, 1024)
+				for {
+					n, err := conn.Read(buffer)
+					if err != nil {
+						return
+					}
+					if _, err := conn.Write(buffer[:n]); err != nil {
+						return
+					}
+				}
+			}()
+		}
+	}()
+	return listener.Addr().String()
+}
+
+func startTestRelay(t *testing.T, fake *fakeSOCKS) *Relay {
+	t.Helper()
+	relay, err := New(Config{
+		Mode: ModeSOCKS5, UpstreamAddr: fake.listener.Addr().String(), Username: "base-user",
+		Password: "upstream-secret", UsernameSuffixMode: "dot",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay.SetRound(1, true, "round-1", "account-a")
+	if err := relay.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { relay.Close() })
+	return relay
+}
+
+func writeDomainRequest(t *testing.T, conn net.Conn, port int) {
+	t.Helper()
+	request := []byte{5, 1, 0, 3, byte(len("echo.test"))}
+	request = append(request, "echo.test"...)
+	request = binary.BigEndian.AppendUint16(request, uint16(port))
+	if _, err := conn.Write(request); err != nil {
+		t.Fatal(err)
+	}
+	var reply [10]byte
+	if _, err := io.ReadFull(conn, reply[:]); err != nil || reply[1] != 0 {
+		t.Fatalf("SOCKS connect failed: %v %v", reply, err)
+	}
+	conn.SetDeadline(time.Time{})
+}
+
+func TestSOCKSRelayUsesAuthenticatedRemoteDNS(t *testing.T) {
+	echoAddr := startEcho(t)
+	fake := startFakeSOCKS(t, echoAddr)
+	relay := startTestRelay(t, fake)
+	_, portText, err := net.SplitHostPort(echoAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, _ := strconv.Atoi(portText)
+	conn, err := net.Dial("tcp", relay.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := conn.Write([]byte{5, 1, 0}); err != nil {
+		t.Fatal(err)
+	}
+	var greeting [2]byte
+	if _, err := io.ReadFull(conn, greeting[:]); err != nil || greeting != [2]byte{5, 0} {
+		t.Fatalf("SOCKS greeting failed: %v %v", greeting, err)
+	}
+	writeDomainRequest(t, conn, port)
+	if _, err := conn.Write([]byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	echoed := make([]byte, 5)
+	if _, err := io.ReadFull(conn, echoed); err != nil || string(echoed) != "hello" {
+		t.Fatalf("echo mismatch %q: %v", echoed, err)
+	}
+	if got := <-fake.requests; got != "echo.test" {
+		t.Fatalf("upstream got destination %q", got)
+	}
+	if got := <-fake.users; got != "base-user.account-a" {
+		t.Fatalf("upstream auth user %q", got)
+	}
+}
+
+func TestSetRoundClosesExistingTunnel(t *testing.T) {
+	echoAddr := startEcho(t)
+	fake := startFakeSOCKS(t, echoAddr)
+	relay := startTestRelay(t, fake)
+	_, portText, _ := net.SplitHostPort(echoAddr)
+	port, _ := strconv.Atoi(portText)
+	conn, err := net.Dial("tcp", relay.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(time.Second))
+	conn.Write([]byte{5, 1, 0})
+	var greeting [2]byte
+	if _, err := io.ReadFull(conn, greeting[:]); err != nil {
+		t.Fatal(err)
+	}
+	writeDomainRequest(t, conn, port)
+	conn.Write([]byte("open"))
+	echoed := make([]byte, 4)
+	if _, err := io.ReadFull(conn, echoed); err != nil || string(echoed) != "open" {
+		t.Fatalf("tunnel was not established: %q %v", echoed, err)
+	}
+	relay.SetRound(2, true, "round-2", "account-b")
+	conn.SetReadDeadline(time.Now().Add(time.Second))
+	var probe [1]byte
+	if _, err := conn.Read(probe[:]); err == nil {
+		t.Fatal("old tunnel remained open after round switch")
+	}
+}
+
+func TestStrictLeaseExpiresClosesAndRenewRestoresRelay(t *testing.T) {
+	echoAddr := startEcho(t)
+	fake := startFakeSOCKS(t, echoAddr)
+	relay := startTestRelay(t, fake)
+	if err := relay.EnableStrictLease(300 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	_, portText, _ := net.SplitHostPort(echoAddr)
+	port, _ := strconv.Atoi(portText)
+	conn, err := net.Dial("tcp", relay.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.SetDeadline(time.Now().Add(time.Second))
+	conn.Write([]byte{5, 1, 0})
+	var greeting [2]byte
+	if _, err := io.ReadFull(conn, greeting[:]); err != nil {
+		t.Fatal(err)
+	}
+	writeDomainRequest(t, conn, port)
+	conn.Write([]byte("lease"))
+	echoed := make([]byte, 5)
+	if _, err := io.ReadFull(conn, echoed); err != nil || string(echoed) != "lease" {
+		t.Fatalf("tunnel was not established: %q %v", echoed, err)
+	}
+	started := time.Now()
+	conn.SetReadDeadline(started.Add(950 * time.Millisecond))
+	var probe [1]byte
+	if _, err := conn.Read(probe[:]); err == nil || time.Since(started) >= time.Second {
+		t.Fatalf("expired lease did not promptly close tunnel: %v", err)
+	}
+	conn.Close()
+	blocked, err := net.Dial("tcp", relay.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked.SetDeadline(time.Now().Add(250 * time.Millisecond))
+	blocked.Write([]byte{5, 1, 0})
+	if _, err := io.ReadFull(blocked, greeting[:]); err == nil {
+		t.Fatal("expired lease accepted a new SOCKS connection")
+	}
+	blocked.Close()
+	if err := relay.RenewLease(time.Second); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := net.Dial("tcp", relay.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	restored.SetDeadline(time.Now().Add(time.Second))
+	if _, err := restored.Write([]byte{5, 1, 0}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(restored, greeting[:]); err != nil || greeting != [2]byte{5, 0} {
+		t.Fatalf("renewed lease did not restore relay: %v %v", greeting, err)
+	}
+}

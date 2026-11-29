@@ -1,0 +1,354 @@
+package sqlstore
+
+import (
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"strings"
+)
+
+type CenterMCPTokenRecord struct {
+	TokenHash           string
+	Label               string
+	Scopes              string
+	SecretPlain         string
+	ExpiresAt           int64
+	LastUsedAt          int64
+	AllowCredentialFill bool
+	CreatedAt           int64
+	RevokedAt           int64
+}
+
+func (s *CenterStore) SaveMCPTokenRich(token, label, scopesJSON string, expiresAt int64, allowCredFill bool) error {
+	if !strings.HasPrefix(token, "bpai1.") || !jsonValid(scopesJSON) {
+		return errors.New("invalid MCP token")
+	}
+	hash := sha256.Sum256([]byte(token))
+	sealed, err := s.SealSecret(token)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`INSERT INTO mcp_tokens(token_hash, scopes_json, label, secret_cipher, expires_at, allow_credential_fill, created_at)
+		VALUES(?, ?, ?, ?, ?, ?, ?)`, hex.EncodeToString(hash[:]), scopesJSON, label, sealed, expiresAt, boolInt(allowCredFill), nowUnix())
+	return err
+}
+
+func (s *CenterStore) UpdateMCPToken(tokenHash, label, scopesJSON string, expiresAt int64, allowCredFill bool) error {
+	if !jsonValid(scopesJSON) {
+		return errors.New("invalid MCP scopes")
+	}
+	result, err := s.db.Exec(`UPDATE mcp_tokens SET label=?, scopes_json=?, expires_at=?, allow_credential_fill=? WHERE token_hash=?`,
+		label, scopesJSON, expiresAt, boolInt(allowCredFill), tokenHash)
+	if err != nil {
+		return err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if changed == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+func (s *CenterStore) GetMCPToken(prefixOrHash string) (CenterMCPTokenRecord, error) {
+	rows, err := s.db.Query(`SELECT token_hash, COALESCE(label, ''), scopes_json, COALESCE(secret_cipher, X''),
+		COALESCE(expires_at, 0), COALESCE(last_used_at, 0), COALESCE(allow_credential_fill, 0),
+		COALESCE(created_at, 0), COALESCE(revoked_at, 0) FROM mcp_tokens WHERE token_hash LIKE ? ORDER BY token_hash LIMIT 2`, prefixOrHash+"%")
+	if err != nil {
+		return CenterMCPTokenRecord{}, err
+	}
+	defer rows.Close()
+	var record CenterMCPTokenRecord
+	if !rows.Next() {
+		return record, sql.ErrNoRows
+	}
+	var secretCipher []byte
+	var allow, revoked int64
+	if err := rows.Scan(&record.TokenHash, &record.Label, &record.Scopes, &secretCipher, &record.ExpiresAt,
+		&record.LastUsedAt, &allow, &record.CreatedAt, &revoked); err != nil {
+		return CenterMCPTokenRecord{}, err
+	}
+	if rows.Next() {
+		return CenterMCPTokenRecord{}, errors.New("MCP token prefix is ambiguous")
+	}
+	if err := rows.Err(); err != nil {
+		return CenterMCPTokenRecord{}, err
+	}
+	record.AllowCredentialFill = allow != 0
+	record.RevokedAt = revoked
+	if len(secretCipher) > 0 {
+		record.SecretPlain, err = s.OpenSecret(secretCipher)
+	}
+	return record, err
+}
+
+func (s *CenterStore) ListMCPTokensRich() ([]CenterMCPTokenRecord, error) {
+	rows, err := s.db.Query(`SELECT token_hash, COALESCE(label, ''), scopes_json, COALESCE(secret_cipher, X''),
+		COALESCE(expires_at, 0), COALESCE(last_used_at, 0), COALESCE(allow_credential_fill, 0),
+		COALESCE(created_at, 0), COALESCE(revoked_at, 0) FROM mcp_tokens ORDER BY created_at DESC, token_hash`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var records []CenterMCPTokenRecord
+	for rows.Next() {
+		var record CenterMCPTokenRecord
+		var secretCipher []byte
+		var allow, revoked int64
+		if err := rows.Scan(&record.TokenHash, &record.Label, &record.Scopes, &secretCipher, &record.ExpiresAt,
+			&record.LastUsedAt, &allow, &record.CreatedAt, &revoked); err != nil {
+			return nil, err
+		}
+		record.AllowCredentialFill, record.RevokedAt = allow != 0, revoked
+		if len(secretCipher) > 0 {
+			record.SecretPlain, err = s.OpenSecret(secretCipher)
+			if err != nil {
+				return nil, err
+			}
+		}
+		records = append(records, record)
+	}
+	return records, rows.Err()
+}
+
+func (s *CenterStore) DeleteMCPToken(prefixOrHash string) error {
+	result, err := s.db.Exec("DELETE FROM mcp_tokens WHERE token_hash LIKE ?", prefixOrHash+"%")
+	if err != nil {
+		return err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if changed == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+func (s *CenterStore) TouchMCPTokenUsed(tokenHash string, usedAt int64) error {
+	_, err := s.db.Exec("UPDATE mcp_tokens SET last_used_at=? WHERE token_hash=?", usedAt, tokenHash)
+	return err
+}
+
+type MCPAuditRecord struct {
+	ID          int64
+	CreatedAt   int64
+	SessionID   string
+	TokenID     string
+	TokenLabel  string
+	BrowserID   string
+	Tool        string
+	ArgsSummary string
+	DurationMs  int64
+	RemoteIP    string
+	OK          bool
+	ErrorCode   string
+	Summary     string
+}
+
+type MCPAuditFilter struct {
+	BrowserID string
+	TokenID   string
+	Tool      string
+	Result    string
+	Query     string
+	Limit     int
+}
+
+func (s *CenterStore) AppendMCPAudit(record MCPAuditRecord) error {
+	_, err := s.db.Exec(`INSERT INTO mcp_audits(created_at, session_id, token_id, token_label, browser_id, tool, args_summary,
+		duration_ms, remote_ip, ok, error_code, summary) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		record.CreatedAt, record.SessionID, record.TokenID, record.TokenLabel, record.BrowserID, record.Tool, record.ArgsSummary,
+		record.DurationMs, record.RemoteIP, boolInt(record.OK), record.ErrorCode, record.Summary)
+	return err
+}
+
+func (s *CenterStore) ListMCPAudits(filter MCPAuditFilter) ([]MCPAuditRecord, error) {
+	query := `SELECT id, created_at, session_id, token_id, token_label, browser_id, tool, args_summary,
+		duration_ms, remote_ip, ok, error_code, summary FROM mcp_audits WHERE 1=1`
+	arguments := make([]interface{}, 0, 6)
+	if filter.BrowserID != "" {
+		query += " AND browser_id=?"
+		arguments = append(arguments, filter.BrowserID)
+	}
+	if filter.TokenID != "" {
+		query += " AND token_id=?"
+		arguments = append(arguments, filter.TokenID)
+	}
+	if filter.Tool != "" {
+		query += " AND tool=?"
+		arguments = append(arguments, filter.Tool)
+	}
+	if filter.Result == "ok" {
+		query += " AND ok=1"
+	}
+	if filter.Result == "err" {
+		query += " AND ok=0"
+	}
+	if filter.Query != "" {
+		query += " AND (tool LIKE ? OR args_summary LIKE ? OR summary LIKE ? OR error_code LIKE ?)"
+		match := "%" + filter.Query + "%"
+		arguments = append(arguments, match, match, match, match)
+	}
+	query += " ORDER BY created_at DESC, id DESC"
+	if filter.Limit > 0 {
+		query += " LIMIT ?"
+		arguments = append(arguments, filter.Limit)
+	}
+	rows, err := s.db.Query(query, arguments...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var records []MCPAuditRecord
+	for rows.Next() {
+		var record MCPAuditRecord
+		var ok int
+		if err := rows.Scan(&record.ID, &record.CreatedAt, &record.SessionID, &record.TokenID, &record.TokenLabel,
+			&record.BrowserID, &record.Tool, &record.ArgsSummary, &record.DurationMs, &record.RemoteIP, &ok,
+			&record.ErrorCode, &record.Summary); err != nil {
+			return nil, err
+		}
+		record.OK = ok != 0
+		records = append(records, record)
+	}
+	return records, rows.Err()
+}
+
+type OAuthClientRecord struct {
+	ClientID         string
+	ClientName       string
+	RedirectURIsJSON string
+	AuthMethod       string
+	SecretPlain      string
+	CreatedAt        int64
+}
+
+type OAuthGrantRecord struct {
+	GrantID             string
+	ClientID            string
+	ClientName          string
+	ScopesJSON          string
+	AllowCredentialFill bool
+	RefreshHash         string
+	ExpiresAt           int64
+	RevokedAt           int64
+	CreatedAt           int64
+	LastUsedAt          int64
+}
+
+func (s *CenterStore) SaveOAuthClient(record OAuthClientRecord) error {
+	var secretCipher []byte
+	if record.SecretPlain != "" {
+		var err error
+		secretCipher, err = s.SealSecret(record.SecretPlain)
+		if err != nil {
+			return err
+		}
+	}
+	_, err := s.db.Exec(`INSERT INTO oauth_clients(client_id, client_name, redirect_uris_json, auth_method, secret_cipher, created_at)
+		VALUES(?, ?, ?, ?, ?, ?) ON CONFLICT(client_id) DO UPDATE SET client_name=excluded.client_name,
+		redirect_uris_json=excluded.redirect_uris_json, auth_method=excluded.auth_method,
+		secret_cipher=COALESCE(excluded.secret_cipher, oauth_clients.secret_cipher)`,
+		record.ClientID, record.ClientName, record.RedirectURIsJSON, record.AuthMethod, secretCipher, record.CreatedAt)
+	return err
+}
+
+func (s *CenterStore) GetOAuthClient(clientID string) (OAuthClientRecord, error) {
+	var record OAuthClientRecord
+	var secretCipher []byte
+	err := s.db.QueryRow(`SELECT client_id, client_name, redirect_uris_json, auth_method, COALESCE(secret_cipher, X''), created_at
+		FROM oauth_clients WHERE client_id=?`, clientID).Scan(&record.ClientID, &record.ClientName,
+		&record.RedirectURIsJSON, &record.AuthMethod, &secretCipher, &record.CreatedAt)
+	if err != nil {
+		return OAuthClientRecord{}, err
+	}
+	if len(secretCipher) > 0 {
+		record.SecretPlain, err = s.OpenSecret(secretCipher)
+	}
+	return record, err
+}
+
+func (s *CenterStore) CreateOAuthGrant(record OAuthGrantRecord) error {
+	_, err := s.db.Exec(`INSERT INTO oauth_grants(grant_id, client_id, client_name, scopes_json, allow_credential_fill,
+		refresh_hash, expires_at, revoked_at, created_at, last_used_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		record.GrantID, record.ClientID, record.ClientName, record.ScopesJSON, boolInt(record.AllowCredentialFill),
+		record.RefreshHash, record.ExpiresAt, record.RevokedAt, record.CreatedAt, record.LastUsedAt)
+	return err
+}
+
+func (s *CenterStore) ListOAuthGrants() ([]OAuthGrantRecord, error) {
+	rows, err := s.db.Query(`SELECT grant_id, client_id, client_name, scopes_json, allow_credential_fill, refresh_hash,
+		expires_at, COALESCE(revoked_at, 0), created_at, last_used_at FROM oauth_grants ORDER BY created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var records []OAuthGrantRecord
+	for rows.Next() {
+		var record OAuthGrantRecord
+		var allow int
+		if err := rows.Scan(&record.GrantID, &record.ClientID, &record.ClientName, &record.ScopesJSON, &allow,
+			&record.RefreshHash, &record.ExpiresAt, &record.RevokedAt, &record.CreatedAt, &record.LastUsedAt); err != nil {
+			return nil, err
+		}
+		record.AllowCredentialFill = allow != 0
+		records = append(records, record)
+	}
+	return records, rows.Err()
+}
+
+func (s *CenterStore) GetOAuthGrant(grantID string) (OAuthGrantRecord, error) {
+	var record OAuthGrantRecord
+	var allow int
+	err := s.db.QueryRow(`SELECT grant_id, client_id, client_name, scopes_json, allow_credential_fill, refresh_hash,
+		expires_at, COALESCE(revoked_at, 0), created_at, last_used_at FROM oauth_grants WHERE grant_id=?`, grantID).
+		Scan(&record.GrantID, &record.ClientID, &record.ClientName, &record.ScopesJSON, &allow, &record.RefreshHash,
+			&record.ExpiresAt, &record.RevokedAt, &record.CreatedAt, &record.LastUsedAt)
+	record.AllowCredentialFill = allow != 0
+	return record, err
+}
+
+func (s *CenterStore) RotateOAuthRefresh(grantID, oldHash, newHash string, usedAt int64) (bool, error) {
+	result, err := s.db.Exec(`UPDATE oauth_grants SET refresh_hash=?, last_used_at=? WHERE grant_id=? AND refresh_hash=? AND revoked_at=0 AND expires_at>?`,
+		newHash, usedAt, grantID, oldHash, usedAt)
+	if err != nil {
+		return false, err
+	}
+	changed, err := result.RowsAffected()
+	return changed != 0, err
+}
+
+func (s *CenterStore) RevokeOAuthGrant(grantID string, revokedAt int64) error {
+	result, err := s.db.Exec("UPDATE oauth_grants SET revoked_at=? WHERE grant_id=? AND revoked_at=0", revokedAt, grantID)
+	if err != nil {
+		return err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if changed == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+func (s *CenterStore) DeleteOAuthGrant(grantID string) error {
+	_, err := s.db.Exec("DELETE FROM oauth_grants WHERE grant_id=?", grantID)
+	return err
+}
+
+func (s *CenterStore) TouchOAuthGrantUsed(grantID string, usedAt int64) error {
+	_, err := s.db.Exec("UPDATE oauth_grants SET last_used_at=? WHERE grant_id=?", usedAt, grantID)
+	return err
+}
+
+func jsonValid(value string) bool {
+	return json.Valid([]byte(value))
+}

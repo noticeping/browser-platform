@@ -1,0 +1,293 @@
+{{define "shell"}}<!doctype html>
+<html lang="zh-CN" data-palette="{{.Palette}}" data-theme="{{.Theme}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.PageTitle}} · {{.AppTitle}}</title>
+<link rel="icon" type="image/svg+xml" href="{{assetURL "favicon.svg"}}">
+<link rel="stylesheet" href="{{assetURL "uikit.css"}}">
+<script defer src="{{assetURL "uikit.js"}}"></script>
+</head>
+<body>
+<a class="skip-link" href="#main">跳至页面内容</a>
+<input class="sidebar-toggle" id="sidebar-toggle" type="checkbox" aria-label="收展侧栏">
+<div class="app-layout">
+<aside class="app-sidebar" id="sidebar" aria-label="主导航">
+  <div class="sidebar-header">
+    <a class="sidebar-brand" href="/">
+      <span class="brand-icon">{{icon "brand"}}</span>
+      <span class="brand-text">
+        <span class="brand-title">{{.AppTitle}}</span>
+        <small class="brand-version">{{.Version}} · {{.RoleTitle}}</small>
+      </span>
+    </a>
+    <label for="sidebar-toggle" class="sidebar-collapse-btn" role="button" tabindex="0" title="收起 / 展开侧栏" aria-label="收起或展开侧栏">{{icon "sidebar"}}</label>
+  </div>
+  <nav class="sidebar-nav">
+    {{range .Groups}}
+      <p class="nav-caption">{{.Title}}</p>
+      {{range .Items}}
+        <a class="tab-item {{if eq $.ActiveNav .Key}}active{{end}}" {{if eq $.ActiveNav .Key}}aria-current="page"{{end}} href="{{.Href}}">
+          {{icon .Icon}}<span>{{.Label}}</span>{{if .Badge}}<span class="nav-badge">{{.Badge}}</span>{{end}}
+        </a>
+      {{end}}
+    {{end}}
+  </nav>
+  <div class="sidebar-footer">
+    <div class="sidebar-user">
+      <span class="user-avatar" aria-hidden="true">{{.UserInitials}}</span>
+      <div class="sidebar-user-meta">
+        <span class="sidebar-user-name">{{.UserName}}</span>
+        <span class="sidebar-user-role">{{.UserRole}}</span>
+      </div>
+    </div>
+    {{if .CSRF}}
+    <form class="logout-form" method="post" action="/logout">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <button type="submit" class="btn-quiet">{{icon "logout"}}退出登录</button>
+    </form>
+    {{end}}
+  </div>
+</aside>
+<label class="sidebar-backdrop" for="sidebar-toggle" aria-hidden="true"></label>
+<div class="app-main-wrapper">
+  <header class="app-header">
+    <div class="heading">
+      <label for="sidebar-toggle" class="sidebar-toggle-btn" role="button" tabindex="0" aria-label="收展侧栏">{{icon "menu"}}</label>
+      <div class="topbar-crumb"{{if .Description}} title="{{.Description}}"{{end}}>
+        <span class="crumb-root">{{.RoleTitle}}</span>
+        <span class="crumb-sep" aria-hidden="true">/</span>
+        <h1 class="topbar-title">{{.PageTitle}}</h1>
+      </div>
+    </div>
+    <div class="header-actions">
+      <button type="button" class="cmd-trigger" data-cmd-open hidden aria-label="打开快捷导航">
+        {{icon "search"}}<span class="cmd-placeholder">快速跳转或搜索…</span><kbd class="kbd">⌘K</kbd>
+      </button>
+      {{if .ThemePostURL}}
+      <form method="post" action="{{.ThemePostURL}}" style="margin:0">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <input type="hidden" name="theme" value="toggle">
+        <input type="hidden" name="return" value="{{.RefreshURL}}">
+        <button type="submit" class="btn-quiet btn-icon" title="切换浅色 / 深色主题" aria-label="切换浅色或深色主题">{{icon "theme"}}</button>
+      </form>
+      {{end}}
+      {{if .RefreshURL}}
+      <a class="button btn-quiet" href="{{.RefreshURL}}">{{icon "refresh"}}<span>刷新</span></a>
+      {{end}}
+    </div>
+  </header>
+  <main id="main" class="app-main">
+    {{if .HeaderHTML}}<div class="page-actionbar">{{.HeaderHTML}}</div>{{end}}
+    {{if .Notice}}<div class="notice {{.NoticeTone}}" role="status">{{.Notice}}</div>{{end}}
+    {{if .Stats}}
+    <div class="stats-grid" aria-label="关键指标概览">
+      {{range .Stats}}
+      <article class="stat-card">
+        <div>
+          <p>{{.Label}}</p>
+          <strong class="tabular">{{.Value}}</strong>
+          <small>{{.Sub}}</small>
+        </div>
+        <span class="stat-icon {{.Tone}}">{{icon .Icon}}</span>
+      </article>
+      {{end}}
+    </div>
+    {{end}}
+    {{.BodyHTML}}
+  </main>
+  <footer class="workspace-footer">
+    <span>{{.FooterText}}</span>
+    <span class="mono">{{.Version}}</span>
+  </footer>
+</div>
+</div>
+<dialog id="bp-cmd-dialog" class="cmd-dialog" aria-label="快速跳转">
+  <div class="cmd-input-row">
+    <input type="search" data-cmd-input placeholder="输入菜单名或浏览器名称快速跳转… (Esc 关闭)">
+  </div>
+  <div class="cmd-results" data-cmd-results></div>
+</dialog>
+</body>
+</html>{{end}}
+
+{{define "login"}}<!doctype html>
+<html lang="zh-CN" data-palette="{{.Palette}}" data-theme="{{.Theme}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.PageTitle}} · {{.AppTitle}}</title>
+<link rel="icon" type="image/svg+xml" href="{{assetURL "favicon.svg"}}">
+<link rel="stylesheet" href="{{assetURL "uikit.css"}}">
+</head>
+<body class="auth-page">
+<div class="auth-backdrop" aria-hidden="true">
+  <div class="auth-grid"></div>
+  <svg class="auth-scene" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" fill="none">
+    <defs>
+      <radialGradient id="auth-fade" cx="50%" cy="50%" r="54%">
+        <stop offset="0%" stop-color="#fff" stop-opacity="0.95"/>
+        <stop offset="70%" stop-color="#fff" stop-opacity="0.65"/>
+        <stop offset="100%" stop-color="#fff" stop-opacity="0"/>
+      </radialGradient>
+      <mask id="auth-mask">
+        <rect width="1440" height="900" fill="url(#auth-fade)"/>
+      </mask>
+    </defs>
+    <g mask="url(#auth-mask)">
+      <!-- Concentric orbital rings radiating behind the center card -->
+      <circle cx="720" cy="450" r="275" class="auth-orbit"/>
+      <circle cx="720" cy="450" r="420" class="auth-orbit is-dashed"/>
+      <circle cx="720" cy="450" r="575" class="auth-orbit is-faint"/>
+
+      <!-- Curved multi-node topology links -->
+      <path d="M 240 315 C 390 315, 455 395, 520 435" class="auth-link"/>
+      <path d="M 250 620 C 415 610, 470 520, 540 485" class="auth-link is-dashed"/>
+      <path d="M 1200 240 C 1040 250, 975 360, 910 415" class="auth-link is-dashed"/>
+      <path d="M 1190 585 C 1030 580, 970 505, 915 470" class="auth-link"/>
+
+      <!-- Left-upper frosted browser window silhouette -->
+      <g class="auth-float" transform="translate(88, 195)">
+        <rect width="276" height="178" rx="14" class="auth-glass"/>
+        <line x1="0" y1="32" x2="276" y2="32" class="auth-glass-sep"/>
+        <circle cx="18" cy="16" r="3.5" class="auth-glass-dot"/>
+        <circle cx="31" cy="16" r="3.5" class="auth-glass-dot"/>
+        <circle cx="44" cy="16" r="3.5" class="auth-glass-dot"/>
+        <rect x="64" y="10" width="148" height="12" rx="6" class="auth-glass-bar"/>
+        <rect x="18" y="48" width="96" height="10" rx="5" class="auth-glass-bar is-strong"/>
+        <rect x="18" y="68" width="240" height="50" rx="8" class="auth-glass-bar"/>
+        <rect x="18" y="130" width="112" height="28" rx="7" class="auth-glass-bar"/>
+        <rect x="142" y="130" width="116" height="28" rx="7" class="auth-glass-bar is-accent"/>
+      </g>
+
+      <!-- Left-lower compact node capsule card -->
+      <g class="auth-float" transform="translate(154, 566)">
+        <rect width="212" height="108" rx="14" class="auth-glass"/>
+        <rect x="18" y="20" width="28" height="28" rx="8" class="auth-glass-bar is-accent"/>
+        <rect x="58" y="23" width="96" height="9" rx="4.5" class="auth-glass-bar is-strong"/>
+        <rect x="58" y="39" width="68" height="7" rx="3.5" class="auth-glass-bar"/>
+        <rect x="18" y="66" width="176" height="8" rx="4" class="auth-glass-bar"/>
+        <rect x="18" y="82" width="118" height="8" rx="4" class="auth-glass-bar is-accent"/>
+      </g>
+
+      <!-- Right-upper compact status silhouette -->
+      <g class="auth-float" transform="translate(1078, 178)">
+        <rect width="212" height="112" rx="14" class="auth-glass"/>
+        <rect x="18" y="20" width="84" height="9" rx="4.5" class="auth-glass-bar is-strong"/>
+        <rect x="150" y="18" width="44" height="14" rx="7" class="auth-glass-bar is-accent"/>
+        <rect x="18" y="46" width="176" height="46" rx="8" class="auth-glass-bar"/>
+      </g>
+
+      <!-- Right-lower frosted browser window silhouette -->
+      <g class="auth-float" transform="translate(1074, 496)">
+        <rect width="276" height="184" rx="14" class="auth-glass"/>
+        <line x1="0" y1="32" x2="276" y2="32" class="auth-glass-sep"/>
+        <circle cx="18" cy="16" r="3.5" class="auth-glass-dot"/>
+        <circle cx="31" cy="16" r="3.5" class="auth-glass-dot"/>
+        <circle cx="44" cy="16" r="3.5" class="auth-glass-dot"/>
+        <rect x="64" y="10" width="148" height="12" rx="6" class="auth-glass-bar"/>
+        <rect x="18" y="48" width="76" height="116" rx="8" class="auth-glass-bar"/>
+        <rect x="108" y="48" width="150" height="54" rx="8" class="auth-glass-bar is-accent"/>
+        <rect x="108" y="114" width="150" height="50" rx="8" class="auth-glass-bar"/>
+      </g>
+
+      <!-- Glowing orbital node dots -->
+      <g class="auth-node">
+        <circle cx="364" cy="315" r="11" class="auth-node-halo"/>
+        <circle cx="364" cy="315" r="4" class="auth-node-core"/>
+      </g>
+      <g class="auth-node">
+        <circle cx="366" cy="614" r="10" class="auth-node-halo"/>
+        <circle cx="366" cy="614" r="3.5" class="auth-node-core"/>
+      </g>
+      <g class="auth-node">
+        <circle cx="1078" cy="242" r="10" class="auth-node-halo"/>
+        <circle cx="1078" cy="242" r="3.5" class="auth-node-core"/>
+      </g>
+      <g class="auth-node">
+        <circle cx="1074" cy="585" r="11" class="auth-node-halo"/>
+        <circle cx="1074" cy="585" r="4" class="auth-node-core"/>
+      </g>
+      <g class="auth-node">
+        <circle cx="720" cy="175" r="9" class="auth-node-halo"/>
+        <circle cx="720" cy="175" r="3" class="auth-node-core"/>
+      </g>
+      <g class="auth-node">
+        <circle cx="720" cy="725" r="9" class="auth-node-halo"/>
+        <circle cx="720" cy="725" r="3" class="auth-node-core"/>
+      </g>
+    </g>
+  </svg>
+</div>
+<main class="auth-shell">
+  <header class="auth-brand-header">
+    <span class="brand-icon auth-emblem" aria-hidden="true">{{icon "brand"}}</span>
+    <span class="auth-app-name">{{.AppTitle}}</span>
+    {{if .RoleTitle}}<span class="auth-role-pill">{{.RoleTitle}}</span>{{end}}
+  </header>
+  <section class="auth-card">
+    <div class="auth-card-head">
+      <h1>{{.PageTitle}}</h1>
+      {{if .Subtitle}}<p class="auth-subtitle">{{.Subtitle}}</p>{{end}}
+    </div>
+    {{if .Error}}<div class="notice error" role="alert">{{.Error}}</div>{{end}}
+    <form class="stack-form auth-form" method="post" action="{{.ActionURL}}">
+      <input type="hidden" name="next" value="{{.Next}}">
+      {{if .ShowUsername}}
+      <label>{{.AccountLabel}}<input name="user" type="text" autocomplete="username" value="{{.DefaultUser}}" required></label>
+      {{end}}
+      <label>{{.InputLabel}}<input name="password" type="{{.InputType}}" autocomplete="{{.InputAutocomplete}}" placeholder="{{.InputPlaceholder}}" autofocus required></label>
+      <button type="submit" class="btn-primary auth-submit">{{.ButtonLabel}}</button>
+    </form>
+  </section>
+  <footer class="auth-meta-footer">{{.AppTitle}} · v3.0</footer>
+</main>
+</body>
+</html>{{end}}
+
+{{define "handoff"}}<!doctype html>
+<html lang="zh-CN" data-palette="{{.Palette}}" data-theme="{{.Theme}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} {{.Label}} · Browser Platform</title>
+<link rel="icon" type="image/svg+xml" href="{{assetURL "favicon.svg"}}">
+<link rel="stylesheet" href="{{assetURL "uikit.css"}}">
+<style>
+.bp-launch-card{max-width:440px;width:100%;text-align:center;padding:32px 28px 26px;border-radius:20px;box-shadow:0 22px 54px rgba(15,23,42,.12)}
+.bp-emblem-wrap{position:relative;width:64px;height:64px;margin:0 auto 18px;display:grid;place-items:center}
+.bp-emblem-ring{position:absolute;inset:0;border-radius:50%;border:2.5px solid var(--border-subtle);border-top-color:var(--accent);animation:bpSpin 1s cubic-bezier(.55,.25,.45,.75) infinite}
+.bp-emblem-core{width:46px;height:46px;border-radius:14px;display:grid;place-items:center;color:#fff;background:var(--brand-gradient);box-shadow:0 8px 20px var(--bg-canvas-glow-1)}
+.bp-eyebrow-row{display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+.bp-id-chip{margin:10px auto 0;max-width:100%;display:inline-block;padding:3px 10px;border-radius:8px;background:var(--bg-surface-subtle);border:1px solid var(--border-subtle);font-size:11.5px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bp-launch-bar{position:relative;height:4px;border-radius:999px;overflow:hidden;background:var(--bg-surface-subtle);margin:20px 0 18px}
+.bp-launch-bar::after{content:"";position:absolute;inset:0 auto 0 0;width:42%;border-radius:999px;background:linear-gradient(90deg,var(--accent),#14b8a6);animation:bpSweep 1.5s ease-in-out infinite}
+@keyframes bpSpin{to{transform:rotate(360deg)}}
+@keyframes bpSweep{0%{transform:translateX(-110%)}100%{transform:translateX(260%)}}
+@media (prefers-reduced-motion:reduce){.bp-emblem-ring,.bp-launch-bar::after{animation:none}.bp-launch-bar::after{width:100%;opacity:.45}}
+</style>
+</head>
+<body class="auth-page">
+<main class="panel bp-launch-card">
+  <div class="bp-emblem-wrap" aria-hidden="true">
+    <div class="bp-emblem-ring"></div>
+    <div class="bp-emblem-core">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+    </div>
+  </div>
+  <div class="bp-eyebrow-row">
+    <span class="badge info"><span class="badge-dot"></span>{{.Title}}{{if .NodeLabel}} · {{.NodeLabel}}{{end}}</span>
+    {{if eq .SessionMode "account_round"}}<span class="badge neutral">多账号轮次模式</span>{{end}}
+  </div>
+  <h1 style="margin:0;font-size:20px;line-height:1.35">{{.Label}}</h1>
+  <p style="margin:6px 0 0;color:var(--text-muted);font-size:13px">{{.Subtitle}}</p>
+  <div class="bp-id-chip mono" title="{{.BrowserID}}">{{.BrowserID}}{{if .ModeBadge}} · {{.ModeBadge}}{{end}}</div>
+  <div class="bp-launch-bar" aria-hidden="true"></div>
+  <form id="bp-handoff-form" method="post" action="{{.ActionURL}}">
+    {{range $k, $v := .HiddenFields}}<input type="hidden" name="{{$k}}" value="{{$v}}">{{end}}
+    <button type="submit" class="btn-quiet" style="width:100%">{{.ButtonLabel}}</button>
+  </form>
+</main>
+<script{{if .Nonce}} nonce="{{.Nonce}}"{{end}}>document.getElementById("bp-handoff-form").submit();</script>
+</body>
+</html>{{end}}

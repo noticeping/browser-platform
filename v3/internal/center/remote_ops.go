@@ -1,0 +1,360 @@
+package center
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+
+	"browser-platform/v3/internal/backupsink"
+	"browser-platform/v3/internal/capsule"
+	"browser-platform/v3/internal/sqlstore"
+)
+
+type CenterBackupConfig struct {
+	Kind      string `json:"kind"`
+	LocalDir  string `json:"local_dir"`
+	Endpoint  string `json:"endpoint"`
+	Region    string `json:"region"`
+	Bucket    string `json:"bucket"`
+	Prefix    string `json:"prefix"`
+	AccessKey string `json:"access_key"`
+	HasSecret bool   `json:"has_secret"`
+}
+
+type NodeEnginesResponse struct {
+	GOOS       string                  `json:"goos"`
+	GOARCH     string                  `json:"goarch"`
+	EngineRoot string                  `json:"engine_root"`
+	Engines    []sqlstore.EngineRecord `json:"engines"`
+}
+
+func (s *Server) GetCenterBackupConfig() CenterBackupConfig {
+	raw, err := s.store.GetSetting("center_backup_config_json")
+	if err == nil {
+		var config CenterBackupConfig
+		if json.Unmarshal([]byte(raw), &config) == nil {
+			if config.Kind == "s3" {
+				_, secretErr := s.store.LoadS3SecretKey()
+				config.HasSecret = secretErr == nil
+			}
+			return config
+		}
+	}
+	return CenterBackupConfig{Kind: "none"}
+}
+
+func (s *Server) SaveAndSyncBackupConfig(config CenterBackupConfig, secretKey string, syncNodes bool) (synced, failed int, err error) {
+	s.backupMu.Lock()
+	defer s.backupMu.Unlock()
+	resolved := secretKey
+	if config.Kind == "s3" && resolved == "" {
+		resolved, err = s.store.LoadS3SecretKey()
+		if err != nil {
+			return 0, 0, errors.New("S3 secret key is required")
+		}
+	}
+	sink, err := centerBackupSink(config, resolved)
+	if err != nil {
+		return 0, 0, err
+	}
+	config.HasSecret = resolved != ""
+	data, err := json.Marshal(config)
+	if err != nil {
+		return 0, 0, err
+	}
+	if err := s.store.SaveBackupSettings("center_backup_config_json", string(data), secretKey); err != nil {
+		return 0, 0, err
+	}
+	s.backupMu2.Lock()
+	s.remoteSink = sink
+	s.backupMu2.Unlock()
+	if !syncNodes {
+		return 0, 0, nil
+	}
+	nodes, err := s.store.ListNodes()
+	if err != nil {
+		return 0, 0, err
+	}
+	body, err := json.Marshal(struct {
+		Kind      string `json:"kind"`
+		LocalDir  string `json:"local_dir"`
+		Endpoint  string `json:"endpoint"`
+		Region    string `json:"region"`
+		Bucket    string `json:"bucket"`
+		Prefix    string `json:"prefix"`
+		AccessKey string `json:"access_key"`
+		SecretKey string `json:"secret_key"`
+	}{config.Kind, config.LocalDir, config.Endpoint, config.Region, config.Bucket, config.Prefix, config.AccessKey, resolved})
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, node := range nodes {
+		if !s.HasNodeTunnel(node.ID) {
+			continue
+		}
+		response, requestErr := s.nodeTunnelRequest(context.Background(), node.ID, http.MethodPost, "/_center/backup", bytes.NewReader(body), jsonHeader())
+		if requestErr != nil {
+			failed++
+			continue
+		}
+		response.Body.Close()
+		if response.StatusCode < 200 || response.StatusCode >= 300 {
+			failed++
+			continue
+		}
+		synced++
+	}
+	return synced, failed, nil
+}
+
+func centerBackupSink(config CenterBackupConfig, secret string) (backupsink.Sink, error) {
+	if config.Kind == "local" && config.LocalDir != "" {
+		return backupsink.NewLocalSink(config.LocalDir), nil
+	}
+	if config.Kind == "local" {
+		return nil, errors.New("local backup directory is required")
+	}
+	if config.Kind == "none" {
+		return nil, nil
+	}
+	if config.Kind != "s3" {
+		return nil, errors.New("backup kind must be none, local, or s3")
+	}
+	return backupsink.NewS3Sink(backupsink.S3Config{Endpoint: config.Endpoint, Bucket: config.Bucket, Region: config.Region,
+		Prefix: config.Prefix, AccessKey: config.AccessKey, SecretKey: secret})
+}
+
+func (s *Server) ListNodeEngines(ctx context.Context, nodeID string) (NodeEnginesResponse, error) {
+	response, err := s.nodeTunnelRequest(ctx, nodeID, http.MethodGet, "/_center/engines", nil, nil)
+	if err != nil {
+		return NodeEnginesResponse{}, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return NodeEnginesResponse{}, fmt.Errorf("node engine listing returned HTTP %d", response.StatusCode)
+	}
+	var result NodeEnginesResponse
+	err = json.NewDecoder(response.Body).Decode(&result)
+	return result, err
+}
+
+type nodeEngineRequestBody struct {
+	Engine     string `json:"engine"`
+	Version    string `json:"version"`
+	GOOS       string `json:"goos"`
+	GOARCH     string `json:"goarch"`
+	InstallDir string `json:"install_dir,omitempty"`
+}
+
+func (s *Server) SaveNodeEngine(ctx context.Context, nodeID, engine, version, goos, goarch, installDir string) error {
+	return s.nodeEngineRequest(ctx, nodeID, http.MethodPost, "/_center/engines", nodeEngineRequestBody{
+		Engine: engine, Version: version, GOOS: goos, GOARCH: goarch, InstallDir: installDir})
+}
+
+func (s *Server) DeleteNodeEngine(ctx context.Context, nodeID, engine, version, goos, goarch string) error {
+	return s.nodeEngineRequest(ctx, nodeID, http.MethodPost, "/_center/engines/delete", nodeEngineRequestBody{
+		Engine: engine, Version: version, GOOS: goos, GOARCH: goarch})
+}
+
+func (s *Server) nodeEngineRequest(ctx context.Context, nodeID, method, path string, payload nodeEngineRequestBody) error {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	response, err := s.nodeTunnelRequest(ctx, nodeID, method, path, bytes.NewReader(body), jsonHeader())
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return fmt.Errorf("node engine request returned HTTP %d", response.StatusCode)
+	}
+	return nil
+}
+
+func (s *Server) TriggerNodeReport(ctx context.Context, nodeID string) error {
+	response, err := s.nodeTunnelRequest(ctx, nodeID, http.MethodPost, "/_center/report-now", bytes.NewReader([]byte("{}")), jsonHeader())
+	if err != nil {
+		return err
+	}
+	response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return fmt.Errorf("node report returned HTTP %d", response.StatusCode)
+	}
+	return nil
+}
+
+func (s *Server) RenameNode(nodeID, name string) error {
+	return s.store.UpdateNodeName(nodeID, name)
+}
+
+func (s *Server) UpdateRecoveryPassphrase(passphrase string, syncNodes bool) (synced, failed int, err error) {
+	if err := s.updateRecoveryPassphrase(passphrase); err != nil {
+		return 0, 0, err
+	}
+	s.auditSecurity(nil, "recovery_passphrase_changed", "", "", true)
+	if !syncNodes {
+		return 0, 0, nil
+	}
+	nodes, err := s.store.ListNodes()
+	if err != nil {
+		return 0, 0, err
+	}
+	body, err := json.Marshal(struct {
+		Passphrase string `json:"passphrase"`
+	}{passphrase})
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, node := range nodes {
+		if !s.HasNodeTunnel(node.ID) {
+			continue
+		}
+		response, requestErr := s.nodeTunnelRequest(context.Background(), node.ID, http.MethodPost, "/_center/passphrase", bytes.NewReader(body), jsonHeader())
+		if requestErr != nil {
+			failed++
+			continue
+		}
+		response.Body.Close()
+		if response.StatusCode < 200 || response.StatusCode >= 300 {
+			failed++
+			continue
+		}
+		synced++
+	}
+	return synced, failed, nil
+}
+
+func (s *Server) ImportCapsuleToNode(targetNodeID string, reader io.Reader, passphrase string) (string, error) {
+	temporary, err := os.CreateTemp(s.cfg.Dir, ".import-*.bpbundle")
+	if err != nil {
+		return "", err
+	}
+	temporaryPath := temporary.Name()
+	defer os.Remove(temporaryPath)
+	if _, err := io.Copy(temporary, reader); err != nil {
+		temporary.Close()
+		return "", err
+	}
+	if err := temporary.Sync(); err != nil {
+		temporary.Close()
+		return "", err
+	}
+	if err := temporary.Close(); err != nil {
+		return "", err
+	}
+	file, err := os.Open(temporaryPath)
+	if err != nil {
+		return "", err
+	}
+	header, err := capsule.InspectHeader(file)
+	file.Close()
+	if err != nil {
+		return "", err
+	}
+	if !validIdentity(targetNodeID) || !validIdentity(header.BrowserID) || header.OwnerEpoch == 0 || header.StateSeq == 0 {
+		return "", errors.New("invalid capsule target or identity")
+	}
+	var dek []byte
+	dek, err = capsule.UnwrapCenterDEK(header, s.vaultKey.PrivateKey)
+	if err != nil && passphrase != "" && header.PassSlot != nil {
+		privateKey, recoverErr := capsule.RecoverPrivateKey(*header.PassSlot, header.EncKeyID, passphrase)
+		if recoverErr == nil {
+			dek, err = capsule.UnwrapDEK(header, privateKey)
+			clear(privateKey)
+		}
+	}
+	if err != nil {
+		return "", err
+	}
+	defer clear(dek)
+	node, err := s.store.GetNode(targetNodeID)
+	if err != nil {
+		return "", err
+	}
+	browser, err := s.store.GetBrowser(header.BrowserID)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			return "", err
+		}
+		if err := s.store.RegisterNodeBrowser(header.BrowserID, targetNodeID, header.OwnerEpoch, "offline_autonomous", 0, "{}"); err != nil {
+			return "", err
+		}
+		browser, err = s.store.GetBrowser(header.BrowserID)
+		if err != nil {
+			return "", err
+		}
+	}
+	if browser.OwnerNodeID != targetNodeID || browser.OwnerEpoch != header.OwnerEpoch {
+		if err := s.store.TransferImportedBrowser(header.BrowserID, targetNodeID, header.OwnerEpoch); err != nil {
+			return "", err
+		}
+	}
+	capsuleDir := filepath.Join(s.cfg.Dir, "capsules", header.BrowserID)
+	if err := os.MkdirAll(capsuleDir, 0o700); err != nil {
+		return "", err
+	}
+	path := filepath.Join(capsuleDir, fmt.Sprintf("%d.bpbundle", header.StateSeq))
+	if err := os.Rename(temporaryPath, path); err != nil {
+		return "", err
+	}
+	digest, err := fileSHA256(path)
+	if err != nil {
+		return "", err
+	}
+	if err := s.store.UpdateBrowserSnapshot(header.BrowserID, 0, header.StateSeq, path, digest, "{}"); err != nil {
+		return "", err
+	}
+	s.mirrorCapsule(header.BrowserID, header.StateSeq, path, digest)
+	payload, err := json.Marshal(struct {
+		OwnerEpoch uint64 `json:"owner_epoch"`
+		StateSeq   uint64 `json:"state_seq"`
+		DEKHex     string `json:"dek_hex"`
+	}{header.OwnerEpoch, header.StateSeq, hex.EncodeToString(dek)})
+	if err != nil {
+		return "", err
+	}
+	response, err := s.nodeTunnelRequest(context.Background(), node.ID, http.MethodPost, "/_center/browsers/"+header.BrowserID+"/activate-capsule", bytes.NewReader(payload), jsonHeader())
+	if err != nil {
+		return "", err
+	}
+	response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return "", fmt.Errorf("capsule activation returned HTTP %d", response.StatusCode)
+	}
+	return header.BrowserID, nil
+}
+
+func fileSHA256(path string) (string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	sum := sha256.New()
+	if _, err := io.Copy(sum, file); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(sum.Sum(nil)), nil
+}
+
+func (s *Server) mirrorCapsule(browserID string, sequence uint64, path, digest string) {
+	s.backupMu2.RLock()
+	sink := s.remoteSink
+	s.backupMu2.RUnlock()
+	if sink == nil {
+		return
+	}
+	go func() {
+		_ = sink.Put(context.Background(), browserID, sequence, path, digest)
+	}()
+}

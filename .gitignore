@@ -1,0 +1,15 @@
+# Local credentials and deployment secrets; never commit.
+*.pwd
+*.key
+*install.local.json
+
+# Local tooling and scratch directories.
+.claude/
+agent-development-workflow-templates/
+
+# Reproducible caches and local build output.
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+dist/

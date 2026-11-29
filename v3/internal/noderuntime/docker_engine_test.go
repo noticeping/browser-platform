@@ -1,0 +1,288 @@
+package noderuntime
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type dockerRequestRecord struct {
+	Method string
+	Path   string
+	Query  url.Values
+	Body   []byte
+}
+
+func TestDockerEngineUnixSocketMethods(t *testing.T) {
+	socketPath := filepath.Join(t.TempDir(), "docker.sock")
+	listener, err := net.Listen("unix", socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var records []dockerRequestRecord
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		mu.Lock()
+		records = append(records, dockerRequestRecord{Method: r.Method, Path: r.URL.Path, Query: r.URL.Query(), Body: body})
+		mu.Unlock()
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == dockerAPIPrefix+"/networks/create":
+			w.WriteHeader(http.StatusCreated)
+			io.WriteString(w, `{"Id":"network-id"}`)
+		case r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/networks/"):
+			http.Error(w, `{"message":"network missing"}`, http.StatusNotFound)
+		case r.Method == http.MethodPost && r.URL.Path == dockerAPIPrefix+"/containers/create":
+			w.WriteHeader(http.StatusCreated)
+			io.WriteString(w, `{"Id":"`+r.URL.Query().Get("name")+`-id"}`)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/connect"):
+			if strings.Contains(r.URL.Path, "fail-net") {
+				http.Error(w, `{"message":"connect failed"}`, http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/start"):
+			if strings.Contains(r.URL.Path, "start-failure-id") {
+				http.Error(w, `{"message":"start failed"}`, http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/kill"):
+			if strings.Contains(r.URL.Path, "conflict") {
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			http.Error(w, `{"message":"container missing"}`, http.StatusNotFound)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/wait"):
+			switch {
+			case strings.Contains(r.URL.Path, "wait-error"):
+				io.WriteString(w, `{"StatusCode":0,"Error":{"Message":"wait detail"}}`)
+			case strings.Contains(r.URL.Path, "wait-status"):
+				io.WriteString(w, `{"StatusCode":17,"Error":{"Message":""}}`)
+			case strings.Contains(r.URL.Path, "blocking"):
+				<-r.Context().Done()
+			default:
+				io.WriteString(w, `{"StatusCode":0,"Error":{"Message":""}}`)
+			}
+		case r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/containers/"):
+			http.Error(w, `{"message":"container missing"}`, http.StatusNotFound)
+		case r.Method == http.MethodGet && r.URL.Path == dockerAPIPrefix+"/containers/json":
+			io.WriteString(w, `[{"Id":"listed-id","Names":["/browser-one"],"Labels":{"io.bp.v3.browser_id":"browser-one"}}]`)
+		default:
+			http.Error(w, `{"message":"unexpected request"}`, http.StatusNotFound)
+		}
+	})}
+	go server.Serve(listener)
+	t.Cleanup(func() {
+		server.Close()
+		listener.Close()
+	})
+	engine := NewDockerEngine(socketPath)
+	ctx := context.Background()
+	if err := engine.CreateNetwork(ctx, "private-net", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.RemoveNetwork(ctx, "missing-net"); err != nil {
+		t.Fatalf("remove missing network = %v", err)
+	}
+	id, err := engine.Run(ctx, ContainerSpec{
+		Name: "worker", Image: "worker-image", Command: []string{"chrome", "--headless"},
+		Env:    map[string]string{"DISPLAY": ":99", "BP_PROFILE_DIR": "/profile"},
+		Labels: map[string]string{BrowserIDLabel: "browser-one"}, Network: "bridge",
+		ExtraNetworks: []string{"private-net"}, NetworkAlias: "profile-relay",
+		Mounts:  []Mount{{Source: "/host/profile", Target: "/profile"}, {Source: "/host/engines", Target: "/engines", ReadOnly: true}},
+		CapDrop: []string{"NET_ADMIN", "NET_RAW"}, NoNewPrivileges: true, ShmSizeBytes: 512 << 20,
+	})
+	if err != nil || id != "worker-id" {
+		t.Fatalf("run container = %q, %v", id, err)
+	}
+	if _, err := engine.Run(ctx, ContainerSpec{Name: "alias-worker", Image: "worker", Network: "private-net", NetworkAlias: "local-relay"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Signal(ctx, "missing", "SIGTERM"); err != nil {
+		t.Fatalf("signal missing container = %v", err)
+	}
+	if err := engine.Signal(ctx, "conflict", "SIGINT"); err != nil {
+		t.Fatalf("signal conflict container = %v", err)
+	}
+	if err := engine.Wait(ctx, "worker-id"); err != nil {
+		t.Fatalf("wait successful container = %v", err)
+	}
+	if err := engine.Wait(ctx, "wait-error"); err == nil || err.Error() != "wait detail" {
+		t.Fatalf("wait API error = %v", err)
+	}
+	if err := engine.Wait(ctx, "wait-status"); err == nil || err.Error() != "container exited with status 17" {
+		t.Fatalf("wait exit status error = %v", err)
+	}
+	if err := engine.Remove(ctx, "missing"); err != nil {
+		t.Fatalf("remove missing container = %v", err)
+	}
+	containers, err := engine.List(ctx, "label", BrowserIDLabel+"=browser-one")
+	if err != nil || len(containers) != 1 || containers[0].Name != "browser-one" || containers[0].ID != "listed-id" {
+		t.Fatalf("container list = %#v, %v", containers, err)
+	}
+	if _, err := engine.Run(ctx, ContainerSpec{Name: "start-failure", Image: "worker", Network: "private-net"}); err == nil || !strings.Contains(err.Error(), "start failed") {
+		t.Fatalf("start failure = %v", err)
+	}
+	if _, err := engine.Run(ctx, ContainerSpec{Name: "connect-failure", Image: "worker", ExtraNetworks: []string{"fail-net"}}); err == nil || !strings.Contains(err.Error(), "connect failed") {
+		t.Fatalf("connect failure = %v", err)
+	}
+	waitCtx, cancel := context.WithCancel(ctx)
+	waitDone := make(chan error, 1)
+	go func() { waitDone <- engine.Wait(waitCtx, "blocking") }()
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	if err := <-waitDone; !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled wait = %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	find := func(method, path string) dockerRequestRecord {
+		t.Helper()
+		for _, record := range records {
+			if record.Method == method && record.Path == path {
+				return record
+			}
+		}
+		t.Fatalf("request %s %s not recorded", method, path)
+		return dockerRequestRecord{}
+	}
+	var networkPayload struct {
+		Name           string `json:"Name"`
+		Driver         string `json:"Driver"`
+		Internal       bool   `json:"Internal"`
+		CheckDuplicate bool   `json:"CheckDuplicate"`
+	}
+	if err := json.Unmarshal(find(http.MethodPost, dockerAPIPrefix+"/networks/create").Body, &networkPayload); err != nil {
+		t.Fatal(err)
+	}
+	if networkPayload.Name != "private-net" || networkPayload.Driver != "bridge" || !networkPayload.Internal || !networkPayload.CheckDuplicate {
+		t.Fatalf("network create payload = %#v", networkPayload)
+	}
+	create := find(http.MethodPost, dockerAPIPrefix+"/containers/create")
+	if create.Query.Get("name") != "worker" {
+		t.Fatalf("container create query = %v", create.Query)
+	}
+	var containerPayload struct {
+		Image  string            `json:"Image"`
+		Cmd    []string          `json:"Cmd"`
+		Env    []string          `json:"Env"`
+		Labels map[string]string `json:"Labels"`
+		Host   struct {
+			Binds       []string `json:"Binds"`
+			NetworkMode string   `json:"NetworkMode"`
+			Privileged  bool     `json:"Privileged"`
+			CapDrop     []string `json:"CapDrop"`
+			SecurityOpt []string `json:"SecurityOpt"`
+			ShmSize     int64    `json:"ShmSize"`
+		} `json:"HostConfig"`
+		Networking struct {
+			Endpoints map[string]struct {
+				Aliases []string `json:"Aliases"`
+			} `json:"EndpointsConfig"`
+		} `json:"NetworkingConfig"`
+	}
+	if err := json.Unmarshal(create.Body, &containerPayload); err != nil {
+		t.Fatal(err)
+	}
+	if containerPayload.Image != "worker-image" || !reflect.DeepEqual(containerPayload.Cmd, []string{"chrome", "--headless"}) ||
+		!containsTestString(containerPayload.Env, "BP_PROFILE_DIR=/profile") || containerPayload.Labels[BrowserIDLabel] != "browser-one" ||
+		containerPayload.Host.Privileged || containerPayload.Host.NetworkMode != "bridge" ||
+		!reflect.DeepEqual(containerPayload.Host.Binds, []string{"/host/profile:/profile", "/host/engines:/engines:ro"}) ||
+		!reflect.DeepEqual(containerPayload.Host.CapDrop, []string{"NET_ADMIN", "NET_RAW"}) ||
+		!reflect.DeepEqual(containerPayload.Host.SecurityOpt, []string{"no-new-privileges:true"}) || containerPayload.Host.ShmSize != 512<<20 ||
+		len(containerPayload.Networking.Endpoints) != 0 {
+		t.Fatalf("container create payload = %#v", containerPayload)
+	}
+	var aliasCreate dockerRequestRecord
+	for _, record := range records {
+		if record.Method == http.MethodPost && record.Path == dockerAPIPrefix+"/containers/create" && record.Query.Get("name") == "alias-worker" {
+			aliasCreate = record
+		}
+	}
+	var aliasPayload struct {
+		Networking struct {
+			Endpoints map[string]struct {
+				Aliases []string `json:"Aliases"`
+			} `json:"EndpointsConfig"`
+		} `json:"NetworkingConfig"`
+	}
+	if err := json.Unmarshal(aliasCreate.Body, &aliasPayload); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(aliasPayload.Networking.Endpoints["private-net"].Aliases, []string{"local-relay"}) {
+		t.Fatalf("container endpoint aliases = %#v", aliasPayload.Networking.Endpoints)
+	}
+	connect := find(http.MethodPost, dockerAPIPrefix+"/networks/private-net/connect")
+	var connectPayload struct {
+		Container string `json:"Container"`
+		Endpoint  struct {
+			Aliases []string `json:"Aliases"`
+		} `json:"EndpointConfig"`
+	}
+	if err := json.Unmarshal(connect.Body, &connectPayload); err != nil {
+		t.Fatal(err)
+	}
+	if connectPayload.Container != "worker-id" || !reflect.DeepEqual(connectPayload.Endpoint.Aliases, []string{"profile-relay"}) {
+		t.Fatalf("network connect payload = %#v", connectPayload)
+	}
+	list := find(http.MethodGet, dockerAPIPrefix+"/containers/json")
+	if list.Query.Get("all") != "false" {
+		t.Fatalf("list all query = %v", list.Query)
+	}
+	var filters map[string][]string
+	if err := json.Unmarshal([]byte(list.Query.Get("filters")), &filters); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(filters["label"], []string{BrowserIDLabel + "=browser-one"}) {
+		t.Fatalf("list filters = %#v", filters)
+	}
+	signals := map[string]bool{}
+	for _, record := range records {
+		if record.Method == http.MethodPost && strings.HasSuffix(record.Path, "/kill") {
+			signals[record.Query.Get("signal")] = true
+		}
+	}
+	if !signals["SIGTERM"] || !signals["SIGINT"] {
+		t.Fatalf("container signals = %#v", signals)
+	}
+	remove := find(http.MethodDelete, dockerAPIPrefix+"/containers/missing")
+	if remove.Query.Get("force") != "true" || remove.Query.Get("v") != "true" {
+		t.Fatalf("remove query = %v", remove.Query)
+	}
+	for _, createdName := range []string{"start-failure", "connect-failure"} {
+		cleanup := find(http.MethodDelete, dockerAPIPrefix+"/containers/"+createdName+"-id")
+		if cleanup.Query.Get("force") != "true" {
+			t.Fatalf("failed run cleanup query = %v", cleanup.Query)
+		}
+	}
+}
+
+func TestNewDockerEngineDefaultSocket(t *testing.T) {
+	if engine := NewDockerEngine(""); engine == nil || engine.client == nil {
+		t.Fatal("default Docker engine was not initialized")
+	}
+}
+
+func containsTestString(values []string, wanted string) bool {
+	for _, value := range values {
+		if value == wanted {
+			return true
+		}
+	}
+	return false
+}

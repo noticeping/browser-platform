@@ -1,0 +1,33 @@
+# 浏览器引擎、指纹模板与两级网络防漏
+
+## 一、支持引擎与最新预编译契约（`v3.0`）
+
+`v3.0` 采用纯 Go `engines.Plugin` 接口直接驱动上游官方预编译反检测内核（彻底移除历史 Python 启动包装层）：
+
+1. **当前基线预编译内核版本**：
+   - **`Chromix`（`xiaozhou26/Chromix v157.0.8103.78`，Chromium 157）**：官方预编译包解压至 `<dir>/engines/chromix/`（含 `chrome` 与随包 `fonts/fonts.conf.template`），上游同步提供 Linux / macOS / Windows（`x64` + `arm64`）六平台包。
+   - **`Camoufox`（`daijro/camoufox v159.0-beta.43`，Firefox 159）**：官方预编译包解压至 `<dir>/engines/camoufox/`（含 `camoufox`、`camoufox.cfg`、`properties.json` 与按 OS 去重分组的 `fonts/groups.json`），内置 uBlock Origin `1.75.4`，同样提供全平台预编译包。
+2. **原生 C++ 级启动指纹与外观契约（[engines.go](../v3/internal/engines/engines.go) + [native.go](../v3/internal/noderuntime/native.go)）**：
+   - **`Chromix 157`**：通过命令行注入 `--fingerprint=<seed>`、`--fingerprint-audio-seed=<seed>`、`--fingerprint-gpu-backend=native`、`--fingerprint-pixel-noise=seeded`、`--fingerprint-color-scheme=light`（默认亮色）、离散硬件标量（CPU 核数、内存档位、存储配额）、`--fingerprint-platform`、`--fingerprint-locale`、`--fingerprint-timezone` 与屏幕尺寸；启动前在实例运行时目录自动物化随包 `FONTCONFIG_FILE`。
+   - **`Camoufox 159`**：按 `2047` 字节分块注入 `CAMOU_CONFIG_1..N`（供 C++ `MaskConfig.hpp` 读取 OS 人格、区域语言、时区、硬件并发与固定视口 DPR）及强类型 JSON `CAMOU_PREFS_1..N`（供 `camoufox.cfg` 在启动阶段原子设置 SOCKS5 远程 DNS、禁 DoH `network.trr.mode=5`、`intl.locale.requested` 与 `ui.systemUsesDarkTheme=0` 清爽亮色，配合 `GTK_THEME=Adwaita` 消除旧版黑夜皮肤 1px 高度差）；启动前按 `OSPersona` 解析 `fonts/groups.json`（`lin` / `mac` / `win` 专属字体组目录）生成隔离 `FONTCONFIG_FILE`，防止跨系统字体回退泄露。
+3. **内置与自定义模板库（`v3/internal/fptemplates` + `center.db`）**：内置 12 国区域模板（语言、`Accept-Language`、IANA 时区）与 6 档显示模板（固定分辨率与 `auto@system` 动态自适应），中心支持在 `/fingerprints` 增删改自定义地区与自定义屏幕预设并组合为全局指纹模板，创建/编辑实例时即时可用。
+4. **FP5 实时 JS 指纹体检与集群健康总览（`/fingerprints/health`）**：节点通过本地临时回环探针（自动开启新标签页采集后立即关闭，且对 `localrelay` 仅放行当前探针回环端口）采集 15 项浏览器 JS 运行时指纹信号（`platform`、`language`/`languages`、`timezone`、`hardwareConcurrency`、`deviceMemory`、屏幕与视口尺寸、`devicePixelRatio`、`webdriver` 等）与冻结配置逐项比对；中心汇总跨节点引擎版本对齐状态、代理声明/离线 GeoIP MMDB 实测国家与地区时区漂移告警，支持单实例与批量一键体检。
+5. **浏览器空闲自停、分级停机清理与资源底线保护**：支持全局默认 `start_url`、无人看屏且无活跃 AI 租约/人工接管时的空闲自动停止超时、内核磁盘缓存上限（Chromix `--disk-cache-size` / Camoufox `browser.cache.disk.capacity`，上限 `16384 MiB`）、停机自动三级保 Cookie 缓存回收（按 `cache_stop_multiplier` 兜底回收 HTTP 缓存）、胶囊封存自动跳过 `Downloads` 及停机态独立清空 `Downloads`、全局与单实例覆写的 `ProfileDiskMiB` Home 目录软告警以及节点启动前最低空闲磁盘/可用内存保护。
+
+---
+
+## 二、两级网络防漏隔离边界（明码标价）
+
+| 隔离等级 | 适用运行模式 | 实现机制 | 真实安全承诺边界 |
+| --- | --- | --- | --- |
+| **Tier 1 · 内核级 `fail-closed`** | `docker`（Rootful Docker + 专属 `Guard+Relay`） | 独立容器网络命名空间，`Guard` 持 `CAP_NET_ADMIN` 配置 IPv4/v6 `nftables` 默认丢包，仅放行 TCP 连往专属 `Relay`；Worker 容器显式剥离 `NET_ADMIN`/`NET_RAW`、禁特权与宿主机网络 | 代理断流、配置错误或浏览器子进程尝试直连/UDP/IPv6 时 **100% 在内核网卡层丢包阻断**。 |
+| **Tier 2 · 应用层代理沙箱** | 免 Root `native` / `node-aio` 单容器 / Rootless | 进程内 `127.0.0.1:<随机端口>` `localrelay` 持密转发 + 浏览器参数强制远程 DNS（`--host-resolver-rules` / `socks_remote_dns`）并约束 WebRTC 仅走代理、关闭 DoH | 保护正常浏览器流量经受管代理出站并在断流时拒连；**不承诺防御失陷进程绕过代理直连宿主机回环、局域网或公网**（UI 显式标注）。 |
+
+---
+
+## 三、Resin 动态代理轮次状态机（`localrelay`）
+
+`Guard+Relay` 与进程内 `localrelay` 共用同一套 Go 代理核心：
+- 支持 `DIRECT`、`SOCKS5`、`HTTP/HTTPS CONNECT` 上游代理；
+- 支持 **Resin 动态粘性轮次（`account_round`）**：粘性 `account_key` 后缀拼接、按 `(browser_id, engine, round_id, account_key)` 的确定性 SHA-256 轮次 persona 种子派生；
+- **切换轮次与严格租约断流**：切换轮次立即重算出口后缀并主动切断旧代理隧道；启用 `strict_lease` 时按单调时钟在租约到期 `< 1s` 内切断全部存量连接并触发本地封存。

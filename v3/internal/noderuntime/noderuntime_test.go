@@ -1,0 +1,680 @@
+package noderuntime
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"browser-platform/v3/internal/capsule"
+	"browser-platform/v3/internal/engines"
+	"browser-platform/v3/internal/fptemplates"
+	"browser-platform/v3/internal/sqlstore"
+)
+
+type testPlugin struct{}
+
+func (testPlugin) Name() string { return "test" }
+func (testPlugin) BuildLaunchSpec(input engines.LaunchInput) (engines.LaunchSpec, error) {
+	return engines.LaunchSpec{ExecutableRel: "browser.sh", Env: map[string]string{
+		"PROXY_ADDR": input.ProxyAddr, "USER_DATA_DIR": input.UserDataDir,
+	}}, nil
+}
+
+func TestBundledFontconfig(t *testing.T) {
+	t.Run("chromix", func(t *testing.T) {
+		root := t.TempDir()
+		engineDir := filepath.Join(root, "chromix")
+		runtimeDir := filepath.Join(root, "runtime")
+		fontDir := filepath.Join(engineDir, "fonts")
+		if err := os.MkdirAll(fontDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(runtimeDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		template := `<fontconfig><dir>@FONTS_DIR@</dir><cachedir>@CACHE_DIR@</cachedir></fontconfig>`
+		if err := os.WriteFile(filepath.Join(fontDir, "fonts.conf.template"), []byte(template), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cjkDir := t.TempDir()
+		prevCJK := systemCJKFontDirs
+		systemCJKFontDirs = []string{cjkDir}
+		t.Cleanup(func() { systemCJKFontDirs = prevCJK })
+		launchEnv := make(map[string]string)
+		if err := ConfigureBundledFontconfig(filepath.Join(engineDir, "chrome"), runtimeDir, "linux", launchEnv); err != nil {
+			t.Fatal(err)
+		}
+		config, err := os.ReadFile(launchEnv["FONTCONFIG_FILE"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(config), fontDir) || !strings.Contains(string(config), "<dir>"+cjkDir+"</dir>") || strings.Contains(string(config), "@FONTS_DIR@") || !strings.Contains(string(config), filepath.Join(runtimeDir, "fontcache")) || strings.Contains(string(config), "@CACHE_DIR@") {
+			t.Fatalf("Chromix fontconfig = %s", config)
+		}
+		if _, err := os.Stat(filepath.Join(runtimeDir, "fontcache")); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("camoufox", func(t *testing.T) {
+		root := t.TempDir()
+		engineDir := filepath.Join(root, "camoufox")
+		runtimeDir := filepath.Join(root, "runtime")
+		fontRoot := filepath.Join(engineDir, "fonts")
+		groupW := filepath.Join(fontRoot, "W")
+		groupMW := filepath.Join(fontRoot, "MW")
+		groupM := filepath.Join(fontRoot, "M")
+		configDir := filepath.Join(engineDir, "fontconfig", "windows")
+		for _, dir := range []string{runtimeDir, groupW, groupMW, groupM, configDir} {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		groups := `{"readBy":{"win":["MW","W"],"mac":["M","MW"]}}`
+		if err := os.WriteFile(filepath.Join(fontRoot, "groups.json"), []byte(groups), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fontconfig := `<fontconfig><dir prefix="cwd">fonts</dir></fontconfig>`
+		if err := os.WriteFile(filepath.Join(configDir, "fonts.conf"), []byte(fontconfig), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cjkDir := t.TempDir()
+		prevCJK := systemCJKFontDirs
+		systemCJKFontDirs = []string{cjkDir}
+		t.Cleanup(func() { systemCJKFontDirs = prevCJK })
+		launchEnv := make(map[string]string)
+		if err := ConfigureBundledFontconfig(filepath.Join(engineDir, "camoufox"), runtimeDir, "windows", launchEnv); err != nil {
+			t.Fatal(err)
+		}
+		config, err := os.ReadFile(launchEnv["FONTCONFIG_FILE"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(config) != "<fontconfig><dir>"+groupMW+"</dir><dir>"+groupW+"</dir><dir>"+cjkDir+"</dir></fontconfig>" {
+			t.Fatalf("Camoufox fontconfig = %s", config)
+		}
+	})
+}
+
+func TestRuntimeMatrixSealRestartAndDockerSafety(t *testing.T) {
+	root := t.TempDir()
+	store, err := sqlstore.OpenNodeStore(filepath.Join(root, "node"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	_, signerKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault, err := capsule.GenerateVaultKey("enc-v1", "A-long-valid-passphrase-2026")
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault.PublicOnly()
+	engineRoot := filepath.Join(root, "engines")
+	if err := os.MkdirAll(engineRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\nmkdir -p \"$BP_PROFILE_DIR\"\nif [ ! -f \"$BP_PROFILE_DIR/Cookies\" ]; then printf 'retained-cookie' > \"$BP_PROFILE_DIR/Cookies\"; fi\ntrap 'exit 0' INT TERM\nwhile :; do sleep 0.05; done\n"
+	if err := os.WriteFile(filepath.Join(engineRoot, "browser.sh"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dockerEngine := &testContainerEngine{script: script, processes: make(map[string]*testContainer)}
+	docker, err := NewDockerBackend(DockerBackendConfig{GuardRelayImage: "relay:test", WorkerImages: map[string]string{"xvnc": "worker-xvnc:test", "selkies": "worker-selkies:test"}, ContainerEngine: dockerEngine})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(docker.AvailableDisplayDrivers(), ","); got != "xvnc,selkies" {
+		t.Fatalf("Docker available display drivers = %s", got)
+	}
+	native, err := NewNativeBackend(NativeBackendConfig{EngineRoot: engineRoot, SelkiesCommand: displayCommand(), XvncCommand: displayCommand()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, backend := range []RuntimeBackend{docker, native} {
+		for _, display := range []string{"selkies", "xvnc"} {
+			for _, engine := range []string{"chromix", "camoufox"} {
+				id := strings.Join([]string{backend.Name(), display, engine}, "-")
+				if err := store.CreateBrowser(id, 1); err != nil {
+					t.Fatal(err)
+				}
+				displayConfig := fptemplates.BuiltinDisplays()[0]
+				if display == "xvnc" {
+					displayConfig = fptemplates.BuiltinDisplays()[1]
+				}
+				fingerprint, err := json.Marshal(FingerprintConfig{Seed: 7, Persona: fptemplates.DeriveRoundPersona(id, engine, "round", ""), Region: fptemplates.BuiltinRegions()[0], Display: displayConfig})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := store.UpdateBrowserConfig(id, func(config *sqlstore.BrowserConfig) error {
+					config.Engine = engine
+					config.EngineVersion = "test"
+					config.DisplayDriver = display
+					config.CacheMode = "local_cached"
+					config.LeasePolicy = "offline_autonomous"
+					config.FingerprintJSON = string(fingerprint)
+					config.ResinJSON = "{\"sequence\":1,\"active\":true,\"round_id\":\"round\"}"
+					if backend.Name() == "docker" {
+						proxyJSON, err := json.Marshal(proxyConfig{Mode: "socks5", UpstreamAddr: "127.0.0.1:1080", Username: "relay-user", Password: "relay-password"})
+						if err != nil {
+							return err
+						}
+						config.ProxyCipher, err = store.SealSecret(string(proxyJSON))
+						if err != nil {
+							return err
+						}
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				manager, err := NewManager(ManagerConfig{
+					Signer: capsule.Signer{SigKeyID: "sig-v1", PrivateKey: signerKey}, VaultPub: vault, EncKeyID: "enc-v1",
+					Store: store, Backend: backend, EngineRoot: engineRoot, ProfileRoot: filepath.Join(root, "profiles"),
+					RuntimeRoot: filepath.Join(root, "runtime"), CapsulesDir: filepath.Join(root, "capsules"),
+					Plugins: map[string]engines.Plugin{"chromix": testPlugin{}, "camoufox": testPlugin{}},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				handle, err := manager.Start(context.Background(), id, UnlockMaterial{})
+				if err != nil {
+					t.Fatalf("start %s: %v", id, err)
+				}
+				if backend.Name() == "docker" {
+					assertWorkerSpec(t, dockerEngine, id)
+					controlPath := filepath.Join(root, "runtime", id, "control", "relay-config.json")
+					info, err := os.Stat(controlPath)
+					if err != nil || info.Mode().Perm() != 0o600 {
+						t.Fatalf("relay config file mode = %v, %v", info, err)
+					}
+					relayConfig, err := os.ReadFile(controlPath)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var storedProxy proxyConfig
+					if decodeErr := json.Unmarshal(relayConfig, &storedProxy); decodeErr != nil || storedProxy.Username != "relay-user" || storedProxy.Password != "relay-password" {
+						t.Fatalf("relay config proxy = %#v, %v", storedProxy, decodeErr)
+					}
+					handles, err := backend.Reattach(context.Background())
+					if err != nil || len(handles) == 0 {
+						t.Fatalf("reattach = %d, %v", len(handles), err)
+					}
+				}
+				profile := filepath.Join(root, "profiles", id)
+				waitContents(t, filepath.Join(profile, "Cookies"), "retained-cookie")
+				stop(t, handle)
+				waitSeq(t, store, id, 1)
+				if backend.Name() == "docker" {
+					if _, err := os.Stat(filepath.Join(root, "runtime", id, "control", "relay-config.json")); !os.IsNotExist(err) {
+						t.Fatalf("relay config remains after exit: %v", err)
+					}
+				}
+				second, err := manager.Start(context.Background(), id, UnlockMaterial{})
+				if err != nil {
+					t.Fatalf("restart %s: %v", id, err)
+				}
+				waitContents(t, filepath.Join(profile, "Cookies"), "retained-cookie")
+				stop(t, second)
+				waitSeq(t, store, id, 2)
+				manager.Close()
+			}
+		}
+	}
+	docker.config.ContainerDataDir = "/container/node-data"
+	docker.config.HostDataDir = "/host/node-data"
+	if got := docker.hostPath("/container/node-data/profiles/browser"); got != "/host/node-data/profiles/browser" {
+		t.Fatalf("Docker host path mapping = %q", got)
+	}
+	missing := &testContainerEngine{script: script, processes: make(map[string]*testContainer)}
+	singleDriver, err := NewDockerBackend(DockerBackendConfig{GuardRelayImage: "relay:test", WorkerImages: map[string]string{"xvnc": "worker-xvnc:test"}, ContainerEngine: missing})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = singleDriver.Start(context.Background(), BackendStartSpec{DisplayDriver: "selkies"})
+	if err == nil || err.Error() != "display driver selkies is not configured on this node" {
+		t.Fatalf("missing Docker display driver error = %v", err)
+	}
+}
+
+func TestEphemeralUnlockPassphraseAndOwnerFence(t *testing.T) {
+	root := t.TempDir()
+	store, err := sqlstore.OpenNodeStore(filepath.Join(root, "node"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	_, signerKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault, err := capsule.GenerateVaultKey("enc-v1", "A-long-valid-passphrase-2026")
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateVault := append([]byte(nil), vault.PrivateKey...)
+	vault.PublicOnly()
+	if err := store.CreateBrowser("ephemeral", 1); err != nil {
+		t.Fatal(err)
+	}
+	fingerprint, err := json.Marshal(FingerprintConfig{
+		Seed: 71, Persona: fptemplates.DeriveRoundPersona("ephemeral", "chromix", "round", ""),
+		Region: fptemplates.BuiltinRegions()[0], Display: fptemplates.BuiltinDisplays()[0],
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateBrowserConfig("ephemeral", func(config *sqlstore.BrowserConfig) error {
+		config.Engine = "chromix"
+		config.DisplayDriver = "selkies"
+		config.CacheMode = "ephemeral_cache"
+		config.LeasePolicy = "offline_autonomous"
+		config.FingerprintJSON = string(fingerprint)
+		config.ResinJSON = "{\"sequence\":1,\"active\":true,\"round_id\":\"round\"}"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	engineRoot := filepath.Join(root, "engines")
+	if err := os.MkdirAll(engineRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\nmkdir -p \"$BP_PROFILE_DIR\"\nif [ ! -f \"$BP_PROFILE_DIR/Cookies\" ]; then printf 'ephemeral-cookie' > \"$BP_PROFILE_DIR/Cookies\"; fi\ntrap 'exit 0' INT TERM\nwhile :; do sleep 0.05; done\n"
+	if err := os.WriteFile(filepath.Join(engineRoot, "browser.sh"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	backend, err := NewNativeBackend(NativeBackendConfig{EngineRoot: engineRoot, SelkiesCommand: displayCommand(), XvncCommand: displayCommand()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := NewManager(ManagerConfig{
+		Signer: capsule.Signer{SigKeyID: "sig-v1", PrivateKey: signerKey}, VaultPub: vault, EncKeyID: "enc-v1",
+		Store: store, Backend: backend, EngineRoot: engineRoot, ProfileRoot: filepath.Join(root, "profiles"),
+		RuntimeRoot: filepath.Join(root, "runtime"), CapsulesDir: filepath.Join(root, "capsules"),
+		Plugins: map[string]engines.Plugin{"chromix": testPlugin{}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile := filepath.Join(root, "profiles", "ephemeral")
+	first, err := manager.Start(context.Background(), "ephemeral", UnlockMaterial{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitContents(t, filepath.Join(profile, "Cookies"), "ephemeral-cookie")
+	stop(t, first)
+	waitSeq(t, store, "ephemeral", 1)
+	if _, err := os.Stat(profile); !os.IsNotExist(err) {
+		t.Fatalf("ephemeral profile remains after sealing: %v", err)
+	}
+	header, err := manager.InspectLatestCapsuleHeader("ephemeral")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dek, err := capsule.UnwrapDEK(header, privateVault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := manager.Start(context.Background(), "ephemeral", UnlockMaterial{DEK: dek})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range dek {
+		if value != 0 {
+			t.Fatal("DEK was not cleared after opening capsule")
+		}
+	}
+	waitContents(t, filepath.Join(profile, "Cookies"), "ephemeral-cookie")
+	stop(t, second)
+	waitSeq(t, store, "ephemeral", 2)
+	third, err := manager.Start(context.Background(), "ephemeral", UnlockMaterial{Passphrase: "A-long-valid-passphrase-2026"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.ObserveEpoch("ephemeral", 2, false); err != nil {
+		t.Fatal(err)
+	}
+	stop(t, third)
+	waitSeq(t, store, "ephemeral", 3)
+	if _, err := manager.Start(context.Background(), "ephemeral", UnlockMaterial{}); !errors.Is(err, sqlstore.ErrStateConflict) {
+		t.Fatalf("start after owner fence = %v", err)
+	}
+	manager.Close()
+}
+
+func TestWindowExitAndStrictLeaseSeal(t *testing.T) {
+	for _, policy := range []string{"offline_autonomous", "strict_lease"} {
+		t.Run(policy, func(t *testing.T) {
+			root := t.TempDir()
+			store, err := sqlstore.OpenNodeStore(filepath.Join(root, "node"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			_, signerKey, err := ed25519.GenerateKey(rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			vault, err := capsule.GenerateVaultKey("enc-v1", "A-long-valid-passphrase-2026")
+			if err != nil {
+				t.Fatal(err)
+			}
+			vault.PublicOnly()
+			if err := store.CreateBrowser("auto-exit", 1); err != nil {
+				t.Fatal(err)
+			}
+			fingerprint, _ := json.Marshal(FingerprintConfig{Seed: 19, Persona: fptemplates.DeriveRoundPersona("auto-exit", "chromix", "round", ""), Region: fptemplates.BuiltinRegions()[0], Display: fptemplates.BuiltinDisplays()[0]})
+			if err := store.UpdateBrowserConfig("auto-exit", func(config *sqlstore.BrowserConfig) error {
+				config.Engine = "chromix"
+				config.DisplayDriver = "selkies"
+				config.CacheMode = "local_cached"
+				config.LeasePolicy = policy
+				config.FingerprintJSON = string(fingerprint)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			engineRoot := filepath.Join(root, "engines")
+			if err := os.MkdirAll(engineRoot, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			browserTail := "sleep 0.15\n"
+			if policy == "strict_lease" {
+				browserTail = "trap 'exit 0' INT TERM\nwhile :; do sleep 0.05; done\n"
+			}
+			browserScript := "#!/bin/sh\nmkdir -p \"$BP_PROFILE_DIR\"\nprintf cookie > \"$BP_PROFILE_DIR/Cookies\"\n" + browserTail
+			if err := os.WriteFile(filepath.Join(engineRoot, "browser.sh"), []byte(browserScript), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			backend, err := NewNativeBackend(NativeBackendConfig{EngineRoot: engineRoot, SelkiesCommand: displayCommand(), XvncCommand: displayCommand()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ttl := time.Second
+			if policy == "strict_lease" {
+				ttl = 200 * time.Millisecond
+			}
+			manager, err := NewManager(ManagerConfig{
+				Signer: capsule.Signer{SigKeyID: "sig-v1", PrivateKey: signerKey}, VaultPub: vault, EncKeyID: "enc-v1",
+				Store: store, Backend: backend, EngineRoot: engineRoot, ProfileRoot: filepath.Join(root, "profiles"),
+				RuntimeRoot: filepath.Join(root, "runtime"), CapsulesDir: filepath.Join(root, "capsules"), LeaseTTL: ttl,
+				Plugins: map[string]engines.Plugin{"chromix": testPlugin{}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := manager.Start(context.Background(), "auto-exit", UnlockMaterial{}); err != nil {
+				t.Fatal(err)
+			}
+			waitSeq(t, store, "auto-exit", 1)
+			manager.Close()
+		})
+	}
+}
+
+func displayCommand() CommandConfig {
+	return CommandConfig{Executable: "/bin/sh", Args: []string{"-c", "trap 'exit 0' INT TERM; while :; do sleep 0.05; done"}}
+}
+func stop(t *testing.T, handle InstanceHandle) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := handle.RequestGracefulStop(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+func waitContents(t *testing.T, path, want string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		got, err := os.ReadFile(path)
+		if err == nil && string(got) == want {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	got, err := os.ReadFile(path)
+	t.Fatalf("wait %s: got %q, %v", path, got, err)
+}
+func waitSeq(t *testing.T, store *sqlstore.NodeStore, id string, want uint64) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		state, err := store.LoadBrowser(id)
+		if err == nil && state.StateSeq >= want {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	state, err := store.LoadBrowser(id)
+	t.Fatalf("state sequence %d, want %d: %v", state.StateSeq, want, err)
+}
+
+type testContainerEngine struct {
+	mu         sync.Mutex
+	next       int
+	script     string
+	processes  map[string]*testContainer
+	workers    []ContainerSpec
+	containers []ContainerSpec
+}
+type testContainer struct {
+	info ContainerInfo
+	cmd  *exec.Cmd
+	once sync.Once
+	done chan struct{}
+	err  error
+}
+
+func (e *testContainerEngine) CreateNetwork(_ context.Context, _ string, internal bool) error {
+	if !internal {
+		return errors.New("network must be internal")
+	}
+	return nil
+}
+func (*testContainerEngine) RemoveNetwork(context.Context, string) error { return nil }
+func (e *testContainerEngine) Run(_ context.Context, spec ContainerSpec) (string, error) {
+	e.mu.Lock()
+	e.next++
+	id := fmt.Sprint(e.next)
+	e.containers = append(e.containers, spec)
+	if spec.NetworkAlias == "" {
+		e.workers = append(e.workers, spec)
+	}
+	e.mu.Unlock()
+	env := make(map[string]string)
+	for key, value := range spec.Env {
+		env[key] = value
+	}
+	for _, mount := range spec.Mounts {
+		if mount.Target == "/profile" {
+			env["BP_PROFILE_DIR"] = mount.Source
+		}
+	}
+	script := e.script
+	if spec.NetworkAlias != "" {
+		script = "trap 'exit 0' TERM INT; while :; do sleep 0.05; done"
+	}
+	cmd := exec.Command("/bin/sh", "-c", script)
+	cmd.Env = envSlice(env)
+	if err := cmd.Start(); err != nil {
+		return "", err
+	}
+	container := &testContainer{info: ContainerInfo{ID: id, Name: spec.Name, Labels: spec.Labels}, cmd: cmd, done: make(chan struct{})}
+	e.mu.Lock()
+	e.processes[id] = container
+	e.mu.Unlock()
+	return id, nil
+}
+func (e *testContainerEngine) Signal(_ context.Context, id, _ string) error {
+	e.mu.Lock()
+	container := e.processes[id]
+	e.mu.Unlock()
+	if container == nil {
+		return os.ErrNotExist
+	}
+	return container.cmd.Process.Signal(os.Interrupt)
+}
+func (e *testContainerEngine) Wait(ctx context.Context, id string) error {
+	e.mu.Lock()
+	container := e.processes[id]
+	e.mu.Unlock()
+	if container == nil {
+		return os.ErrNotExist
+	}
+	container.once.Do(func() { go func() { container.err = container.cmd.Wait(); close(container.done) }() })
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-container.done:
+		return container.err
+	}
+}
+func (e *testContainerEngine) Remove(_ context.Context, id string) error {
+	e.mu.Lock()
+	delete(e.processes, id)
+	e.mu.Unlock()
+	return nil
+}
+func (e *testContainerEngine) List(context.Context, string, string) ([]ContainerInfo, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var result []ContainerInfo
+	for _, container := range e.processes {
+		result = append(result, container.info)
+	}
+	return result, nil
+}
+func assertWorkerSpec(t *testing.T, e *testContainerEngine, id string) {
+	t.Helper()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, spec := range e.workers {
+		if spec.Labels[BrowserIDLabel] != id {
+			continue
+		}
+		wantImage := "worker-xvnc:test"
+		if strings.Contains(id, "-selkies-") {
+			wantImage = "worker-selkies:test"
+		}
+		if spec.Image != wantImage || spec.Privileged || !spec.NoNewPrivileges || spec.Network != "bp-v3-"+id+"-net" ||
+			len(spec.ExtraNetworks) != 0 || spec.NetworkAlias != "" || strings.Join(spec.CapDrop, ",") != "NET_ADMIN,NET_RAW" || spec.ShmSizeBytes != 512<<20 {
+			t.Fatalf("unsafe worker spec: %#v", spec)
+		}
+		if len(spec.Mounts) != 3 || spec.Env["USER_DATA_DIR"] != "/profile/engine-data" ||
+			spec.Env["BP_PROFILE_DIR"] != "/profile" || spec.Env["BP_ENGINE_ROOT"] != "/engines" ||
+			spec.Env["DISPLAY_SOCKET"] != "/run/bp-display/view.sock" || spec.Env["SELKIES_VIEW_SOCKET"] != "/run/bp-display/view.sock" ||
+			spec.Env["PULSE_SERVER"] != "unix:/run/bp-display/pulse.sock" {
+			t.Fatalf("worker environment or mounts = %#v", spec)
+		}
+		for _, value := range spec.Env {
+			if strings.Contains(value, "relay-user") || strings.Contains(value, "relay-password") {
+				t.Fatal("proxy credentials leaked into worker environment")
+			}
+		}
+		for _, mount := range spec.Mounts {
+			if strings.Contains(mount.Source, "docker.sock") || strings.Contains(mount.Target, "docker.sock") {
+				t.Fatal("docker.sock mounted")
+			}
+			if mount.Target == "/engines" && !mount.ReadOnly {
+				t.Fatal("engine mount is not read-only")
+			}
+			if mount.Target == "/profile" || mount.Target == "/run/bp-display" || mount.Target == "/engines" {
+				if mount.Source == "" {
+					t.Fatalf("empty source for worker mount %s", mount.Target)
+				}
+			}
+			if mount.Target == "/run/bp-display" && mount.Source == "" {
+				t.Fatal("display socket directory is not mounted")
+			}
+			if mount.Target == "/run/bp-control" {
+				t.Fatal("relay control directory is mounted into worker")
+			}
+		}
+		e.assertRelaySpecLocked(t, id)
+		return
+	}
+	t.Fatalf("worker spec missing for %s", id)
+}
+
+func (e *testContainerEngine) assertRelaySpecLocked(t *testing.T, browserID string) {
+	t.Helper()
+	for _, spec := range e.containers {
+		if spec.Name != "bp-v3-"+browserID+"-relay" {
+			continue
+		}
+		if spec.Image != "relay:test" || spec.Network != "bridge" || strings.Join(spec.ExtraNetworks, ",") != "bp-v3-"+browserID+"-net" ||
+			spec.NetworkAlias != "profile-relay" || len(spec.Mounts) != 1 || spec.Mounts[0].Target != "/run/bp-control" ||
+			spec.Env["BP_RELAY_LISTEN"] != "0.0.0.0:1080" {
+			t.Fatalf("relay spec = %#v", spec)
+		}
+		return
+	}
+	t.Fatalf("relay spec missing for %s", browserID)
+}
+
+func TestNativeBackendAcceptsOneDriverAndRejectsMissingDriverAtStart(t *testing.T) {
+	backend, err := NewNativeBackend(NativeBackendConfig{EngineRoot: t.TempDir(), XvncCommand: displayCommand()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := backend.AvailableDisplayDrivers(); len(got) != 1 || got[0] != "xvnc" {
+		t.Fatalf("available drivers = %v", got)
+	}
+	_, err = backend.Start(context.Background(), BackendStartSpec{DisplayDriver: "selkies"})
+	if err == nil || err.Error() != "display driver selkies is not configured on this node" {
+		t.Fatalf("missing display driver error = %v", err)
+	}
+}
+
+func TestManagerReconcilesStaleRunningStateOnStartup(t *testing.T) {
+	root := t.TempDir()
+	store, err := sqlstore.OpenNodeStore(filepath.Join(root, "node"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	_, signerKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault, err := capsule.GenerateVaultKey("enc-v1", "A-long-valid-passphrase-2026")
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault.PublicOnly()
+	if err := store.CreateBrowser("stale-running", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.MarkStart("stale-running"); err != nil {
+		t.Fatal(err)
+	}
+	backend, err := NewNativeBackend(NativeBackendConfig{EngineRoot: filepath.Join(root, "engines"), XvncCommand: displayCommand()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := NewManager(ManagerConfig{
+		Signer: capsule.Signer{SigKeyID: "sig-v1", PrivateKey: signerKey}, VaultPub: vault, EncKeyID: "enc-v1",
+		Store: store, Backend: backend, EngineRoot: filepath.Join(root, "engines"), ProfileRoot: filepath.Join(root, "profiles"),
+		RuntimeRoot: filepath.Join(root, "runtime"), CapsulesDir: filepath.Join(root, "capsules"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	record, err := store.LoadBrowser("stale-running")
+	if err != nil || record.RunState != "stopped" {
+		t.Fatalf("reconciled run_state = %q, err = %v", record.RunState, err)
+	}
+}
