@@ -1078,14 +1078,22 @@
     const installURL = root.dataset.installUrl || '';
     const cancelURL = root.dataset.cancelUrl || '';
     const deleteURL = root.dataset.deleteUrl || '';
+    const checkUpdatesURL = root.dataset.checkUpdatesUrl || '';
     const csrf = root.dataset.csrf || '';
     const online = root.dataset.online === '1';
     const cards = [...root.querySelectorAll('[data-engine-card]')];
+    const checkBtn = root.querySelector('[data-check-updates-btn]');
+    const checkStatusEl = root.querySelector('[data-check-updates-status]');
     const tablePanel = document.querySelector('[data-engine-table-panel]');
     const tableWrap = tablePanel?.querySelector('[data-engine-table-wrap]');
     const countEl = tablePanel?.querySelector('[data-engine-count]');
     let pollTimer = null;
     let lastEnginesSig = '';
+    const latestUpstream = new Map();
+    const installedVersions = new Map();
+    cards.forEach(card => {
+      if (card.dataset.installedVersion) installedVersions.set(card.dataset.engineCard, card.dataset.installedVersion);
+    });
 
     const fmtBytes = bytes => {
       const n = Number(bytes) || 0;
@@ -1268,18 +1276,77 @@
       pollTimer = setInterval(fetchStatus, 1000);
     };
 
+    const renderUpstreamUpdate = (card, activeJob) => {
+      const eng = card.dataset.engineCard;
+      const bar = card.querySelector('[data-engine-update-bar]');
+      const textEl = card.querySelector('[data-update-text]');
+      const linkEl = card.querySelector('[data-update-link]');
+      const upgradeBtn = card.querySelector('[data-upgrade-btn]');
+      const upgradeLabel = card.querySelector('[data-upgrade-btn-label]');
+      const rel = latestUpstream.get(eng);
+      if (!bar || !rel) return;
+
+      bar.hidden = false;
+      bar.classList.remove('is-available', 'is-latest', 'is-error');
+      if (linkEl) {
+        linkEl.hidden = !rel.release_url;
+        if (rel.release_url) linkEl.href = rel.release_url;
+      }
+      if (rel.error) {
+        bar.classList.add('is-error');
+        if (textEl) textEl.textContent = `检查上游失败：${rel.error}`;
+        if (upgradeBtn) upgradeBtn.hidden = true;
+        return;
+      }
+
+      const installedVer = installedVersions.get(eng) || '';
+      const defaultVer = card.dataset.defaultVersion || '';
+      const sizeHint = rel.size_bytes > 0 ? `（约 ${fmtBytes(rel.size_bytes)}）` : '';
+
+      if (installedVer && installedVer === rel.version) {
+        bar.classList.add('is-latest');
+        if (textEl) textEl.textContent = `上游最新 v${rel.version} · 当前已是最新`;
+        if (upgradeBtn) upgradeBtn.hidden = true;
+        return;
+      }
+
+      if (!installedVer && rel.version === defaultVer) {
+        bar.classList.add('is-latest');
+        if (textEl) textEl.textContent = `上游最新 v${rel.version}${sizeHint}（与下方一键安装一致）`;
+        if (upgradeBtn) upgradeBtn.hidden = true;
+        return;
+      }
+
+      bar.classList.add('is-available');
+      if (textEl) {
+        textEl.textContent = installedVer
+          ? `发现上游新版 v${rel.version}${sizeHint}（当前 ${installedVer}）`
+          : `发现上游新版 v${rel.version}${sizeHint}`;
+      }
+      if (upgradeBtn) {
+        upgradeBtn.hidden = false;
+        upgradeBtn.disabled = !online || !!activeJob?.active;
+      }
+      if (upgradeLabel) {
+        upgradeLabel.textContent = installedVer ? `一键升级至 v${rel.version}` : `安装新版 v${rel.version}`;
+      }
+    };
+
     const applyStatus = payload => {
       if (!payload) return;
-      if (Array.isArray(payload.engines)) renderEngineTable(payload.engines);
-      const verByEngine = new Map();
-      (payload.engines || []).forEach(e => verByEngine.set(e.engine, e.version || '已安装'));
+      if (Array.isArray(payload.engines)) {
+        renderEngineTable(payload.engines);
+        installedVersions.clear();
+        payload.engines.forEach(e => installedVersions.set(e.engine, e.version || '已安装'));
+      }
       const jobs = payload.jobs || {};
       let anyActive = false;
       cards.forEach(card => {
         const eng = card.dataset.engineCard;
         const job = jobs[eng];
         if (job?.active) anyActive = true;
-        renderJob(card, job, verByEngine.get(eng));
+        renderJob(card, job, installedVersions.get(eng));
+        renderUpstreamUpdate(card, job);
       });
       if (anyActive) startPolling();
       else stopPolling();
@@ -1294,42 +1361,110 @@
       } catch {}
     };
 
+    const submitInstall = async (card, params) => {
+      if (!installURL || !online) return;
+      const errEl = card.querySelector('[data-prog-error]');
+      const box = card.querySelector('[data-engine-progress]');
+      try {
+        const resp = await fetch(installURL, {
+          method: 'POST',
+          headers: { Accept: 'application/json', 'X-Requested-With': 'fetch', 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: params.toString()
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          if (box) box.hidden = false;
+          if (errEl) {
+            errEl.hidden = false;
+            errEl.textContent = data.error || `启动安装失败（HTTP ${resp.status}）`;
+          }
+          return;
+        }
+        renderJob(card, data, installedVersions.get(card.dataset.engineCard) || '');
+        renderUpstreamUpdate(card, data);
+        startPolling();
+        fetchStatus();
+      } catch (err) {
+        if (box) box.hidden = false;
+        if (errEl) {
+          errEl.hidden = false;
+          errEl.textContent = `网络请求失败：${err?.message || err}`;
+        }
+      }
+    };
+
+    const checkUpdates = async () => {
+      if (!checkUpdatesURL || !checkBtn) return;
+      checkBtn.disabled = true;
+      if (checkStatusEl) {
+        checkStatusEl.hidden = false;
+        checkStatusEl.textContent = '正在查询上游 GitHub Releases…';
+      }
+      try {
+        const resp = await fetch(`${checkUpdatesURL}?force=1`, { headers: { Accept: 'application/json' }, cache: 'no-store' });
+        const payload = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          if (checkStatusEl) checkStatusEl.textContent = payload.error || `检查失败（HTTP ${resp.status}）`;
+          return;
+        }
+        const releases = payload.releases || {};
+        let updates = 0;
+        let failures = 0;
+        cards.forEach(card => {
+          const eng = card.dataset.engineCard;
+          const rel = releases[eng];
+          if (!rel) return;
+          latestUpstream.set(eng, rel);
+          if (rel.error) {
+            failures++;
+          } else {
+            const installedVer = installedVersions.get(eng) || '';
+            const defaultVer = card.dataset.defaultVersion || '';
+            if ((installedVer && installedVer !== rel.version) || (!installedVer && rel.version !== defaultVer)) {
+              updates++;
+            }
+          }
+          renderUpstreamUpdate(card, null);
+        });
+        if (checkStatusEl) {
+          if (failures > 0 && updates === 0) checkStatusEl.textContent = `部分上游查询失败（${failures} 项）`;
+          else if (updates > 0) checkStatusEl.textContent = `发现 ${updates} 个上游新版本`;
+          else checkStatusEl.textContent = '已核验上游：当前均为最新';
+        }
+      } catch (err) {
+        if (checkStatusEl) checkStatusEl.textContent = `检查上游失败：${err?.message || err}`;
+      } finally {
+        checkBtn.disabled = false;
+      }
+    };
+
+    checkBtn?.addEventListener('click', checkUpdates);
+
     cards.forEach(card => {
       const eng = card.dataset.engineCard;
       const form = card.querySelector('[data-engine-form]');
       const cancelBtn = card.querySelector('[data-engine-cancel-btn]');
-      const errEl = card.querySelector('[data-prog-error]');
-      const box = card.querySelector('[data-engine-progress]');
+      const upgradeBtn = card.querySelector('[data-upgrade-btn]');
 
       form?.addEventListener('submit', async e => {
         if (!installURL || !online) return;
         e.preventDefault();
-        const body = new URLSearchParams(new FormData(form));
-        try {
-          const resp = await fetch(installURL, {
-            method: 'POST',
-            headers: { Accept: 'application/json', 'X-Requested-With': 'fetch', 'Content-Type': 'application/x-www-form-urlencoded' },
-            body: body.toString()
-          });
-          const data = await resp.json().catch(() => ({}));
-          if (!resp.ok) {
-            if (box) box.hidden = false;
-            if (errEl) {
-              errEl.hidden = false;
-              errEl.textContent = data.error || `启动安装失败（HTTP ${resp.status}）`;
-            }
-            return;
-          }
-          renderJob(card, data, '');
-          startPolling();
-          fetchStatus();
-        } catch (err) {
-          if (box) box.hidden = false;
-          if (errEl) {
-            errEl.hidden = false;
-            errEl.textContent = `网络请求失败：${err?.message || err}`;
-          }
-        }
+        await submitInstall(card, new URLSearchParams(new FormData(form)));
+      });
+
+      upgradeBtn?.addEventListener('click', async () => {
+        const rel = latestUpstream.get(eng);
+        if (!rel || rel.error || !rel.url) return;
+        const proxyInput = form?.querySelector('input[name="proxy_url"]');
+        const params = new URLSearchParams({
+          csrf,
+          engine: eng,
+          version: rel.version || '',
+          url: rel.url,
+          sha256: rel.sha256 || ''
+        });
+        if (proxyInput?.value.trim()) params.set('proxy_url', proxyInput.value.trim());
+        await submitInstall(card, params);
       });
 
       cancelBtn?.addEventListener('click', async () => {

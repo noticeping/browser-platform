@@ -2,7 +2,7 @@
 
 ## 一、支持引擎与最新预编译契约（`v3.0`）
 
-`v3.0` 采用纯 Go `engines.Plugin` 接口直接驱动社区上游预编译反检测内核（彻底移除历史 Python 启动包装层），并在管理中心 `/nodes/<id>/engines` 提供「在线一键安装（内置上游基线 + SHA-256 校验 + 自定义源/代理 + 4 阶段实时进度）/ 手动登记本地目录」双子 Tab 远控安装能力：
+`v3.0` 采用纯 Go `engines.Plugin` 接口直接驱动社区上游预编译反检测内核（彻底移除历史 Python 启动包装层），并在管理中心 `/nodes/<id>/engines` 提供「在线一键安装（内置上游基线 + 检查上游 GitHub Releases 更新与一键升级 + SHA-256 校验 + 自定义源/代理 + 4 阶段实时进度）/ 手动登记本地目录」双子 Tab 远控安装能力：
 
 1. **当前基线上游预编译内核版本**：
    - **`Chromix`（`xiaozhou26/Chromix v157.0.8103.78`，Chromium 157）**：上游预编译 `.zip` 解压至 `<dir>/engines/chromix/`（含 `chrome` 与随包 `fonts/fonts.conf.template`），同步提供 Linux / macOS / Windows（`x64` + `arm64`）六平台包。

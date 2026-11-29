@@ -16,6 +16,7 @@ import (
 
 	"browser-platform/v3/internal/backupsink"
 	"browser-platform/v3/internal/capsule"
+	"browser-platform/v3/internal/engines"
 	"browser-platform/v3/internal/osutil"
 	"browser-platform/v3/internal/sqlstore"
 	"browser-platform/v3/internal/uikit"
@@ -31,6 +32,7 @@ type Config struct {
 	Now                     func() time.Time
 	CredBrokerURL           string
 	CredBrokerToken         string
+	UpstreamAPIBase         string
 }
 
 type centerSession struct {
@@ -81,6 +83,7 @@ type Server struct {
 	oauthSigningKey   [32]byte
 	proxyMetaMu       sync.Mutex
 	credBroker        *CredBrokerClient
+	upstreamChecker   *engines.UpstreamChecker
 }
 
 func New(cfg Config) (*Server, error) {
@@ -131,7 +134,8 @@ func New(cfg Config) (*Server, error) {
 		tunnelClients: make(map[string]*http.Client), centerViews: make(map[string]map[string]context.CancelFunc),
 		pendingTOTPSetups: make(map[string]pendingTOTPSetup),
 		pendingLogins:     make(map[string]pendingLogin), loginFailures: make(map[string][]time.Time),
-		oauthCodes: make(map[string]oauthAuthorizationCode),
+		oauthCodes:      make(map[string]oauthAuthorizationCode),
+		upstreamChecker: engines.NewUpstreamChecker(cfg.UpstreamAPIBase, 15*time.Minute),
 	}
 	if err := s.loadOAuthSigningKey(); err != nil {
 		s.Close()

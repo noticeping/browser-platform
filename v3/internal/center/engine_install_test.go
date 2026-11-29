@@ -15,7 +15,77 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"browser-platform/v3/internal/engines"
 )
+
+func TestNodeEngineCheckUpdatesEndpoint(t *testing.T) {
+	mockGitHub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/xiaozhou26/Chromix/releases":
+			_, _ = fmt.Fprint(w, `[{"tag_name":"v158.0.1","draft":false,"assets":[{"name":"chromix-linux-x64.zip","browser_download_url":"https://example.invalid/chromix.zip","digest":"sha256:ABCDEF","size":123}]}]`)
+		case "/repos/daijro/camoufox/releases":
+			_, _ = fmt.Fprint(w, `[{"tag_name":"v159.0-beta.44","draft":false,"prerelease":true,"assets":[{"name":"camoufox-159.0-beta.44-lin.x86_64.zip","browser_download_url":"https://example.invalid/camoufox.zip","digest":"SHA256:123ABC","size":456}]}]`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(mockGitHub.Close)
+
+	now := time.Now().Truncate(time.Second)
+	panel := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	service, err := New(Config{
+		Dir: filepath.Join(t.TempDir(), "center"), PanelOrigin: panel.URL,
+		AdminPassword: "center-test-password", RecoveryPassphrase: "recovery test passphrase 123",
+		AllowLoopbackCertHeader: true, Now: func() time.Time { return now }, UpstreamAPIBase: mockGitHub.URL,
+	})
+	if err != nil {
+		panel.Close()
+		t.Fatal(err)
+	}
+	panel.Config.Handler = service
+	test := &centerTest{server: service, http: panel, client: panel.Client(), now: now}
+	t.Cleanup(func() {
+		panel.Close()
+		if err := service.Close(); err != nil {
+			t.Errorf("close center: %v", err)
+		}
+	})
+
+	enrollment := test.enroll(t, "node-engine-updates", "")
+	client, _ := test.login(t)
+	response, err := client.Get(test.http.URL + "/nodes/" + enrollment.NodeID + "/engines/check-updates?force=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("GET check-updates status = %d", response.StatusCode)
+	}
+	if response.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("Cache-Control = %q", response.Header.Get("Cache-Control"))
+	}
+	var result struct {
+		GOOS      string                             `json:"goos"`
+		GOARCH    string                             `json:"goarch"`
+		CheckedAt int64                              `json:"checked_at"`
+		Releases  map[string]engines.UpstreamRelease `json:"releases"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
+		t.Fatal(err)
+	}
+	if result.GOOS != "linux" || result.GOARCH != "amd64" || result.CheckedAt == 0 {
+		t.Fatalf("platform/checked_at = %#v", result)
+	}
+	chromix := result.Releases["chromix"]
+	if chromix.Version != "158.0.1" || chromix.URL != "https://example.invalid/chromix.zip" || chromix.SHA256 != "abcdef" || chromix.Error != "" {
+		t.Fatalf("chromix release = %#v", chromix)
+	}
+	camoufox := result.Releases["camoufox"]
+	if camoufox.Version != "159.0-beta.44" || camoufox.URL != "https://example.invalid/camoufox.zip" || camoufox.SHA256 != "123abc" || camoufox.Error != "" {
+		t.Fatalf("camoufox release = %#v", camoufox)
+	}
+}
 
 func TestNodeEngineInstallOverMTLSTunnel(t *testing.T) {
 	test := newCenterTest(t)

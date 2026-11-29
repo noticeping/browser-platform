@@ -105,12 +105,51 @@ func (s *Server) handlePageGet(w http.ResponseWriter, r *http.Request, sessionID
 			s.nodeEngineInstallStatus(w, r, parts[1])
 			return
 		}
+		if len(parts) == 4 && parts[0] == "nodes" && parts[2] == "engines" && parts[3] == "check-updates" {
+			if !validIdentity(parts[1]) {
+				http.NotFound(w, r)
+				return
+			}
+			s.nodeEngineCheckUpdates(w, r, parts[1])
+			return
+		}
 		if len(parts) == 3 && parts[0] == "nodes" && parts[2] == "engines" && validIdentity(parts[1]) {
 			s.renderNodeEngines(w, r, parts[1], csrf, flash)
 			return
 		}
 		http.NotFound(w, r)
 	}
+}
+
+func (s *Server) nodeEngineCheckUpdates(w http.ResponseWriter, r *http.Request, nodeID string) {
+	node, err := s.store.GetNode(nodeID)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	summary := s.nodeSummary(node, 0)
+	goos := r.URL.Query().Get("goos")
+	if goos == "" {
+		goos = summary.GOOS
+	}
+	if goos == "" {
+		goos = "linux"
+	}
+	goarch := r.URL.Query().Get("goarch")
+	if goarch == "" {
+		goarch = summary.GOARCH
+	}
+	if goarch == "" {
+		goarch = "amd64"
+	}
+	releases := s.upstreamChecker.Check(r.Context(), goos, goarch, r.URL.Query().Get("force") == "1")
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, struct {
+		GOOS      string                             `json:"goos"`
+		GOARCH    string                             `json:"goarch"`
+		CheckedAt int64                              `json:"checked_at"`
+		Releases  map[string]engines.UpstreamRelease `json:"releases"`
+	}{GOOS: goos, GOARCH: goarch, CheckedAt: s.now().Unix(), Releases: releases})
 }
 
 func (s *Server) pageMeta(csrf, nav, title, subtitle, refresh string, flash centerSession, stats []uikit.StatCard) PageMeta {

@@ -214,6 +214,7 @@ sleep 1 && "$BP_ROOT/bin/bp-node" enroll \
 - **方式 1：在线一键安装（推荐）**
   - 内置上游预编译基线清单（`xiaozhou26/Chromix v157.0.8103.78` 约 247 MB 与 `daijro/camoufox v159.0-beta.43` 约 1.25 GB），按节点架构自动匹配对应 `.zip` 包；
   - 点击 **一键安装** 后，节点自动完成「下载（含速率与 ETA）→ SHA-256 校验 → 安全解压与原子替换 → 自动写入 `node.db` 登记」，支持随时取消；
+  - 点击右上角 **检查上游更新** 可实时查询 `xiaozhou26/Chromix` 与 `daijro/camoufox` 最新 Release 与 SHA-256，发现新版后直接点 **一键升级至新版**（可选配 `BP_GITHUB_TOKEN` 环境变量提升中心查询限额）；
   - 国内或内网环境可在卡片内展开 **自定义下载源 / 代理** 填写镜像加速 URL 或 `http://`/`socks5://` 代理。
 - **方式 2：手动登记本地目录（离线兜底）**
   - 手动将上游预编译 `Chromix` / `Camoufox` 解压至 `<节点数据目录>/engines/<chromix|camoufox>/`，切换至 **手动登记本地目录** Tab 填写版本与路径登记即可。

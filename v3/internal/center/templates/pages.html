@@ -1339,6 +1339,7 @@
   data-install-url="/nodes/{{.Node.ID}}/engines/install"
   data-cancel-url="/nodes/{{.Node.ID}}/engines/install/cancel"
   data-delete-url="/nodes/{{.Node.ID}}/engines/delete"
+  data-check-updates-url="/nodes/{{.Node.ID}}/engines/check-updates"
   data-csrf="{{.CSRF}}"
   data-online="{{if .Online}}1{{else}}0{{end}}"
   data-has-active="{{if .HasActiveInstall}}1{{else}}0{{end}}">
@@ -1347,13 +1348,17 @@
       <h2>在线一键安装上游预编译内核</h2>
       <p>中心经反向 <code>mTLS</code> 通知节点自动下载 <code>.zip</code>、校验 SHA-256、安全解压至引擎目录并自动登记入库；亦可在卡片内自定义镜像源或下载代理。</p>
     </div>
+    <div class="panel-heading-actions">
+      <span class="field-help" data-check-updates-status hidden></span>
+      <button type="button" class="btn-quiet btn-sm" data-check-updates-btn>{{icon "refresh"}}<span>检查上游更新</span></button>
+    </div>
   </div>
   <div class="panel-body">
     {{if .Catalog}}
     <div class="engine-install-grid">
       {{range .Catalog}}
       {{$installedVer := index $.InstalledVersions .Engine}}
-      <div class="engine-install-card" data-engine-card="{{.Engine}}" data-default-version="{{.Version}}" data-approx-bytes="{{.ApproxBytes}}">
+      <div class="engine-install-card" data-engine-card="{{.Engine}}" data-default-version="{{.Version}}" data-installed-version="{{$installedVer}}" data-approx-bytes="{{.ApproxBytes}}">
         <div class="eng-card-head">
           <div>
             <strong>{{.Label}}</strong>
@@ -1367,6 +1372,14 @@
             </div>
           </div>
           <span class="badge {{if $installedVer}}success{{end}}" data-engine-installed-badge>{{if $installedVer}}已安装 {{$installedVer}}{{else}}未安装{{end}}</span>
+        </div>
+
+        <div class="eng-update-bar" data-engine-update-bar hidden>
+          <div class="eng-update-info">
+            <span data-update-text></span>
+            <a class="eng-update-link" data-update-link href="#" target="_blank" rel="noopener noreferrer" hidden>Release ↗</a>
+          </div>
+          <button type="button" class="btn-primary btn-sm" data-upgrade-btn hidden>{{icon "download"}}<span data-upgrade-btn-label>一键升级</span></button>
         </div>
 
         <div class="eng-prog-box" data-engine-progress hidden>
