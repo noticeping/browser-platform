@@ -22,7 +22,7 @@
 - **三轴正交解耦部署（运行形态 × 显示驱动 × 浏览器内核）**
   - **运行形态**：`docker`（DooD 兄弟容器，Tier 1 内核防漏）、`aio`（单容器一体包，适配 Linux / macOS / Windows 桌面容器）、`native`（宿主机原生进程，显式区分非 Root 单目录与原生 Root 自定义目录）。
   - **显示驱动**：`xvnc`（TigerVNC / noVNC，极简轻量，支持双向文本/图片剪贴板与中文 IME 桥接）与正版上游 **`selkies 2.2.1`**（WebCodecs H.264/VP9/AV1 高清串流 + 隔离 PulseAudio 音频 + 文件传输）。
-  - **外置内核**：纯 Go 插件直驱官方预编译 **`Chromix`（Chromium 157）** 与 **`Camoufox`（Firefox 159）**。
+  - **外置内核**：纯 Go 插件直驱社区上游预编译 **`Chromix`（`xiaozhou26/Chromix` · Chromium 157）** 与 **`Camoufox`（`daijro/camoufox` · Firefox 159）**，支持在管理中心一键远程下载、SHA-256 校验、解压并自动登记。
 - **指纹一致性、代理池与健康体检**
   - 12 国地区 / 6 档显示内置模板 + 中心自定义模板库；结构化加密代理池支持直连 / SOCKS5 / HTTP CONNECT、Resin 粘性多账号轮转（`account_round`）与离线 GeoIP MMDB 核验；内置 FP5 实时 JS 指纹体检与漂移告警。
 - **单写租约、在线搬家与失联复活**

@@ -1272,15 +1272,15 @@
 
 {{define "node-engines-body"}}
 {{if not .Online}}
-<div class="notice warning" role="alert">节点当前反向 mTLS 通道离线，无法实时读写节点引擎目录；请待节点重新上线后刷新。</div>
+<div class="notice warning" role="alert">节点当前反向 mTLS 通道离线，无法实时读写或在线安装节点引擎；请待节点重新上线后刷新。</div>
 {{end}}
 {{if .LoadError}}
 <div class="notice danger" role="alert">{{.LoadError}}</div>
 {{end}}
-<section class="panel">
+<section class="panel" data-engine-table-panel>
   <div class="panel-heading">
     <div>
-      <h2>节点已登记内核引擎 <span class="count-pill">{{len .Engines}}</span></h2>
+      <h2>节点已登记内核引擎 <span class="count-pill" data-engine-count>{{len .Engines}}</span></h2>
       <p>目标平台：<code class="mono">{{if .GOOS}}{{.GOOS}}/{{.GOARCH}}{{else}}待上报{{end}}</code>{{if .EngineRoot}} · 引擎根目录：<code class="mono">{{.EngineRoot}}</code>{{end}}</p>
     </div>
     <div class="panel-heading-actions">
@@ -1293,6 +1293,7 @@
       <a class="button btn-quiet btn-sm" href="/nodes">← 返回节点管理</a>
     </div>
   </div>
+  <div data-engine-table-wrap>
   {{if .Engines}}
   <div class="table-wrap">
     <table class="data-table">
@@ -1321,39 +1322,147 @@
     </table>
   </div>
   {{else}}
-  <div class="empty-state"><strong>该节点尚未登记任何引擎</strong><p>在下方登记宿主机已解压的 Chromix 或 Camoufox 引擎目录后即可生效。</p></div>
+  <div class="empty-state"><strong>该节点尚未登记任何引擎</strong><p>可在下方「在线一键安装」拉取上游预编译内核，或在「手动登记本地目录」挂载宿主机已有目录。</p></div>
   {{end}}
+  </div>
 </section>
 
-<section class="panel">
+<div class="section-tabs" data-tab-group="node-engines-tabs" role="tablist">
+  <button type="button" class="section-tab active" data-tab-target="online" role="tab" aria-selected="true">在线一键安装</button>
+  <button type="button" class="section-tab" data-tab-target="manual" role="tab" aria-selected="false">手动登记本地目录</button>
+</div>
+
+<section class="panel tab-pane" data-tab-pane="node-engines-tabs" data-pane-name="online"
+  data-engine-installer
+  data-node-id="{{.Node.ID}}"
+  data-status-url="/nodes/{{.Node.ID}}/engines/install-status"
+  data-install-url="/nodes/{{.Node.ID}}/engines/install"
+  data-cancel-url="/nodes/{{.Node.ID}}/engines/install/cancel"
+  data-delete-url="/nodes/{{.Node.ID}}/engines/delete"
+  data-csrf="{{.CSRF}}"
+  data-online="{{if .Online}}1{{else}}0{{end}}"
+  data-has-active="{{if .HasActiveInstall}}1{{else}}0{{end}}">
   <div class="panel-heading">
     <div>
-      <h2>登记 / 更新节点引擎</h2>
-      <p>通过反向 mTLS 通道直接写入该节点 <code>node.db</code> 引擎表（默认目录留空时自动拼接节点引擎根目录）。</p>
+      <h2>在线一键安装上游预编译内核</h2>
+      <p>中心经反向 <code>mTLS</code> 通知节点自动下载 <code>.zip</code>、校验 SHA-256、安全解压至引擎目录并自动登记入库；亦可在卡片内自定义镜像源或下载代理。</p>
+    </div>
+  </div>
+  <div class="panel-body">
+    {{if .Catalog}}
+    <div class="engine-install-grid">
+      {{range .Catalog}}
+      {{$installedVer := index $.InstalledVersions .Engine}}
+      <div class="engine-install-card" data-engine-card="{{.Engine}}" data-default-version="{{.Version}}" data-approx-bytes="{{.ApproxBytes}}">
+        <div class="eng-card-head">
+          <div>
+            <strong>{{.Label}}</strong>
+            <div class="eng-card-sub">
+              <span class="spec-tag">{{.Upstream}}</span>
+              <span class="mono">v{{.Version}}</span>
+              <span class="meta-sep">·</span>
+              <span class="mono">{{.GOOS}}/{{.GOARCH}}</span>
+              <span class="meta-sep">·</span>
+              <span class="mono" data-approx-text></span>
+            </div>
+          </div>
+          <span class="badge {{if $installedVer}}success{{end}}" data-engine-installed-badge>{{if $installedVer}}已安装 {{$installedVer}}{{else}}未安装{{end}}</span>
+        </div>
+
+        <div class="eng-prog-box" data-engine-progress hidden>
+          <div class="eng-prog-head">
+            <span class="badge info" data-prog-badge>准备中</span>
+            <span class="eng-prog-metrics mono" data-prog-metrics></span>
+          </div>
+          <div class="eng-prog-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-prog-track>
+            <div class="eng-prog-bar" data-prog-bar style="width:0%"></div>
+          </div>
+          <div class="eng-steps">
+            <span class="eng-step" data-step="downloading">① 下载</span>
+            <span class="eng-step" data-step="verifying">② SHA-256</span>
+            <span class="eng-step" data-step="extracting">③ 解压部署</span>
+            <span class="eng-step" data-step="registering">④ 自动登记</span>
+          </div>
+          <div class="eng-prog-error" data-prog-error hidden></div>
+        </div>
+
+        <form class="stack-form eng-install-form" method="post" action="/nodes/{{$.Node.ID}}/engines/install" data-engine-form="{{.Engine}}">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <input type="hidden" name="engine" value="{{.Engine}}">
+          <details class="eng-custom-details">
+            <summary>自定义下载源 / 代理（留空则拉取内置上游基线并强制校验 SHA-256）</summary>
+            <div class="eng-custom-body stack-form">
+              <label>
+                <span>自定义 <code>.zip</code> 下载地址（支持加速镜像或同协议兼容新版）</span>
+                <input type="url" class="mono" name="url" placeholder="{{.URL}}">
+              </label>
+              <div class="form-two-col">
+                <label>
+                  <span>版本号（自定义源时建议填写）</span>
+                  <input type="text" class="mono" name="version" placeholder="{{.Version}}">
+                </label>
+                <label>
+                  <span>SHA-256（自定义源可选，留空跳过校验）</span>
+                  <input type="text" class="mono" name="sha256" placeholder="64 位十六进制 SHA-256">
+                </label>
+              </div>
+              <label>
+                <span>下载代理（可选，支持 <code>http://</code> / <code>socks5://</code>）</span>
+                <input type="url" class="mono" name="proxy_url" placeholder="例如：http://127.0.0.1:7890 或 socks5://127.0.0.1:1080">
+              </label>
+            </div>
+          </details>
+          <div class="eng-card-actions">
+            <button type="submit" class="btn-primary" data-engine-install-btn{{if not $.Online}} disabled{{end}}>{{icon "download"}}<span data-install-btn-label>{{if $installedVer}}重新安装 / 更新{{else}}一键安装{{end}}</span></button>
+            <button type="button" class="btn-danger" data-engine-cancel-btn hidden>取消安装</button>
+          </div>
+        </form>
+      </div>
+      {{end}}
+    </div>
+    {{else}}
+    <div class="empty-state"><strong>当前节点架构暂无内置预编译清单</strong><p>请切换至「手动登记本地目录」或待节点上报有效架构（linux/amd64、linux/arm64）。</p></div>
+    {{end}}
+  </div>
+</section>
+
+<section class="panel tab-pane" data-tab-pane="node-engines-tabs" data-pane-name="manual" hidden>
+  <div class="panel-heading">
+    <div>
+      <h2>手动登记本地引擎目录</h2>
+      <p>适用于离线环境或已在宿主机手动解压好内核的场景；通过反向 <code>mTLS</code> 通道直接写入该节点 <code>node.db</code> 引擎表。</p>
     </div>
   </div>
   <div class="panel-body">
     <form class="stack-form" method="post" action="/nodes/{{.Node.ID}}/engines">
       <input type="hidden" name="csrf" value="{{.CSRF}}">
       <div class="form-two-col">
-        <label>内核引擎
+        <label>
+          <span>内核引擎</span>
           <select name="engine">
             <option value="chromix">chromix (Chromium 防指纹内核)</option>
             <option value="camoufox">camoufox (Firefox 隐私内核)</option>
           </select>
         </label>
-        <label>版本号<input type="text" name="version" placeholder="例如：157.0.8103.78 或 159.0-beta.43" required></label>
+        <label>
+          <span>版本号</span>
+          <input type="text" name="version" placeholder="例如：157.0.8103.78 或 159.0-beta.43" required>
+        </label>
       </div>
       <div class="form-two-col">
-        <label>目标系统 / 架构
+        <label>
+          <span>目标系统 / 架构</span>
           <div class="form-two-col">
             <input type="text" name="goos" value="{{if .GOOS}}{{.GOOS}}{{else}}linux{{end}}" placeholder="linux">
             <input type="text" name="goarch" value="{{if .GOARCH}}{{.GOARCH}}{{else}}amd64{{end}}" placeholder="amd64">
           </div>
         </label>
-        <label>节点安装目录（留空则自动按根目录 + 引擎名）<input type="text" name="install_dir" placeholder="{{if .EngineRoot}}{{.EngineRoot}}/chromix{{else}}/opt/bp-v3/engines/chromix{{end}}"></label>
+        <label>
+          <span>节点安装目录（留空则自动按根目录 + 引擎名）</span>
+          <input type="text" name="install_dir" placeholder="{{if .EngineRoot}}{{.EngineRoot}}/chromix{{else}}/opt/bp-v3/engines/chromix{{end}}">
+        </label>
       </div>
-      <div class="form-actions"><button type="submit" class="btn-primary"{{if not .Online}} disabled{{end}}>{{icon "plus"}}登记并下发节点</button></div>
+      <div class="form-actions"><button type="submit" class="btn-primary"{{if not .Online}} disabled{{end}}>{{icon "plus"}}登记到节点</button></div>
     </form>
   </div>
 </section>

@@ -1071,4 +1071,286 @@
     nodeSel.addEventListener('change', syncCaps);
     syncCaps();
   });
+
+  // 13. Center Node Online Engine Installer & Live Progress ([data-engine-installer])
+  document.querySelectorAll('[data-engine-installer]').forEach(root => {
+    const statusURL = root.dataset.statusUrl || '';
+    const installURL = root.dataset.installUrl || '';
+    const cancelURL = root.dataset.cancelUrl || '';
+    const deleteURL = root.dataset.deleteUrl || '';
+    const csrf = root.dataset.csrf || '';
+    const online = root.dataset.online === '1';
+    const cards = [...root.querySelectorAll('[data-engine-card]')];
+    const tablePanel = document.querySelector('[data-engine-table-panel]');
+    const tableWrap = tablePanel?.querySelector('[data-engine-table-wrap]');
+    const countEl = tablePanel?.querySelector('[data-engine-count]');
+    let pollTimer = null;
+    let lastEnginesSig = '';
+
+    const fmtBytes = bytes => {
+      const n = Number(bytes) || 0;
+      if (n >= 1073741824) return `${(n / 1073741824).toFixed(2)} GB`;
+      if (n >= 1048576) return `${(n / 1048576).toFixed(1)} MB`;
+      if (n >= 1024) return `${(n / 1024).toFixed(0)} KB`;
+      return `${n} B`;
+    };
+    const fmtETA = sec => {
+      if (!Number.isFinite(sec) || sec <= 0) return '';
+      if (sec < 60) return `剩余 ${Math.ceil(sec)}s`;
+      const m = Math.floor(sec / 60);
+      const s = Math.ceil(sec % 60);
+      return `剩余 ${m}m${s < 10 ? '0' : ''}${s}s`;
+    };
+    const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const fmtTime = ts => {
+      if (!ts) return '—';
+      const d = new Date(ts * 1000);
+      const pad = n => String(n).padStart(2, '0');
+      return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+    };
+
+    cards.forEach(card => {
+      const approxEl = card.querySelector('[data-approx-text]');
+      const approxBytes = Number(card.dataset.approxBytes || 0);
+      if (approxEl && approxBytes > 0) approxEl.textContent = `约 ${fmtBytes(approxBytes)}`;
+    });
+
+    const stageOrder = ['downloading', 'verifying', 'extracting', 'registering'];
+    const stageLabels = {
+      downloading: '下载中',
+      verifying: '校验 SHA-256',
+      extracting: '解压部署中',
+      registering: '自动登记中',
+      done: '安装完成',
+      failed: '安装失败',
+      cancelled: '已取消'
+    };
+
+    const renderEngineTable = engines => {
+      if (!Array.isArray(engines)) return;
+      const sig = JSON.stringify(engines.map(e => [e.engine, e.version, e.goos, e.goarch, e.install_dir, e.installed_at]));
+      if (sig === lastEnginesSig) return;
+      lastEnginesSig = sig;
+      if (countEl) countEl.textContent = String(engines.length);
+      if (tableWrap) {
+        if (!engines.length) {
+          tableWrap.innerHTML = '<div class="empty-state"><strong>该节点尚未登记任何引擎</strong><p>可在下方「在线一键安装」拉取上游预编译内核，或在「手动登记本地目录」挂载宿主机已有目录。</p></div>';
+        } else {
+          const rows = engines.map(rec => `<tr>
+            <td><span class="badge">${esc(rec.engine)}</span></td>
+            <td class="mono">${esc(rec.version)}</td>
+            <td class="mono">${esc(rec.goos)}/${esc(rec.goarch)}</td>
+            <td class="mono">${esc(rec.install_dir)}</td>
+            <td class="mono">${esc(fmtTime(rec.installed_at))}</td>
+            <td><form method="post" action="${esc(deleteURL)}" style="margin:0">
+              <input type="hidden" name="csrf" value="${esc(csrf)}">
+              <input type="hidden" name="engine" value="${esc(rec.engine)}">
+              <input type="hidden" name="version" value="${esc(rec.version)}">
+              <input type="hidden" name="goos" value="${esc(rec.goos)}">
+              <input type="hidden" name="goarch" value="${esc(rec.goarch)}">
+              <button type="submit" class="btn-danger btn-sm"${online ? '' : ' disabled'}>移除登记</button>
+            </form></td>
+          </tr>`).join('');
+          tableWrap.innerHTML = `<div class="table-wrap"><table class="data-table"><thead><tr><th>引擎</th><th>版本</th><th>架构</th><th>安装目录</th><th>登记时间</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+        }
+      }
+      const verByEngine = new Map();
+      engines.forEach(rec => verByEngine.set(rec.engine, rec.version || '已安装'));
+      cards.forEach(card => {
+        const eng = card.dataset.engineCard;
+        const ver = verByEngine.get(eng);
+        const badge = card.querySelector('[data-engine-installed-badge]');
+        if (badge) {
+          badge.className = ver ? 'badge success' : 'badge';
+          badge.textContent = ver ? `已安装 ${ver}` : '未安装';
+        }
+      });
+    };
+
+    const renderJob = (card, job, installedVer) => {
+      const box = card.querySelector('[data-engine-progress]');
+      const badge = card.querySelector('[data-prog-badge]');
+      const metrics = card.querySelector('[data-prog-metrics]');
+      const track = card.querySelector('[data-prog-track]');
+      const bar = card.querySelector('[data-prog-bar]');
+      const errEl = card.querySelector('[data-prog-error]');
+      const installBtn = card.querySelector('[data-engine-install-btn]');
+      const installLabel = card.querySelector('[data-install-btn-label]');
+      const cancelBtn = card.querySelector('[data-engine-cancel-btn]');
+      const stepEls = [...card.querySelectorAll('[data-step]')];
+
+      if (!job || !job.stage) {
+        if (box) box.hidden = true;
+        if (cancelBtn) cancelBtn.hidden = true;
+        if (installBtn) installBtn.disabled = !online;
+        if (installLabel) installLabel.textContent = installedVer ? '重新安装 / 更新' : '一键安装';
+        return;
+      }
+
+      if (box) box.hidden = false;
+      const stage = job.stage;
+      const pct = Math.max(0, Math.min(100, Number(job.percent) || 0));
+      if (track) track.setAttribute('aria-valuenow', String(pct));
+      if (bar) {
+        bar.style.width = `${stage === 'done' ? 100 : pct}%`;
+        bar.className = 'eng-prog-bar'
+          + (stage === 'done' ? ' is-done' : '')
+          + (stage === 'failed' ? ' is-failed' : '')
+          + (stage === 'cancelled' ? ' is-cancelled' : '');
+      }
+      if (badge) {
+        const tone = stage === 'done' ? 'success' : (stage === 'failed' ? 'danger' : (stage === 'cancelled' ? '' : 'info'));
+        badge.className = tone ? `badge ${tone}` : 'badge';
+        const suffix = (stage === 'downloading' || stage === 'extracting') ? ` · ${pct}%` : '';
+        badge.textContent = (stageLabels[stage] || stage) + suffix;
+      }
+      if (metrics) {
+        if (stage === 'downloading') {
+          const parts = [job.total_bytes > 0 ? `${fmtBytes(job.downloaded_bytes)} / ${fmtBytes(job.total_bytes)}` : fmtBytes(job.downloaded_bytes)];
+          if (job.speed_bps > 0) parts.push(`${fmtBytes(job.speed_bps)}/s`);
+          if (job.speed_bps > 0 && job.total_bytes > job.downloaded_bytes) {
+            const eta = fmtETA((job.total_bytes - job.downloaded_bytes) / job.speed_bps);
+            if (eta) parts.push(eta);
+          }
+          metrics.textContent = parts.join(' · ');
+        } else if (stage === 'verifying') {
+          metrics.textContent = '正在核验压缩包 SHA-256…';
+        } else if (stage === 'extracting') {
+          const files = job.total_files > 0 ? `${job.extracted_files}/${job.total_files} 文件` : `${job.extracted_files} 文件`;
+          metrics.textContent = `${files} · ${fmtBytes(job.extracted_bytes)}`;
+        } else if (stage === 'registering') {
+          metrics.textContent = '写入 node.db 并同步中心…';
+        } else if (stage === 'done') {
+          metrics.textContent = job.sha256_verified ? `v${job.version} · SHA-256 已校验` : `v${job.version} · 已完成登记`;
+        } else {
+          metrics.textContent = '';
+        }
+      }
+
+      const activeIdx = stageOrder.indexOf(stage);
+      stepEls.forEach((el, idx) => {
+        el.classList.remove('is-active', 'is-done', 'is-failed');
+        if (stage === 'done') {
+          el.classList.add('is-done');
+        } else if (stage === 'failed') {
+          if (idx === Math.max(0, activeIdx)) el.classList.add('is-failed');
+        } else if (activeIdx >= 0) {
+          if (idx < activeIdx) el.classList.add('is-done');
+          if (idx === activeIdx) el.classList.add('is-active');
+        }
+      });
+
+      if (errEl) {
+        const msg = job.error || '';
+        errEl.hidden = !msg;
+        errEl.textContent = msg;
+      }
+      if (installBtn) installBtn.disabled = !online || !!job.active;
+      if (installLabel) {
+        if (job.active) installLabel.textContent = '安装中…';
+        else if (stage === 'failed') installLabel.textContent = '重试安装';
+        else installLabel.textContent = installedVer ? '重新安装 / 更新' : '一键安装';
+      }
+      if (cancelBtn) {
+        cancelBtn.hidden = !job.active;
+        cancelBtn.disabled = !job.active;
+      }
+    };
+
+    const stopPolling = () => {
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    };
+    const startPolling = () => {
+      if (pollTimer || !statusURL || !online) return;
+      pollTimer = setInterval(fetchStatus, 1000);
+    };
+
+    const applyStatus = payload => {
+      if (!payload) return;
+      if (Array.isArray(payload.engines)) renderEngineTable(payload.engines);
+      const verByEngine = new Map();
+      (payload.engines || []).forEach(e => verByEngine.set(e.engine, e.version || '已安装'));
+      const jobs = payload.jobs || {};
+      let anyActive = false;
+      cards.forEach(card => {
+        const eng = card.dataset.engineCard;
+        const job = jobs[eng];
+        if (job?.active) anyActive = true;
+        renderJob(card, job, verByEngine.get(eng));
+      });
+      if (anyActive) startPolling();
+      else stopPolling();
+    };
+
+    const fetchStatus = async () => {
+      if (!statusURL || !online) return;
+      try {
+        const resp = await fetch(statusURL, { headers: { Accept: 'application/json' }, cache: 'no-store' });
+        if (!resp.ok) return;
+        applyStatus(await resp.json());
+      } catch {}
+    };
+
+    cards.forEach(card => {
+      const eng = card.dataset.engineCard;
+      const form = card.querySelector('[data-engine-form]');
+      const cancelBtn = card.querySelector('[data-engine-cancel-btn]');
+      const errEl = card.querySelector('[data-prog-error]');
+      const box = card.querySelector('[data-engine-progress]');
+
+      form?.addEventListener('submit', async e => {
+        if (!installURL || !online) return;
+        e.preventDefault();
+        const body = new URLSearchParams(new FormData(form));
+        try {
+          const resp = await fetch(installURL, {
+            method: 'POST',
+            headers: { Accept: 'application/json', 'X-Requested-With': 'fetch', 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: body.toString()
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) {
+            if (box) box.hidden = false;
+            if (errEl) {
+              errEl.hidden = false;
+              errEl.textContent = data.error || `启动安装失败（HTTP ${resp.status}）`;
+            }
+            return;
+          }
+          renderJob(card, data, '');
+          startPolling();
+          fetchStatus();
+        } catch (err) {
+          if (box) box.hidden = false;
+          if (errEl) {
+            errEl.hidden = false;
+            errEl.textContent = `网络请求失败：${err?.message || err}`;
+          }
+        }
+      });
+
+      cancelBtn?.addEventListener('click', async () => {
+        if (!cancelURL || !online) return;
+        cancelBtn.disabled = true;
+        const body = new URLSearchParams({ csrf, engine: eng });
+        try {
+          await fetch(cancelURL, {
+            method: 'POST',
+            headers: { Accept: 'application/json', 'X-Requested-With': 'fetch', 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: body.toString()
+          });
+        } finally {
+          fetchStatus();
+        }
+      });
+    });
+
+    if (online) {
+      fetchStatus();
+      if (root.dataset.hasActive === '1') startPolling();
+    }
+  });
 })();

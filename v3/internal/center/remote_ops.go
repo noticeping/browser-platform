@@ -13,9 +13,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"browser-platform/v3/internal/backupsink"
 	"browser-platform/v3/internal/capsule"
+	"browser-platform/v3/internal/engines"
 	"browser-platform/v3/internal/sqlstore"
 )
 
@@ -35,6 +37,23 @@ type NodeEnginesResponse struct {
 	GOARCH     string                  `json:"goarch"`
 	EngineRoot string                  `json:"engine_root"`
 	Engines    []sqlstore.EngineRecord `json:"engines"`
+}
+
+type NodeEngineInstallStatusResponse struct {
+	GOOS       string                             `json:"goos"`
+	GOARCH     string                             `json:"goarch"`
+	EngineRoot string                             `json:"engine_root"`
+	Catalog    []engines.CatalogEntry             `json:"catalog"`
+	Jobs       map[string]engines.InstallProgress `json:"jobs"`
+	Engines    []sqlstore.EngineRecord            `json:"engines"`
+}
+
+type nodeRemoteHTTPError struct {
+	StatusCode int
+}
+
+func (e nodeRemoteHTTPError) Error() string {
+	return fmt.Sprintf("node request returned HTTP %d", e.StatusCode)
 }
 
 func (s *Server) GetCenterBackupConfig() CenterBackupConfig {
@@ -145,6 +164,63 @@ func (s *Server) ListNodeEngines(ctx context.Context, nodeID string) (NodeEngine
 	var result NodeEnginesResponse
 	err = json.NewDecoder(response.Body).Decode(&result)
 	return result, err
+}
+
+func (s *Server) GetNodeEngineInstallStatus(ctx context.Context, nodeID string) (NodeEngineInstallStatusResponse, error) {
+	response, err := s.nodeTunnelRequest(ctx, nodeID, http.MethodGet, "/_center/engines/install-status", nil, nil)
+	if err != nil {
+		return NodeEngineInstallStatusResponse{}, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return NodeEngineInstallStatusResponse{}, fmt.Errorf("node engine install status returned HTTP %d", response.StatusCode)
+	}
+	var result NodeEngineInstallStatusResponse
+	err = json.NewDecoder(response.Body).Decode(&result)
+	return result, err
+}
+
+func (s *Server) StartNodeEngineInstall(ctx context.Context, nodeID string, req engines.InstallRequest) (engines.InstallProgress, int, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return engines.InstallProgress{}, 0, err
+	}
+	response, err := s.nodeTunnelRequest(ctx, nodeID, http.MethodPost, "/_center/engines/install", bytes.NewReader(body), jsonHeader())
+	if err != nil {
+		return engines.InstallProgress{}, 0, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
+		msg := strings.TrimSpace(string(raw))
+		if msg == "" {
+			msg = fmt.Sprintf("node engine install returned HTTP %d", response.StatusCode)
+		}
+		return engines.InstallProgress{}, response.StatusCode, errors.New(msg)
+	}
+	var progress engines.InstallProgress
+	err = json.NewDecoder(response.Body).Decode(&progress)
+	return progress, response.StatusCode, err
+}
+
+func (s *Server) CancelNodeEngineInstall(ctx context.Context, nodeID, engine string) (engines.InstallProgress, error) {
+	body, err := json.Marshal(struct {
+		Engine string `json:"engine"`
+	}{engine})
+	if err != nil {
+		return engines.InstallProgress{}, err
+	}
+	response, err := s.nodeTunnelRequest(ctx, nodeID, http.MethodPost, "/_center/engines/install/cancel", bytes.NewReader(body), jsonHeader())
+	if err != nil {
+		return engines.InstallProgress{}, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return engines.InstallProgress{}, nodeRemoteHTTPError{StatusCode: response.StatusCode}
+	}
+	var progress engines.InstallProgress
+	err = json.NewDecoder(response.Body).Decode(&progress)
+	return progress, err
 }
 
 type nodeEngineRequestBody struct {

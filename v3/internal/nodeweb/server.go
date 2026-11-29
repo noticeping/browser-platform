@@ -94,6 +94,7 @@ type Server struct {
 	usedDirectTickets        map[string]int64
 	directCredMeta           map[string]directViewerCred
 	idleCheckInterval        time.Duration
+	engineInstaller          *engines.Installer
 }
 
 type persistedIdentity struct {
@@ -300,6 +301,17 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	server.tunnelMCPToken = tunnelMCPToken
+	server.engineInstaller = engines.NewInstaller(cfg.EngineRoot, func(ctx context.Context, req engines.InstallRequest, installDir string) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := store.SaveEngine(sqlstore.EngineRecord{Engine: req.Engine, Version: req.Version, GOOS: req.GOOS,
+			GOARCH: req.GOARCH, InstallDir: installDir, InstalledAt: time.Now().Unix()}); err != nil {
+			return err
+		}
+		server.notifyCenterSync()
+		return nil
+	})
 	mcp, err := mcpserver.New(mcpserver.Config{PanelOrigin: cfg.PanelOrigin, ListenPort: cfg.ListenPort,
 		Store: store, Tokens: nodeMCPTokenValidator{store: store, tunnelToken: tunnelMCPToken}, Targets: mcpTargets{server: server},
 		Instances: mcpController{server: server}})
@@ -476,6 +488,7 @@ func (s *Server) Close() error {
 	close(s.stopSync)
 	s.mu.Unlock()
 	s.syncCancel()
+	s.engineInstaller.Close()
 	s.closeCenterTunnels()
 	s.manager.Close()
 	s.syncWG.Wait()

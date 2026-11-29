@@ -6,6 +6,7 @@ import (
 	"html/template"
 	"net/http"
 
+	"browser-platform/v3/internal/engines"
 	"browser-platform/v3/internal/fptemplates"
 	"browser-platform/v3/internal/noderuntime"
 	"browser-platform/v3/internal/sqlstore"
@@ -256,14 +257,18 @@ type NodeEngineRowView struct {
 }
 
 type NodeEnginesPageView struct {
-	CSRF       string
-	Node       NodeSummaryRow
-	Online     bool
-	LoadError  string
-	GOOS       string
-	GOARCH     string
-	EngineRoot string
-	Engines    []NodeEngineRowView
+	CSRF              string
+	Node              NodeSummaryRow
+	Online            bool
+	LoadError         string
+	GOOS              string
+	GOARCH            string
+	EngineRoot        string
+	Engines           []NodeEngineRowView
+	Catalog           []engines.CatalogEntry
+	InstallJobs       map[string]engines.InstallProgress
+	HasActiveInstall  bool
+	InstalledVersions map[string]string
 }
 
 type CommandLogRowView struct {

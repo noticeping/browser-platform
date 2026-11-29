@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"browser-platform/v3/internal/capsule"
+	"browser-platform/v3/internal/engines"
 	"browser-platform/v3/internal/fptemplates"
 	"browser-platform/v3/internal/noderuntime"
 	"browser-platform/v3/internal/sqlstore"
@@ -100,6 +101,10 @@ func (s *Server) handlePageGet(w http.ResponseWriter, r *http.Request, sessionID
 			return
 		}
 		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+		if len(parts) == 4 && parts[0] == "nodes" && parts[2] == "engines" && parts[3] == "install-status" && validIdentity(parts[1]) {
+			s.nodeEngineInstallStatus(w, r, parts[1])
+			return
+		}
 		if len(parts) == 3 && parts[0] == "nodes" && parts[2] == "engines" && validIdentity(parts[1]) {
 			s.renderNodeEngines(w, r, parts[1], csrf, flash)
 			return
@@ -776,17 +781,30 @@ func (s *Server) renderNodeEngines(w http.ResponseWriter, r *http.Request, nodeI
 		return
 	}
 	summary := s.nodeSummary(node, 0)
-	view := NodeEnginesPageView{CSRF: csrf, Node: summary, Online: s.HasNodeTunnel(nodeID), GOOS: summary.GOOS, GOARCH: summary.GOARCH}
+	view := NodeEnginesPageView{CSRF: csrf, Node: summary, Online: s.HasNodeTunnel(nodeID), GOOS: summary.GOOS, GOARCH: summary.GOARCH,
+		Catalog: engines.CatalogForPlatform(summary.GOOS, summary.GOARCH), InstalledVersions: make(map[string]string),
+		InstallJobs: make(map[string]engines.InstallProgress)}
+	for _, installed := range summary.InstalledEngines {
+		view.InstalledVersions[installed.Engine] = installed.Version
+	}
 	if view.Online {
-		resp, listErr := s.ListNodeEngines(r.Context(), nodeID)
+		resp, listErr := s.GetNodeEngineInstallStatus(r.Context(), nodeID)
 		if listErr != nil {
-			view.LoadError = "读取节点引擎目录失败：" + listErr.Error()
+			view.LoadError = "读取节点引擎安装状态失败：" + listErr.Error()
 		}
 		if listErr == nil {
 			view.GOOS = resp.GOOS
 			view.GOARCH = resp.GOARCH
 			view.EngineRoot = resp.EngineRoot
+			view.Catalog = resp.Catalog
+			view.InstallJobs = resp.Jobs
+			for _, job := range view.InstallJobs {
+				if job.Active {
+					view.HasActiveInstall = true
+				}
+			}
 			for _, rec := range resp.Engines {
+				view.InstalledVersions[rec.Engine] = rec.Version
 				installed := "—"
 				if rec.InstalledAt > 0 {
 					installed = time.Unix(rec.InstalledAt, 0).UTC().Format("2006-01-02 15:04")
@@ -798,10 +816,25 @@ func (s *Server) renderNodeEngines(w http.ResponseWriter, r *http.Request, nodeI
 			}
 		}
 	}
+	if !view.Online {
+		view.Catalog = engines.CatalogForPlatform(view.GOOS, view.GOARCH)
+	}
 	meta := s.pageMeta(csrf, "nodes", "节点引擎管理 · "+node.Name, "通过反向 mTLS 通道远程查看、登记或移除该节点上的浏览器引擎。", "/nodes/"+nodeID+"/engines", flash, nil)
 	if err := RenderNodeEnginesPage(w, http.StatusOK, meta, view); err != nil {
 		http.Error(w, "page render failed", http.StatusInternalServerError)
 	}
+}
+
+func (s *Server) nodeEngineInstallStatus(w http.ResponseWriter, r *http.Request, nodeID string) {
+	w.Header().Set("Cache-Control", "no-store")
+	status, err := s.GetNodeEngineInstallStatus(r.Context(), nodeID)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, struct {
+			Error string `json:"error"`
+		}{"node engine install status unavailable"})
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
 }
 
 func (s *Server) renderCommands(w http.ResponseWriter, r *http.Request, csrf string, flash centerSession) {
@@ -1723,6 +1756,14 @@ func (s *Server) handlePagePost(w http.ResponseWriter, r *http.Request, sessionI
 		s.deleteNodeEngineAction(w, r, sessionID, parts[1])
 		return
 	}
+	if len(parts) == 4 && parts[0] == "nodes" && parts[2] == "engines" && parts[3] == "install" && validIdentity(parts[1]) {
+		s.startNodeEngineInstallAction(w, r, sessionID, parts[1])
+		return
+	}
+	if len(parts) == 5 && parts[0] == "nodes" && parts[2] == "engines" && parts[3] == "install" && parts[4] == "cancel" && validIdentity(parts[1]) {
+		s.cancelNodeEngineInstallAction(w, r, sessionID, parts[1])
+		return
+	}
 	if len(parts) == 3 && parts[0] == "tokens" && parts[2] == "edit" {
 		s.editMCPTokenAction(w, r, sessionID, parts[1])
 		return
@@ -1798,6 +1839,70 @@ func (s *Server) handlePagePost(w http.ResponseWriter, r *http.Request, sessionI
 		return
 	}
 	http.NotFound(w, r)
+}
+
+func (s *Server) startNodeEngineInstallAction(w http.ResponseWriter, r *http.Request, sessionID, nodeID string) {
+	request := engines.InstallRequest{
+		Engine: strings.TrimSpace(r.FormValue("engine")), Version: strings.TrimSpace(r.FormValue("version")),
+		URL: strings.TrimSpace(r.FormValue("url")), SHA256: strings.TrimSpace(r.FormValue("sha256")),
+		ProxyURL: strings.TrimSpace(r.FormValue("proxy_url")), InstallDir: strings.TrimSpace(r.FormValue("install_dir")),
+	}
+	progress, status, err := s.StartNodeEngineInstall(r.Context(), nodeID, request)
+	if err == nil {
+		if wantsJSONResponse(r) {
+			writeJSON(w, status, progress)
+			return
+		}
+		s.setFlash(sessionID, "节点引擎安装任务已启动", "success")
+		http.Redirect(w, r, "/nodes/"+nodeID+"/engines", http.StatusSeeOther)
+		return
+	}
+	if wantsJSONResponse(r) {
+		responseStatus := http.StatusBadGateway
+		if status == http.StatusBadRequest {
+			responseStatus = http.StatusBadRequest
+		}
+		if status == http.StatusConflict {
+			responseStatus = http.StatusConflict
+		}
+		writeJSON(w, responseStatus, struct {
+			Error string `json:"error"`
+		}{err.Error()})
+		return
+	}
+	s.setFlash(sessionID, "启动节点引擎安装失败："+err.Error(), "danger")
+	http.Redirect(w, r, "/nodes/"+nodeID+"/engines", http.StatusSeeOther)
+}
+
+func (s *Server) cancelNodeEngineInstallAction(w http.ResponseWriter, r *http.Request, sessionID, nodeID string) {
+	engine := strings.TrimSpace(r.FormValue("engine"))
+	progress, err := s.CancelNodeEngineInstall(r.Context(), nodeID, engine)
+	if err == nil {
+		if wantsJSONResponse(r) {
+			writeJSON(w, http.StatusOK, progress)
+			return
+		}
+		s.setFlash(sessionID, "节点引擎安装任务已取消", "success")
+		http.Redirect(w, r, "/nodes/"+nodeID+"/engines", http.StatusSeeOther)
+		return
+	}
+	if wantsJSONResponse(r) {
+		status := http.StatusBadGateway
+		var remoteErr nodeRemoteHTTPError
+		if errors.As(err, &remoteErr) && remoteErr.StatusCode == http.StatusNotFound {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, struct {
+			Error string `json:"error"`
+		}{err.Error()})
+		return
+	}
+	s.setFlash(sessionID, "取消节点引擎安装失败："+err.Error(), "danger")
+	http.Redirect(w, r, "/nodes/"+nodeID+"/engines", http.StatusSeeOther)
+}
+
+func wantsJSONResponse(r *http.Request) bool {
+	return strings.Contains(strings.ToLower(r.Header.Get("Accept")), "application/json") || r.Header.Get("X-Requested-With") == "fetch"
 }
 
 func (s *Server) openBrowserView(w http.ResponseWriter, r *http.Request, sessionID, browserID string) {

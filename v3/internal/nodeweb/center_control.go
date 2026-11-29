@@ -25,6 +25,7 @@ import (
 	"unicode/utf8"
 
 	"browser-platform/v3/internal/capsule"
+	"browser-platform/v3/internal/engines"
 	"browser-platform/v3/internal/fptemplates"
 	"browser-platform/v3/internal/noderuntime"
 	"browser-platform/v3/internal/osutil"
@@ -80,6 +81,15 @@ func (s *Server) internalTunnelHandler() http.Handler {
 		switch r.URL.Path {
 		case "/_center/engines", "/_center/engines/delete":
 			s.centerEngines(w, r)
+			return
+		case "/_center/engines/install":
+			s.centerStartEngineInstall(w, r)
+			return
+		case "/_center/engines/install/cancel":
+			s.centerCancelEngineInstall(w, r)
+			return
+		case "/_center/engines/install-status":
+			s.centerEngineInstallStatus(w, r)
 			return
 		case "/_center/backup", "/_center/passphrase", "/_center/report-now":
 			s.centerNodeSettings(w, r)
@@ -163,6 +173,74 @@ func (s *Server) internalTunnelHandler() http.Handler {
 		default:
 			http.NotFound(w, r)
 		}
+	})
+}
+
+func (s *Server) centerStartEngineInstall(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var request engines.InstallRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&request); err != nil {
+		http.Error(w, "invalid engine install request", http.StatusBadRequest)
+		return
+	}
+	progress, err := s.engineInstaller.Start(request)
+	if errors.Is(err, engines.ErrInstallInProgress) {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeNodeJSON(w, http.StatusAccepted, progress)
+}
+
+func (s *Server) centerCancelEngineInstall(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var request struct {
+		Engine string `json:"engine"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&request); err != nil {
+		http.Error(w, "invalid engine cancellation request", http.StatusBadRequest)
+		return
+	}
+	progress, found := s.engineInstaller.Cancel(request.Engine)
+	if !found {
+		http.NotFound(w, r)
+		return
+	}
+	writeNodeJSON(w, http.StatusOK, progress)
+}
+
+func (s *Server) centerEngineInstallStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	installed, err := s.store.ListEngines()
+	if err != nil {
+		http.Error(w, "engine listing failed", http.StatusInternalServerError)
+		return
+	}
+	if installed == nil {
+		installed = []sqlstore.EngineRecord{}
+	}
+	writeNodeJSON(w, http.StatusOK, struct {
+		GOOS       string                             `json:"goos"`
+		GOARCH     string                             `json:"goarch"`
+		EngineRoot string                             `json:"engine_root"`
+		Catalog    []engines.CatalogEntry             `json:"catalog"`
+		Jobs       map[string]engines.InstallProgress `json:"jobs"`
+		Engines    []sqlstore.EngineRecord            `json:"engines"`
+	}{
+		GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, EngineRoot: s.cfg.EngineRoot,
+		Catalog: engines.CatalogForPlatform(runtime.GOOS, runtime.GOARCH), Jobs: s.engineInstaller.Status(), Engines: installed,
 	})
 }
 

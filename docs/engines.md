@@ -2,11 +2,11 @@
 
 ## 一、支持引擎与最新预编译契约（`v3.0`）
 
-`v3.0` 采用纯 Go `engines.Plugin` 接口直接驱动上游官方预编译反检测内核（彻底移除历史 Python 启动包装层）：
+`v3.0` 采用纯 Go `engines.Plugin` 接口直接驱动社区上游预编译反检测内核（彻底移除历史 Python 启动包装层），并在管理中心 `/nodes/<id>/engines` 提供「在线一键安装（内置上游基线 + SHA-256 校验 + 自定义源/代理 + 4 阶段实时进度）/ 手动登记本地目录」双子 Tab 远控安装能力：
 
-1. **当前基线预编译内核版本**：
-   - **`Chromix`（`xiaozhou26/Chromix v157.0.8103.78`，Chromium 157）**：官方预编译包解压至 `<dir>/engines/chromix/`（含 `chrome` 与随包 `fonts/fonts.conf.template`），上游同步提供 Linux / macOS / Windows（`x64` + `arm64`）六平台包。
-   - **`Camoufox`（`daijro/camoufox v159.0-beta.43`，Firefox 159）**：官方预编译包解压至 `<dir>/engines/camoufox/`（含 `camoufox`、`camoufox.cfg`、`properties.json` 与按 OS 去重分组的 `fonts/groups.json`），内置 uBlock Origin `1.75.4`，同样提供全平台预编译包。
+1. **当前基线上游预编译内核版本**：
+   - **`Chromix`（`xiaozhou26/Chromix v157.0.8103.78`，Chromium 157）**：上游预编译 `.zip` 解压至 `<dir>/engines/chromix/`（含 `chrome` 与随包 `fonts/fonts.conf.template`），同步提供 Linux / macOS / Windows（`x64` + `arm64`）六平台包。
+   - **`Camoufox`（`daijro/camoufox v159.0-beta.43`，Firefox 159）**：上游预编译 `.zip` 解压至 `<dir>/engines/camoufox/`（含 `camoufox`、`camoufox.cfg`、`properties.json` 与按 OS 去重分组的 `fonts/groups.json`），内置 uBlock Origin `1.75.4`，同样提供全平台预编译包。
 2. **原生 C++ 级启动指纹与外观契约（[engines.go](../v3/internal/engines/engines.go) + [native.go](../v3/internal/noderuntime/native.go)）**：
    - **`Chromix 157`**：通过命令行注入 `--fingerprint=<seed>`、`--fingerprint-audio-seed=<seed>`、`--fingerprint-gpu-backend=native`、`--fingerprint-pixel-noise=seeded`、`--fingerprint-color-scheme=light`（默认亮色）、离散硬件标量（CPU 核数、内存档位、存储配额）、`--fingerprint-platform`、`--fingerprint-locale`、`--fingerprint-timezone` 与屏幕尺寸；启动前在实例运行时目录自动物化随包 `FONTCONFIG_FILE`。
    - **`Camoufox 159`**：按 `2047` 字节分块注入 `CAMOU_CONFIG_1..N`（供 C++ `MaskConfig.hpp` 读取 OS 人格、区域语言、时区、硬件并发与固定视口 DPR）及强类型 JSON `CAMOU_PREFS_1..N`（供 `camoufox.cfg` 在启动阶段原子设置 SOCKS5 远程 DNS、禁 DoH `network.trr.mode=5`、`intl.locale.requested` 与 `ui.systemUsesDarkTheme=0` 清爽亮色，配合 `GTK_THEME=Adwaita` 消除旧版黑夜皮肤 1px 高度差）；启动前按 `OSPersona` 解析 `fonts/groups.json`（`lin` / `mac` / `win` 专属字体组目录）生成隔离 `FONTCONFIG_FILE`，防止跨系统字体回退泄露。
