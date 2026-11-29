@@ -148,9 +148,9 @@ curl -fsSL "https://github.com/noticeping/browser-platform/releases/latest/downl
 4. 一键复制命令，或直接下载自动生成的 `compose.yaml` / `bp-node.service`（系统级或 `systemd --user` 用户级）。
 
 <details>
-<summary>查看 DooD（Tier 1）与宿主机原生接入命令示例</summary>
+<summary>查看 3 种形态（DooD / 单容器一体包 AIO / 宿主机原生）接入中心命令示例</summary>
 
-**Docker 兄弟容器（DooD · Tier 1 · Xvnc）：**
+**1. Docker 兄弟容器（DooD · Tier 1 · Xvnc）：**
 
 ```bash
 docker run -d --name edge-node-01 --restart unless-stopped \
@@ -171,7 +171,23 @@ docker exec edge-node-01 bp-node enroll \
   --token "<一次性注册令牌>"
 ```
 
-**宿主机原生（Root · 自定义目录）：**
+**2. 单容器一体包（AIO · Tier 2 · 免 `docker.sock`，按需选 `v3-xvnc` 或 `v3-selkies`）：**
+
+```bash
+docker run -d --name edge-aio-01 --restart unless-stopped --shm-size=1g \
+  -p 127.0.0.1:17980:17980 \
+  -v ./bp-node-data:/data \
+  ghcr.io/noticeping/bp-node-aio:v3-xvnc \
+  serve --dir /data --listen 0.0.0.0:17980 --origin http://127.0.0.1:17980 --backend native
+
+docker exec edge-aio-01 bp-node enroll \
+  --dir /data --name "edge-aio-01" \
+  --center https://center.example.com \
+  --mtls-url https://center.example.com:29900 \
+  --token "<一次性注册令牌>"
+```
+
+**3. 宿主机原生（Root · 自定义目录）：**
 
 ```bash
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
@@ -179,7 +195,22 @@ sudo install -d -m 755 /opt/bp-v3/bin /var/lib/bp-node
 curl -fsSL "https://github.com/noticeping/browser-platform/releases/latest/download/bp-node-linux-${ARCH}.tar.gz" \
   | sudo tar -xz -C /opt/bp-v3/bin
 sudo /opt/bp-v3/bin/install-node.sh --display xvnc --bin-dir /opt/bp-v3/bin
-# 搭配向导下载的 bp-node.service 启用 systemd 常驻服务后执行 bp-node enroll
+# 搭配向导下载的 bp-node.service 启用 systemd 常驻服务后执行：
+/opt/bp-v3/bin/bp-node enroll --dir /var/lib/bp-node --name "edge-native-01" \
+  --center https://center.example.com --mtls-url https://center.example.com:29900 --token "<一次性注册令牌>"
+```
+
+**4. 宿主机原生（非 Root · 单目录收敛）：**
+
+```bash
+export BP_ROOT="$HOME/bp-node"
+mkdir -p "$BP_ROOT"/{bin,data,novnc,logs,tmp}
+ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
+curl -fsSL "https://github.com/noticeping/browser-platform/releases/latest/download/bp-node-linux-${ARCH}.tar.gz" \
+  | tar -xz -C "$BP_ROOT/bin"
+# 搭配向导下载的用户级 bp-node.service（systemd --user）或 nohup 启动后执行：
+"$BP_ROOT/bin/bp-node" enroll --dir "$BP_ROOT/data" --name "edge-user-01" \
+  --center https://center.example.com --mtls-url https://center.example.com:29900 --token "<一次性注册令牌>"
 ```
 
 </details>
@@ -188,7 +219,10 @@ sudo /opt/bp-v3/bin/install-node.sh --display xvnc --bin-dir /opt/bp-v3/bin
 
 ### 4. 准备浏览器内核
 
-节点入网后，将官方预编译的 `Chromix`（`v157+`）或 `Camoufox`（`v159+`）内核解压至节点数据目录 `<dir>/engines/<chromix|camoufox>/`，并在中心 **节点管理 → 引擎** 页面登记即可创建与启动浏览器实例（详见 [docs/engines.md](docs/engines.md)）。
+> 当前版本中心仅负责**远程登记元数据**（经反向 `mTLS` 写入节点 `node.db`），**不会从中心传输内核文件本体**。
+
+1. 在目标节点将官方预编译的 `Chromix`（`v157+`）或 `Camoufox`（`v159+`）解压到节点数据目录下的 `<dir>/engines/<chromix|camoufox>/`。
+2. 在中心进入 **节点管理 → 引擎**，填写引擎名、版本号与安装路径并点击「登记并下发节点」，中心即经 `mTLS` 写入该节点引擎表，随后便可创建与启动实例（详见 [docs/engines.md](docs/engines.md)）。
 
 ---
 
