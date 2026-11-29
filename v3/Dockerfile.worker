@@ -1,12 +1,12 @@
 FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS builder
-ARG TARGETARCH=amd64
+ARG TARGETARCH
 WORKDIR /src
 COPY v3/go.mod v3/go.sum ./
 RUN go mod download
 COPY v3/ ./
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/bp-worker ./cmd/bp-worker \
- && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/bp-display ./cmd/bp-display \
- && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/bp-selkies ./cmd/bp-selkies
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH:-amd64} go build -trimpath -ldflags="-s -w" -o /out/bp-worker ./cmd/bp-worker \
+ && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH:-amd64} go build -trimpath -ldflags="-s -w" -o /out/bp-display ./cmd/bp-display \
+ && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH:-amd64} go build -trimpath -ldflags="-s -w" -o /out/bp-selkies ./cmd/bp-selkies
 
 FROM debian:bookworm-slim AS browser-base
 LABEL org.opencontainers.image.source="https://github.com/noticeping/browser-platform"
@@ -47,7 +47,7 @@ ENV BP_DISPLAY_LAUNCHER=/usr/local/bin/bp-display \
 ENTRYPOINT ["/usr/local/bin/bp-worker"]
 
 FROM browser-base AS selkies
-ARG TARGETARCH=amd64
+ARG TARGETARCH
 ARG SELKIES_VERSION=2.2.1
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
@@ -63,12 +63,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     pulseaudio \
     python3 \
     xvfb \
-    && case "${TARGETARCH}" in \
+    && ARCH="${TARGETARCH:-$(dpkg --print-architecture)}" \
+    && case "${ARCH}" in \
       amd64) SELKIES_SHA="c4f3330e9774afd8975a812df4f701cd3cf5f58c7481dfbe12b4cbda49f3a753" ;; \
       arm64) SELKIES_SHA="dfa4517d5eef9ae10105360af58ca7d1c65a72c09e704554542a6e13013ab7e5" ;; \
-      *) echo "unsupported arch: ${TARGETARCH}" >&2; exit 1 ;; \
+      *) echo "unsupported arch: ${ARCH}" >&2; exit 1 ;; \
     esac \
-    && DEB_NAME="selkies-${SELKIES_VERSION}-debianbookworm-${TARGETARCH}.deb" \
+    && DEB_NAME="selkies-${SELKIES_VERSION}-debianbookworm-${ARCH}.deb" \
     && curl -fsSL -o "/tmp/${DEB_NAME}" "https://github.com/selkies-project/selkies/releases/download/${SELKIES_VERSION}/${DEB_NAME}" \
     && echo "${SELKIES_SHA}  /tmp/${DEB_NAME}" | sha256sum -c - \
     && apt-get install -y --no-install-recommends "/tmp/${DEB_NAME}" \
