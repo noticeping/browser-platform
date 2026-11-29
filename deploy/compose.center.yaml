@@ -1,0 +1,29 @@
+# Browser Platform v3.0 — 管理中心 (bp-center)
+#
+# 快速启动：
+#   mkdir -p ./bp-center-data && sudo chown 65532:65532 ./bp-center-data
+#   BP_CENTER_ORIGIN=https://center.example.com docker compose -f compose.center.yaml up -d
+#   docker compose -f compose.center.yaml logs bp-center | grep -i "Initial center administrator password"
+
+services:
+  bp-center:
+    image: ghcr.io/noticeping/bp-center:${BP_TAG:-v3}
+    container_name: ${BP_CENTER_CONTAINER:-bp-center}
+    restart: unless-stopped
+    ports:
+      - "${BP_CENTER_HTTP_BIND:-127.0.0.1:17990:17990}"
+      - "${BP_CENTER_MTLS_PORT:-29900}:29900"
+    volumes:
+      - ${BP_CENTER_DATA_DIR:-./bp-center-data}:/data
+    entrypoint:
+      - /bp-center
+    command:
+      - serve
+      - --dir
+      - /data
+      - --listen
+      - 0.0.0.0:17990
+      - --mtls-listen
+      - 0.0.0.0:29900
+      - --origin
+      - ${BP_CENTER_ORIGIN:-http://127.0.0.1:17990}

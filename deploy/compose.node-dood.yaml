@@ -1,0 +1,43 @@
+# Browser Platform v3.0 — Docker 兄弟容器节点 (DooD · Tier 1 内核级防漏隔离)
+#
+# 快速启动（默认 Xvnc；可改为 Selkies 或同时启用双驱动）：
+#   # Xvnc（默认）
+#   BP_HOST_DATA_DIR=/var/lib/bp-node docker compose -f compose.node-dood.yaml up -d
+#   # 仅 Selkies
+#   BP_HOST_DATA_DIR=/var/lib/bp-node BP_DOCKER_WORKER_IMAGE_XVNC= \
+#     BP_DOCKER_WORKER_IMAGE_SELKIES=ghcr.io/noticeping/bp-worker:v3-selkies \
+#     docker compose -f compose.node-dood.yaml up -d
+#
+# 接入管理中心：
+#   docker compose -f compose.node-dood.yaml exec bp-node bp-node enroll \
+#     --dir /data --name edge-node-01 \
+#     --center https://center.example.com \
+#     --mtls-url https://center.example.com:29900 \
+#     --token "<一次性注册令牌>"
+
+services:
+  bp-node:
+    image: ghcr.io/noticeping/bp-node:${BP_TAG:-v3}
+    container_name: ${BP_NODE_CONTAINER:-bp-node}
+    restart: unless-stopped
+    ports:
+      - "${BP_NODE_HTTP_BIND:-127.0.0.1:17980:17980}"
+    volumes:
+      - ${BP_HOST_DATA_DIR:-/var/lib/bp-node}:/data
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      BP_HOST_DATA_DIR: ${BP_HOST_DATA_DIR:-/var/lib/bp-node}
+      BP_DOCKER_RELAY_IMAGE: ghcr.io/noticeping/bp-relay:${BP_TAG:-v3}
+      BP_DOCKER_WORKER_IMAGE_XVNC: ${BP_DOCKER_WORKER_IMAGE_XVNC-ghcr.io/noticeping/bp-worker:v3-xvnc}
+      BP_DOCKER_WORKER_IMAGE_SELKIES: ${BP_DOCKER_WORKER_IMAGE_SELKIES-}
+      BP_WAIT_DISPLAY_SOCKET: "1"
+    command:
+      - serve
+      - --dir
+      - /data
+      - --listen
+      - 0.0.0.0:17980
+      - --origin
+      - ${BP_NODE_ORIGIN:-http://127.0.0.1:17980}
+      - --backend
+      - docker

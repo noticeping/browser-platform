@@ -1,0 +1,38 @@
+# Browser Platform v3.0 — 单容器一体包节点 (AIO · Tier 2 · 免 docker.sock)
+#
+# 快速启动：
+#   # Xvnc（默认）
+#   docker compose -f compose.node-aio.yaml up -d
+#   # Selkies（WebCodecs 高清 + 音频）
+#   BP_DISPLAY=selkies docker compose -f compose.node-aio.yaml up -d
+#
+# 单机自治模式查看首次初始密码：
+#   docker compose -f compose.node-aio.yaml logs bp-node | grep -i "Initial node administrator password"
+#
+# 如需接入管理中心：
+#   docker compose -f compose.node-aio.yaml exec bp-node bp-node enroll \
+#     --dir /data --name edge-aio-01 \
+#     --center https://center.example.com \
+#     --mtls-url https://center.example.com:29900 \
+#     --token "<一次性注册令牌>"
+
+services:
+  bp-node:
+    image: ghcr.io/noticeping/bp-node-aio:${BP_TAG:-v3}-${BP_DISPLAY:-xvnc}
+    container_name: ${BP_NODE_CONTAINER:-bp-node-aio}
+    restart: unless-stopped
+    shm_size: 1gb
+    ports:
+      - "${BP_NODE_HTTP_BIND:-127.0.0.1:17980:17980}"
+    volumes:
+      - ${BP_NODE_DATA_DIR:-./bp-node-data}:/data
+    command:
+      - serve
+      - --dir
+      - /data
+      - --listen
+      - 0.0.0.0:17980
+      - --origin
+      - ${BP_NODE_ORIGIN:-http://127.0.0.1:17980}
+      - --backend
+      - native

@@ -1,0 +1,230 @@
+# Browser Platform 部署指南
+
+本目录提供开箱即用的 Docker Compose 模板与全形态部署说明。
+
+## 文件清单
+
+| 文件 | 用途 | 默认隔离等级 |
+| :--- | :--- | :--- |
+| [compose.center.yaml](compose.center.yaml) | 部署统一管理中心 `bp-center` | — |
+| [compose.node-dood.yaml](compose.node-dood.yaml) | 部署 Docker 兄弟容器节点（DooD） | **Tier 1 · 内核级防漏** |
+| [compose.node-aio.yaml](compose.node-aio.yaml) | 部署单容器一体包节点（单机自治 / 接入中心通用） | Tier 2 · 应用层代理沙箱 |
+
+> **前提条件**：数据目录（`--dir` / 挂载到 `/data` 的宿主机目录）必须位于**本地磁盘文件系统**（ext4 / xfs / btrfs / apfs 等），启动时会自动拒绝 NFS / SMB / CIFS 网络盘以保障 SQLite WAL 安全。
+
+---
+
+## 一、单机最快体验（免部署中心 · AIO 单容器）
+
+无需部署管理中心，一条命令即可在 Linux / macOS（OrbStack / Docker Desktop）/ Windows（WSL2）启动完整自治节点：
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/noticeping/browser-platform/main/deploy/compose.node-aio.yaml
+
+# 启动 Xvnc 轻量版（默认）
+docker compose -f compose.node-aio.yaml up -d
+
+# 如需 Selkies 2.2.1（WebCodecs 高清串流 + 隔离音频），改用：
+# BP_DISPLAY=selkies docker compose -f compose.node-aio.yaml up -d
+
+# 查看首次生成的初始管理员密码
+docker compose -f compose.node-aio.yaml logs bp-node | grep -i "Initial node administrator password"
+```
+
+浏览器访问 `http://127.0.0.1:17980` 登录节点工作台。
+
+---
+
+## 二、部署统一管理中心（`bp-center`）
+
+全集群默认仅需为管理中心配置 **1 个 HTTPS 域名**（例如 `https://center.example.com`），并开放节点反向建链用的 TCP **`29900`** 端口；所有边缘节点均可无域名、无公网入站端口直接接入。
+
+### 方式 1：Docker Compose（推荐）
+
+`bp-center` 镜像基于 `distroless:nonroot`（容器内 UID `65532`），首次启动前先创建并授权数据目录：
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/noticeping/browser-platform/main/deploy/compose.center.yaml
+mkdir -p ./bp-center-data && sudo chown 65532:65532 ./bp-center-data
+
+BP_CENTER_ORIGIN=https://center.example.com \
+  docker compose -f compose.center.yaml up -d
+
+# 查看初始管理员密码
+docker compose -f compose.center.yaml logs bp-center | grep -i "Initial center administrator password"
+```
+
+可选环境变量（可直接写入同目录 `.env`）：
+
+| 变量 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| `BP_CENTER_ORIGIN` | `http://127.0.0.1:17990` | 中心对外访问 HTTPS 域名（务必与反代域名一致） |
+| `BP_CENTER_DATA_DIR` | `./bp-center-data` | 中心数据目录（保存 `center.db`、CA、金库胶囊） |
+| `BP_CENTER_HTTP_BIND` | `127.0.0.1:17990:17990` | 面板 HTTP 映射（前置反代时保持仅监听 `127.0.0.1`） |
+| `BP_CENTER_MTLS_PORT` | `29900` | 节点双向 mTLS 接入端口 |
+| `BP_TAG` | `v3` | 镜像标签（可固定为具体版本如 `v3.0.0`） |
+
+### 方式 2：Linux 静态二进制
+
+```bash
+ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
+sudo install -d -m 755 /opt/bp-v3/bin /var/lib/bp-center
+curl -fsSL "https://github.com/noticeping/browser-platform/releases/latest/download/bp-center-linux-${ARCH}.tar.gz" \
+  | sudo tar -xz -C /opt/bp-v3/bin
+
+/opt/bp-v3/bin/bp-center serve \
+  --dir /var/lib/bp-center \
+  --listen 127.0.0.1:17990 \
+  --mtls-listen 0.0.0.0:29900 \
+  --origin https://center.example.com
+```
+
+### 前置 HTTPS 反向代理示例（需支持 WebSocket）
+
+- **Caddy**：
+  ```caddyfile
+  center.example.com {
+      reverse_proxy 127.0.0.1:17990
+  }
+  ```
+- **Nginx**（核心片段）：
+  ```nginx
+  location / {
+      proxy_pass http://127.0.0.1:17990;
+      proxy_http_version 1.1;
+      proxy_set_header Host $host;
+      proxy_set_header X-Real-IP $remote_addr;
+      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+      proxy_set_header X-Forwarded-Proto $scheme;
+      proxy_set_header Upgrade $http_upgrade;
+      proxy_set_header Connection "upgrade";
+      proxy_read_timeout 3600s;
+  }
+  ```
+
+---
+
+## 三、接入节点到管理中心
+
+> **推荐做法**：登录管理中心后直接打开 **节点管理 → 接入新节点（`/nodes/enroll`）**，签发一次性注册令牌后选择形态与驱动，向导会自动填入你的中心地址、目录和令牌，并提供可一键下载的定制 `compose.yaml` 或 `bp-node.service`。
+
+以下为 4 种接入方式的手动 Compose / 命令参考（先在中心 `/nodes/enroll` 签发一次性 `<TOKEN>`）：
+
+### 1. Docker 兄弟容器（DooD · Tier 1 强隔离 · 生产首选）
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/noticeping/browser-platform/main/deploy/compose.node-dood.yaml
+sudo mkdir -p /var/lib/bp-node
+
+# 默认启动 Xvnc 驱动：
+BP_HOST_DATA_DIR=/var/lib/bp-node \
+  docker compose -f compose.node-dood.yaml up -d
+
+# 如仅需 Selkies 驱动：
+# BP_HOST_DATA_DIR=/var/lib/bp-node BP_DOCKER_WORKER_IMAGE_XVNC= \
+#   BP_DOCKER_WORKER_IMAGE_SELKIES=ghcr.io/noticeping/bp-worker:v3-selkies \
+#   docker compose -f compose.node-dood.yaml up -d
+
+# 如需单节点同时启用 Xvnc + Selkies 双驱动：
+# BP_HOST_DATA_DIR=/var/lib/bp-node \
+#   BP_DOCKER_WORKER_IMAGE_SELKIES=ghcr.io/noticeping/bp-worker:v3-selkies \
+#   docker compose -f compose.node-dood.yaml up -d
+
+# 执行一次性 mTLS 注册
+docker compose -f compose.node-dood.yaml exec bp-node bp-node enroll \
+  --dir /data --name "edge-node-01" \
+  --center https://center.example.com \
+  --mtls-url https://center.example.com:29900 \
+  --token "<TOKEN>"
+```
+
+### 2. 单容器一体包（AIO · Tier 2 · 免 `docker.sock`）
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/noticeping/browser-platform/main/deploy/compose.node-aio.yaml
+
+# Xvnc（默认）或 BP_DISPLAY=selkies
+docker compose -f compose.node-aio.yaml up -d
+
+docker compose -f compose.node-aio.yaml exec bp-node bp-node enroll \
+  --dir /data --name "edge-aio-01" \
+  --center https://center.example.com \
+  --mtls-url https://center.example.com:29900 \
+  --token "<TOKEN>"
+```
+
+### 3. 宿主机原生（Root · 自定义安装目录 + `systemd`）
+
+支持 Debian 12/13 与 Ubuntu 24.04（`amd64` / `arm64`），程序安装目录与数据目录可自由指定：
+
+```bash
+ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
+INSTALL_DIR=/opt/bp-v3
+DATA_DIR=/var/lib/bp-node
+DISPLAY_DRV=xvnc   # 可选 xvnc / selkies / both
+
+sudo install -d -m 755 "${INSTALL_DIR}/bin" "${DATA_DIR}"
+curl -fsSL "https://github.com/noticeping/browser-platform/releases/latest/download/bp-node-linux-${ARCH}.tar.gz" \
+  | sudo tar -xz -C "${INSTALL_DIR}/bin"
+sudo "${INSTALL_DIR}/bin/install-node.sh" --display "${DISPLAY_DRV}" --bin-dir "${INSTALL_DIR}/bin"
+
+# 将中心向导生成的 bp-node.service 安装为系统服务并启动：
+sudo install -m 644 bp-node.service /etc/systemd/system/bp-node.service
+sudo systemctl daemon-reload && sudo systemctl enable --now bp-node
+
+# 注册到中心
+sleep 1 && "${INSTALL_DIR}/bin/bp-node" enroll \
+  --dir "${DATA_DIR}" --name "edge-native-01" \
+  --center https://center.example.com \
+  --mtls-url https://center.example.com:29900 \
+  --token "<TOKEN>"
+```
+
+### 4. 宿主机原生（非 Root · 单目录收敛）
+
+无需 `sudo`，二进制、数据、日志与临时目录全部收敛于 `$BP_ROOT`：
+
+```bash
+export BP_ROOT="$HOME/bp-node"
+mkdir -p "$BP_ROOT"/{bin,data,novnc,logs,tmp} ~/.config/systemd/user
+ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
+curl -fsSL "https://github.com/noticeping/browser-platform/releases/latest/download/bp-node-linux-${ARCH}.tar.gz" \
+  | tar -xz -C "$BP_ROOT/bin"
+chmod +x "$BP_ROOT/bin/bp-node" "$BP_ROOT/bin/"bp-*
+
+# 将中心向导生成的用户级 bp-node.service 放入 ~/.config/systemd/user/ 并启动（或使用向导的 nohup 命令）：
+cp bp-node.service ~/.config/systemd/user/bp-node.service
+systemctl --user daemon-reload && systemctl --user enable --now bp-node
+
+sleep 1 && "$BP_ROOT/bin/bp-node" enroll \
+  --dir "$BP_ROOT/data" --name "edge-user-01" \
+  --center https://center.example.com \
+  --mtls-url https://center.example.com:29900 \
+  --token "<TOKEN>"
+```
+
+> 非 Root 下若需退出 SSH 后保持 `systemd --user` 常驻，需开启 linger（`loginctl enable-linger "$USER"`）或使用 `nohup` / `tmux`。若宿主机未装 `Xvnc` / 共享库且无 `sudo`，可用 `apt download <pkg> && dpkg-deb -x *.deb "$BP_ROOT/sysroot"` 解压并附加 `PATH` 与 `LD_LIBRARY_PATH`（唯一系统要求为可写 `/tmp/.X11-unix`）。
+
+---
+
+## 四、准备与登记浏览器内核
+
+> 当前版本中心仅经反向 `mTLS` 通道**远程登记引擎元数据**（写入节点 `node.db`），**不从中心推送内核文件本体**。
+
+1. 在目标节点下载官方预编译内核并解压到节点数据目录：
+   - **Chromix（Chromium 157）**：解压至 `<节点数据目录>/engines/chromix/`
+   - **Camoufox（Firefox 159）**：解压至 `<节点数据目录>/engines/camoufox/`
+2. 在中心进入 **节点管理 → 引擎**，填写引擎名称、版本号（如 `157.0.8103.78` / `159.0-beta.43`）与安装目录（留空则自动指向 `<dir>/engines/<engine>`），点击 **登记并下发节点** 即可创建与启动浏览器实例。
+
+---
+
+## 五、常用运维操作
+
+- **在线升级镜像**：
+  ```bash
+  docker compose -f compose.center.yaml pull && docker compose -f compose.center.yaml up -d
+  ```
+  *(DooD 节点升级 `bp-node` 容器时会自动热认领宿主机上仍在运行的浏览器容器，不中断会话。)*
+- **切换看屏模式（中心转发 / 节点直连）**：接入后无需重装或重新注册，随时在中心 **节点管理 → 配置** 中填写/清空节点独立直连域名并保存（开启直连时将节点的 `--origin` 改为该 HTTPS 域名并前置反代即可）。
+- **将存量节点换绑到新中心**：在新中心签发令牌后，于节点执行 `bp-node enroll --replace-center --dir <数据目录> --center <新中心> --mtls-url <新mTLS> --token <TOKEN>`。
+- **更多运维规格**：S3 / R2 异地备份、mTLS 双阶段证书轮换与 Vaultwarden `cred-broker` 接入详见 [docs/operations.md](../docs/operations.md)。
