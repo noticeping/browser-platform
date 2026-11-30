@@ -3273,10 +3273,17 @@
     <div class="panel-heading">
       <div>
         <h2>全局异地云存储（S3 / Cloudflare R2 / MinIO / 本地目录）</h2>
-        <p>由浏览器胶囊与「中心全量灾备」共同复用；中心加密保存 S3 Secret Key，并可一键统一下发给全部在线节点。</p>
+        <p>配置共享的异地存储目标，中心加密保存 S3 Secret Key，并可一键统一下发给全部在线节点。</p>
       </div>
     </div>
-    <div class="panel-body">
+    <div class="panel-body stack-form">
+      <div class="notice">
+        <div>
+          <strong>两类备份分工说明：</strong>
+          <strong>浏览器胶囊</strong>在勾选下方「下发到全部在线节点」后，随实例停机封存<strong>自动上传</strong>（路径 <code>&lt;前缀&gt;/br-*/</code>）；
+          <strong>中心全量灾备</strong>仅复用此处存储配置，默认不自动上传，需切到右侧「<strong>中心全量灾备</strong>」子页手动触发或开启定时热备（路径 <code>&lt;前缀&gt;/_center/</code>）。
+        </div>
+      </div>
       <form class="stack-form" method="post" action="/settings/backup/cloud">
         <input type="hidden" name="csrf" value="{{.CSRF}}">
         <div class="form-two-col">
@@ -3290,12 +3297,16 @@
           <label>本地归档目录（仅选本地目录时填写）<input type="text" name="local_dir" value="{{.Backup.LocalDir}}" placeholder="/mnt/backup/bp-capsules"></label>
         </div>
         <div class="form-two-col">
-          <label>S3 Endpoint URL<input type="url" name="endpoint" value="{{.Backup.Endpoint}}" placeholder="https://<account>.r2.cloudflarestorage.com"></label>
+          <label>S3 Endpoint URL
+            <input type="url" name="endpoint" value="{{.Backup.Endpoint}}" placeholder="https://<account>.r2.cloudflarestorage.com">
+            <span class="field-help">Cloudflare R2 填 <code>https://&lt;AccountID&gt;.r2.cloudflarestorage.com</code>（末尾不要带 Bucket 名），Region 填 <code>auto</code>。</span>
+          </label>
           <label>Region / Bucket
             <div class="form-two-col">
               <input type="text" name="region" value="{{.Backup.Region}}" placeholder="auto 或 us-east-1">
               <input type="text" name="bucket" value="{{.Backup.Bucket}}" placeholder="my-browser-capsules">
             </div>
+            <span class="field-help">浏览器胶囊不会自动删除远端旧版本，建议在 R2 / S3 桶按 <code>&lt;前缀&gt;/br-</code> 配置过期生命周期规则。</span>
           </label>
         </div>
         <div class="form-two-col">
@@ -3306,7 +3317,7 @@
           <label>对象路径前缀（可选）<input type="text" name="prefix" value="{{.Backup.Prefix}}" placeholder="prod/"></label>
           <label class="check-label" style="align-self:end;padding-bottom:8px">
             <input type="checkbox" name="sync_nodes" value="1" checked>
-            <span>同时下发到全部在线节点立即生效</span>
+            <span>同时下发到全部在线节点（开启浏览器胶囊自动上传）</span>
           </label>
         </div>
         <div class="form-actions"><button type="submit" class="btn-primary">{{icon "cloud"}}保存并同步云存储配置</button></div>
@@ -3377,7 +3388,7 @@
         <input type="hidden" name="csrf" value="{{.CSRF}}">
         <label class="check-label">
           <input type="checkbox" name="enabled" value="1" {{if .CenterStateBackup.Enabled}}checked{{end}}>
-          <span><strong>启用中心定时加密热备</strong>（后台仅用公钥封装，不存储明文恢复主口令）</span>
+          <span><strong>启用中心定时加密热备</strong>（仅控制中心灾备包上传，不影响浏览器胶囊；后台仅用公钥封装，不存储明文恢复主口令）</span>
         </label>
         <div class="dr-schedule-grid">
           <label>备份周期
