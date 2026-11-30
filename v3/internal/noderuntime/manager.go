@@ -89,6 +89,7 @@ type proxyConfig struct {
 	Username           string          `json:"username"`
 	Password           string          `json:"password"`
 	UsernameSuffixMode string          `json:"username_suffix_mode"`
+	CAPEM              string          `json:"ca_pem"`
 }
 
 func NewManager(config ManagerConfig) (*Manager, error) {
@@ -305,7 +306,7 @@ func (m *Manager) Start(ctx context.Context, browserID string, unlock UnlockMate
 		}
 		relayConfig, err := localrelay.New(localrelay.Config{
 			ListenAddr: "127.0.0.1:0", Mode: proxy.Mode, UpstreamAddr: proxy.UpstreamAddr,
-			Username: proxy.Username, Password: proxy.Password, UsernameSuffixMode: proxy.UsernameSuffixMode,
+			Username: proxy.Username, Password: proxy.Password, UsernameSuffixMode: proxy.UsernameSuffixMode, CAPEM: proxy.CAPEM,
 		})
 		if err != nil {
 			return rollbackResources(err)
@@ -329,7 +330,7 @@ func (m *Manager) Start(ctx context.Context, browserID string, unlock UnlockMate
 		}
 		encoded, err := json.Marshal(localrelay.Config{
 			ListenAddr: "0.0.0.0:1080", Mode: proxy.Mode, UpstreamAddr: proxy.UpstreamAddr,
-			Username: proxy.Username, Password: proxy.Password, UsernameSuffixMode: proxy.UsernameSuffixMode,
+			Username: proxy.Username, Password: proxy.Password, UsernameSuffixMode: proxy.UsernameSuffixMode, CAPEM: proxy.CAPEM,
 		})
 		if err != nil {
 			return rollbackResources(err)

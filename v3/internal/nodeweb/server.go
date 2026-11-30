@@ -1073,7 +1073,10 @@ func (s *Server) sealProxy(proxy proxyConfig) ([]byte, error) {
 }
 
 func proxyMode(raw string) localrelay.Mode {
-	if strings.HasPrefix(strings.ToLower(raw), "http://") || strings.HasPrefix(strings.ToLower(raw), "https://") {
+	if strings.HasPrefix(strings.ToLower(raw), "https://") {
+		return localrelay.ModeHTTPS
+	}
+	if strings.HasPrefix(strings.ToLower(raw), "http://") {
 		return localrelay.ModeHTTP
 	}
 	return localrelay.ModeSOCKS5

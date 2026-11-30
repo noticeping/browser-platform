@@ -2,6 +2,8 @@ package localrelay
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -19,6 +21,7 @@ const (
 	ModeDirect Mode = "direct"
 	ModeSOCKS5 Mode = "socks5"
 	ModeHTTP   Mode = "http"
+	ModeHTTPS  Mode = "https"
 )
 
 type Config struct {
@@ -28,22 +31,24 @@ type Config struct {
 	Username           string
 	Password           string
 	UsernameSuffixMode string
+	CAPEM              string
 	DialTimeout        time.Duration
 }
 
 type Relay struct {
-	cfg           Config
-	mu            sync.Mutex
-	listener      net.Listener
-	conns         map[net.Conn]struct{}
-	started       bool
-	closed        bool
-	active        bool
-	seq           uint64
-	roundID       string
-	accountKey    string
-	stateVersion  uint64
-	strictLease   bool
+	cfg            Config
+	tlsConfig      *tls.Config
+	mu             sync.Mutex
+	listener       net.Listener
+	conns          map[net.Conn]struct{}
+	started        bool
+	closed         bool
+	active         bool
+	seq            uint64
+	roundID        string
+	accountKey     string
+	stateVersion   uint64
+	strictLease    bool
 	leaseDeadline  time.Time
 	leaseExpired   chan struct{}
 	leaseNotified  bool
@@ -58,14 +63,29 @@ func New(config Config) (*Relay, error) {
 	if config.Mode == "" {
 		config.Mode = ModeDirect
 	}
-	if config.Mode != ModeDirect && config.Mode != ModeSOCKS5 && config.Mode != ModeHTTP {
+	if config.Mode != ModeDirect && config.Mode != ModeSOCKS5 && config.Mode != ModeHTTP && config.Mode != ModeHTTPS {
 		return nil, errors.New("invalid upstream mode")
 	}
+	var tlsConfig *tls.Config
 	if config.Mode != ModeDirect {
 		host, portText, err := net.SplitHostPort(config.UpstreamAddr)
 		port, portErr := strconv.Atoi(portText)
 		if err != nil || host == "" || portErr != nil || port < 1 || port > 65535 {
 			return nil, errors.New("invalid upstream proxy address")
+		}
+		if config.Mode == ModeHTTPS {
+			var roots *x509.CertPool
+			if config.CAPEM != "" {
+				var poolErr error
+				roots, poolErr = x509.SystemCertPool()
+				if poolErr != nil || roots == nil {
+					roots = x509.NewCertPool()
+				}
+				if !roots.AppendCertsFromPEM([]byte(config.CAPEM)) {
+					return nil, errors.New("invalid upstream proxy CA certificate")
+				}
+			}
+			tlsConfig = &tls.Config{ServerName: host, RootCAs: roots, MinVersion: tls.VersionTLS12}
 		}
 	}
 	if (config.Username == "") != (config.Password == "") || len(config.Username) > 255 || len(config.Password) > 255 {
@@ -77,7 +97,7 @@ func New(config Config) (*Relay, error) {
 	if config.DialTimeout <= 0 {
 		config.DialTimeout = 5 * time.Second
 	}
-	return &Relay{cfg: config, conns: make(map[net.Conn]struct{}), leaseExpired: make(chan struct{})}, nil
+	return &Relay{cfg: config, tlsConfig: tlsConfig, conns: make(map[net.Conn]struct{}), leaseExpired: make(chan struct{})}, nil
 }
 
 func (r *Relay) Start() error {
@@ -150,7 +170,7 @@ func (r *Relay) ProbeUpstream(ctx context.Context) error {
 	if r.cfg.Mode == ModeDirect {
 		return nil
 	}
-	conn, err := (&net.Dialer{Timeout: r.cfg.DialTimeout}).DialContext(ctx, "tcp", r.cfg.UpstreamAddr)
+	conn, err := r.dialUpstream(ctx)
 	if err != nil {
 		return err
 	}
@@ -161,18 +181,35 @@ func (r *Relay) ProbeUpstream(ctx context.Context) error {
 	if r.cfg.Mode == ModeSOCKS5 {
 		return r.socksHandshake(conn, r.usernameFor(r.currentAccountKey()))
 	}
-	_, err = fmt.Fprintf(conn, "CONNECT example.com:80 HTTP/1.1\r\nHost: example.com:80\r\n%s\r\n", r.proxyAuthHeader())
+	_, err = fmt.Fprintf(conn, "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n%s\r\n", r.proxyAuthHeader())
 	if err != nil {
 		return err
 	}
-	line, err := readHTTPLine(conn)
+	statusLine, resinError, err := readHTTPConnectResponse(conn)
 	if err != nil {
 		return err
 	}
-	if !strings.Contains(line, " 2") {
-		return errors.New("HTTP proxy CONNECT probe failed")
+	statusCode, detail := httpStatusDetail(statusLine, resinError)
+	if statusCode < 200 || statusCode >= 300 {
+		return fmt.Errorf("HTTP proxy CONNECT probe failed (%s)", detail)
 	}
 	return nil
+}
+
+func (r *Relay) dialUpstream(ctx context.Context) (net.Conn, error) {
+	connection, err := (&net.Dialer{Timeout: r.cfg.DialTimeout}).DialContext(ctx, "tcp", r.cfg.UpstreamAddr)
+	if err != nil {
+		return nil, err
+	}
+	if r.cfg.Mode != ModeHTTPS {
+		return connection, nil
+	}
+	tlsConnection := tls.Client(connection, r.tlsConfig.Clone())
+	if err := tlsConnection.HandshakeContext(ctx); err != nil {
+		connection.Close()
+		return nil, err
+	}
+	return tlsConnection, nil
 }
 
 func (r *Relay) SetRound(seq uint64, active bool, roundID, accountKey string) {
@@ -312,7 +349,7 @@ func (r *Relay) connectTarget(target string, version uint64) (net.Conn, error) {
 		}
 		return conn, nil
 	}
-	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", r.cfg.UpstreamAddr)
+	conn, err := r.dialUpstream(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -324,7 +361,7 @@ func (r *Relay) connectTarget(target string, version uint64) (net.Conn, error) {
 	if r.cfg.Mode == ModeSOCKS5 {
 		err = r.socksConnect(conn, target, r.currentUsername())
 	}
-	if r.cfg.Mode == ModeHTTP {
+	if r.cfg.Mode == ModeHTTP || r.cfg.Mode == ModeHTTPS {
 		err = r.httpConnect(conn, target)
 	}
 	if err != nil {
@@ -426,23 +463,55 @@ func (r *Relay) httpConnect(conn net.Conn, target string) error {
 	if err != nil {
 		return err
 	}
-	line, err := readHTTPLine(conn)
+	statusLine, resinError, err := readHTTPConnectResponse(conn)
 	if err != nil {
 		return err
 	}
-	fields := strings.Fields(line)
-	if len(fields) < 2 || !strings.HasPrefix(fields[1], "2") {
-		return errors.New("upstream HTTP proxy CONNECT failed")
+	statusCode, detail := httpStatusDetail(statusLine, resinError)
+	if statusCode < 200 || statusCode >= 300 {
+		return fmt.Errorf("upstream HTTP proxy CONNECT failed (%s)", detail)
 	}
+	return nil
+}
+
+func readHTTPConnectResponse(reader io.Reader) (string, string, error) {
+	statusLine, err := readHTTPLine(reader)
+	if err != nil {
+		return "", "", err
+	}
+	resinError := ""
 	for {
-		line, err = readHTTPLine(conn)
+		line, err := readHTTPLine(reader)
+		if errors.Is(err, io.EOF) {
+			return strings.TrimSpace(statusLine), resinError, nil
+		}
 		if err != nil {
-			return err
+			return "", "", err
 		}
 		if line == "\r\n" || line == "\n" {
-			return nil
+			return strings.TrimSpace(statusLine), resinError, nil
+		}
+		name, value, found := strings.Cut(line, ":")
+		if found && strings.EqualFold(strings.TrimSpace(name), "X-Resin-Error") {
+			resinError = strings.TrimSpace(value)
 		}
 	}
+}
+
+func httpStatusDetail(statusLine, resinError string) (int, string) {
+	fields := strings.Fields(statusLine)
+	if len(fields) < 2 {
+		return 0, statusLine
+	}
+	statusCode, err := strconv.Atoi(fields[1])
+	if err != nil {
+		return 0, statusLine
+	}
+	detail := strings.Join(fields[1:], " ")
+	if resinError != "" {
+		detail += " · X-Resin-Error: " + resinError
+	}
+	return statusCode, detail
 }
 
 func (r *Relay) proxyAuthHeader() string {

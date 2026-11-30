@@ -68,6 +68,12 @@ type dispatchedBrowser struct {
 	ConfigRev            uint64                       `json:"config_rev"`
 }
 
+var (
+	probeExitTarget     = "api.ipify.org:443"
+	probeExitServerName = "api.ipify.org"
+	probeExitRoots      *x509.CertPool
+)
+
 type managedBrowserState struct {
 	BrowserID    string `json:"browser_id"`
 	OwnerEpoch   uint64 `json:"owner_epoch"`
@@ -609,7 +615,7 @@ func (s *Server) centerTestProxy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid proxy test request", http.StatusBadRequest)
 		return
 	}
-	result := probeProxy(request.Protocol, request.Host, request.Port, request.Username, request.Password, request.CAPEM)
+	result := probeProxy(request.Protocol, request.Host, request.Port, request.Username, request.Password, request.UsernameSuffixMode, request.CAPEM)
 	writeNodeJSON(w, http.StatusOK, result)
 }
 
@@ -620,16 +626,19 @@ type proxyTestResponse struct {
 	Error     string `json:"error"`
 }
 
-func probeProxy(protocol, host string, port int, username, password, caPEM string) proxyTestResponse {
+func probeProxy(protocol, host string, port int, username, password, usernameSuffixMode, caPEM string) proxyTestResponse {
 	started := time.Now()
 	address := net.JoinHostPort(host, strconv.Itoa(port))
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
 	dialer := &net.Dialer{Timeout: 6 * time.Second}
-	connection, err := dialer.Dial("tcp", address)
+	connection, err := dialer.DialContext(ctx, "tcp", address)
 	if err != nil {
 		return proxyTestResponse{Error: err.Error()}
 	}
 	defer connection.Close()
-	_ = connection.SetDeadline(started.Add(6 * time.Second))
+	deadline, _ := ctx.Deadline()
+	_ = connection.SetDeadline(deadline)
 	if protocol == "https" {
 		roots, err := x509.SystemCertPool()
 		if err != nil || roots == nil {
@@ -638,22 +647,36 @@ func probeProxy(protocol, host string, port int, username, password, caPEM strin
 		if caPEM != "" && !roots.AppendCertsFromPEM([]byte(caPEM)) {
 			return proxyTestResponse{Error: "invalid proxy CA certificate"}
 		}
-		connection = tls.Client(connection, &tls.Config{ServerName: host, RootCAs: roots, MinVersion: tls.VersionTLS12})
-		if err := connection.(*tls.Conn).Handshake(); err != nil {
+		tlsConnection := tls.Client(connection, &tls.Config{ServerName: host, RootCAs: roots, MinVersion: tls.VersionTLS12})
+		if err := tlsConnection.HandshakeContext(ctx); err != nil {
 			return proxyTestResponse{LatencyMs: time.Since(started).Milliseconds(), Error: err.Error()}
 		}
+		connection = tlsConnection
 	}
+	probeUsername := username
+	if usernameSuffixMode == "dot" && username != "" && !strings.Contains(username, ".") {
+		probeUsername += ".probe"
+	}
+	result := proxyTestResponse{OK: true}
 	if protocol == "socks5" {
-		if err := socks5ProxyHandshake(connection, username, password); err != nil {
+		if err := socks5ProxyHandshake(connection, probeUsername, password); err != nil {
 			return proxyTestResponse{LatencyMs: time.Since(started).Milliseconds(), Error: err.Error()}
 		}
+		result.LatencyMs = time.Since(started).Milliseconds()
+		if err := socks5ProxyConnect(connection, probeExitTarget); err != nil {
+			return result
+		}
+		result.LatencyMs = time.Since(started).Milliseconds()
 	}
 	if protocol == "http" || protocol == "https" {
-		if err := httpProxyHandshake(connection, username, password); err != nil {
+		connection, err = httpProxyHandshake(connection, probeUsername, password)
+		if err != nil {
 			return proxyTestResponse{LatencyMs: time.Since(started).Milliseconds(), Error: err.Error()}
 		}
+		result.LatencyMs = time.Since(started).Milliseconds()
 	}
-	return proxyTestResponse{OK: true, LatencyMs: time.Since(started).Milliseconds()}
+	result.ExitIP = probeExitIP(ctx, connection)
+	return result
 }
 
 func socks5ProxyHandshake(connection net.Conn, username, password string) error {
@@ -696,23 +719,130 @@ func socks5ProxyHandshake(connection net.Conn, username, password string) error 
 	return nil
 }
 
-func httpProxyHandshake(connection net.Conn, username, password string) error {
-	request := "CONNECT api.ipify.org:80 HTTP/1.1\r\nHost: api.ipify.org:80\r\n"
-	if username != "" {
+func httpProxyHandshake(connection net.Conn, username, password string) (net.Conn, error) {
+	request := "CONNECT " + probeExitTarget + " HTTP/1.1\r\nHost: " + probeExitTarget + "\r\n"
+	if username != "" || password != "" {
 		request += "Proxy-Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte(username+":"+password)) + "\r\n"
 	}
 	if _, err := io.WriteString(connection, request+"\r\n"); err != nil {
-		return err
+		return nil, err
 	}
-	status, err := bufio.NewReader(connection).ReadString('\n')
+	reader := bufio.NewReader(connection)
+	status, err := reader.ReadString('\n')
+	if err != nil {
+		return nil, err
+	}
+	fields := strings.Fields(status)
+	resinError := ""
+	for {
+		line, err := reader.ReadString('\n')
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		if line == "\r\n" || line == "\n" {
+			break
+		}
+		name, value, found := strings.Cut(line, ":")
+		if found && strings.EqualFold(strings.TrimSpace(name), "X-Resin-Error") {
+			resinError = strings.TrimSpace(value)
+		}
+	}
+	statusCode := 0
+	if len(fields) >= 2 {
+		statusCode, _ = strconv.Atoi(fields[1])
+	}
+	if statusCode < 200 || statusCode >= 300 {
+		detail := strings.TrimSpace(strings.TrimSuffix(strings.TrimSuffix(status, "\n"), "\r"))
+		if len(fields) >= 2 {
+			detail = strings.Join(fields[1:], " ")
+		}
+		if resinError != "" {
+			detail += " · X-Resin-Error: " + resinError
+		}
+		return nil, fmt.Errorf("HTTP proxy CONNECT rejected (%s)", detail)
+	}
+	return &bufferedProxyConn{Conn: connection, reader: reader}, nil
+}
+
+type bufferedProxyConn struct {
+	net.Conn
+	reader *bufio.Reader
+}
+
+func (connection *bufferedProxyConn) Read(buffer []byte) (int, error) {
+	return connection.reader.Read(buffer)
+}
+
+func socks5ProxyConnect(connection net.Conn, target string) error {
+	host, portText, err := net.SplitHostPort(target)
 	if err != nil {
 		return err
 	}
-	fields := strings.Fields(status)
-	if len(fields) < 2 || fields[1] < "200" || fields[1] >= "300" {
-		return errors.New("HTTP proxy CONNECT rejected")
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		return err
 	}
-	return nil
+	request := []byte{5, 1, 0, 3, byte(len(host))}
+	request = append(request, host...)
+	request = append(request, byte(port>>8), byte(port))
+	if _, err := connection.Write(request); err != nil {
+		return err
+	}
+	var response [4]byte
+	if _, err := io.ReadFull(connection, response[:]); err != nil {
+		return err
+	}
+	if response[0] != 5 || response[1] != 0 {
+		return errors.New("SOCKS5 proxy CONNECT failed")
+	}
+	addressLength := 0
+	switch response[3] {
+	case 1:
+		addressLength = net.IPv4len
+	case 3:
+		var length [1]byte
+		if _, err := io.ReadFull(connection, length[:]); err != nil {
+			return err
+		}
+		addressLength = int(length[0])
+	case 4:
+		addressLength = net.IPv6len
+	default:
+		return errors.New("invalid SOCKS5 proxy reply address type")
+	}
+	_, err = io.CopyN(io.Discard, connection, int64(addressLength+2))
+	return err
+}
+
+func probeExitIP(ctx context.Context, connection net.Conn) string {
+	tlsConnection := tls.Client(connection, &tls.Config{ServerName: probeExitServerName, RootCAs: probeExitRoots, MinVersion: tls.VersionTLS12})
+	if err := tlsConnection.HandshakeContext(ctx); err != nil {
+		return ""
+	}
+	request := "GET / HTTP/1.1\r\nHost: " + probeExitServerName + "\r\nConnection: close\r\n\r\n"
+	if _, err := io.WriteString(tlsConnection, request); err != nil {
+		return ""
+	}
+	response, err := http.ReadResponse(bufio.NewReader(tlsConnection), &http.Request{Method: http.MethodGet})
+	if err != nil {
+		return ""
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return ""
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, 4096))
+	if err != nil {
+		return ""
+	}
+	address := net.ParseIP(strings.TrimSpace(string(body)))
+	if address == nil {
+		return ""
+	}
+	return address.String()
 }
 
 func writeManagedBrowserState(w http.ResponseWriter, s *Server, browserID string) {

@@ -3,7 +3,11 @@ package nodeweb
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +21,7 @@ import (
 	"time"
 
 	"browser-platform/v3/internal/fptemplates"
+	"browser-platform/v3/internal/localrelay"
 	"browser-platform/v3/internal/noderuntime"
 	"browser-platform/v3/internal/selfupdate"
 	"browser-platform/v3/internal/sqlstore"
@@ -110,6 +115,162 @@ func TestCenterProxyConnectivityTestLoopback(t *testing.T) {
 	}
 	if result.LatencyMs == 0 {
 		t.Log("loopback proxy handshake completed within the current timer tick")
+	}
+}
+
+func TestProxyModeSelectsHTTPS(t *testing.T) {
+	if got := proxyMode("https://proxy.example:443"); got != localrelay.ModeHTTPS {
+		t.Fatalf("HTTPS proxy mode = %q", got)
+	}
+}
+
+func TestCenterProxyHTTPSExitIPAndResinSuffix(t *testing.T) {
+	node := startTestNode(t)
+	exitRequests := make(chan string, 1)
+	exitServer := httptest.NewTLSServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		exitRequests <- request.URL.Path
+		io.WriteString(response, "203.0.113.7\n")
+	}))
+	defer exitServer.Close()
+	exitRoots := x509.NewCertPool()
+	exitCertificate, err := x509.ParseCertificate(exitServer.TLS.Certificates[0].Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	exitRoots.AddCert(exitCertificate)
+	previousServerName, previousRoots := probeExitServerName, probeExitRoots
+	probeExitServerName, probeExitRoots = "example.com", exitRoots
+	t.Cleanup(func() {
+		probeExitServerName, probeExitRoots = previousServerName, previousRoots
+	})
+
+	proxyCertificateSource := httptest.NewTLSServer(http.NotFoundHandler())
+	proxyCertificate := proxyCertificateSource.TLS.Certificates[0]
+	proxyCAPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: proxyCertificate.Certificate[0]}))
+	proxyCertificateSource.Close()
+	proxyListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tlsProxyListener := tls.NewListener(proxyListener, &tls.Config{Certificates: []tls.Certificate{proxyCertificate}})
+	defer tlsProxyListener.Close()
+	targets := make(chan string, 1)
+	authorizations := make(chan string, 1)
+	proxyErrors := make(chan error, 1)
+	go func() {
+		connection, err := tlsProxyListener.Accept()
+		if err != nil {
+			proxyErrors <- err
+			return
+		}
+		defer connection.Close()
+		tlsConnection := connection.(*tls.Conn)
+		if err := tlsConnection.Handshake(); err != nil {
+			proxyErrors <- err
+			return
+		}
+		reader := bufio.NewReader(tlsConnection)
+		requestLine, err := reader.ReadString('\n')
+		if err != nil {
+			proxyErrors <- err
+			return
+		}
+		requestFields := strings.Fields(requestLine)
+		target := ""
+		if len(requestFields) >= 2 {
+			target = requestFields[1]
+		}
+		authorization := ""
+		for {
+			line, err := reader.ReadString('\n')
+			if err != nil {
+				proxyErrors <- err
+				return
+			}
+			if line == "\r\n" || line == "\n" {
+				break
+			}
+			name, value, found := strings.Cut(line, ":")
+			if found && strings.EqualFold(strings.TrimSpace(name), "Proxy-Authorization") {
+				authorization = strings.TrimSpace(value)
+			}
+		}
+		targets <- target
+		authorizations <- authorization
+		upstream, err := net.Dial("tcp", exitServer.Listener.Addr().String())
+		if err != nil {
+			proxyErrors <- err
+			return
+		}
+		defer upstream.Close()
+		if _, err := io.WriteString(tlsConnection, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
+			proxyErrors <- err
+			return
+		}
+		finished := make(chan struct{}, 1)
+		go func() {
+			io.Copy(upstream, reader)
+			finished <- struct{}{}
+		}()
+		io.Copy(tlsConnection, upstream)
+		<-finished
+	}()
+	proxyHost, portText, err := net.SplitHostPort(proxyListener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxyPort, _ := strconv.Atoi(portText)
+	body := fmt.Sprintf(`{"protocol":"https","host":%q,"port":%d,"username":"user","password":"pass","username_suffix_mode":"dot","ca_pem":%q}`,
+		proxyHost, proxyPort, proxyCAPEM)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/_center/proxies/test", strings.NewReader(body))
+	node.internalTunnelHandler().ServeHTTP(recorder, request)
+	var result proxyTestResponse
+	if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &result) != nil || !result.OK || result.ExitIP != "203.0.113.7" {
+		t.Fatalf("HTTPS proxy exit probe = %d %s", recorder.Code, recorder.Body.String())
+	}
+	select {
+	case err := <-proxyErrors:
+		t.Fatalf("HTTPS proxy test server: %v", err)
+	default:
+	}
+	if path := <-exitRequests; path != "/" {
+		t.Fatalf("exit IP request path = %q", path)
+	}
+	if target := <-targets; target != "api.ipify.org:443" {
+		t.Fatalf("HTTPS proxy CONNECT target = %q", target)
+	}
+	expectedAuthorization := "Basic " + base64.StdEncoding.EncodeToString([]byte("user.probe:pass"))
+	if authorization := <-authorizations; authorization != expectedAuthorization {
+		t.Fatalf("HTTPS proxy authorization = %q", authorization)
+	}
+}
+
+func TestCenterProxyConnectRejectionIncludesResinError(t *testing.T) {
+	node := startTestNode(t)
+	proxy := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		client, buffered, err := response.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		defer client.Close()
+		io.WriteString(buffered, "HTTP/1.1 403 Forbidden\r\nX-Resin-Error: AUTH_FAILED\r\n\r\n")
+		buffered.Flush()
+	}))
+	defer proxy.Close()
+	proxyHost, portText, err := net.SplitHostPort(strings.TrimPrefix(proxy.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxyPort, _ := strconv.Atoi(portText)
+	body := fmt.Sprintf(`{"protocol":"http","host":%q,"port":%d}`, proxyHost, proxyPort)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/_center/proxies/test", strings.NewReader(body))
+	node.internalTunnelHandler().ServeHTTP(recorder, request)
+	var result proxyTestResponse
+	if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &result) != nil || result.OK ||
+		!strings.Contains(result.Error, "403 Forbidden") || !strings.Contains(result.Error, "X-Resin-Error: AUTH_FAILED") {
+		t.Fatalf("rejected proxy probe = %d %s", recorder.Code, recorder.Body.String())
 	}
 }
 

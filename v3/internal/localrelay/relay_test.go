@@ -1,14 +1,97 @@
 package localrelay
 
 import (
+	"context"
+	"encoding/base64"
 	"encoding/binary"
+	"encoding/pem"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 )
+
+func TestHTTPSRelayWithCustomCAAndResinSuffix(t *testing.T) {
+	requests := make(chan string, 8)
+	authorizations := make(chan string, 8)
+	proxy := httptest.NewTLSServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		requests <- request.Host
+		authorizations <- request.Header.Get("Proxy-Authorization")
+		client, buffered, err := response.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		defer client.Close()
+		io.WriteString(buffered, "HTTP/1.1 200 Connection established\r\n\r\n")
+		buffered.Flush()
+		io.Copy(io.Discard, buffered)
+	}))
+	defer proxy.Close()
+	proxyAddress := strings.TrimPrefix(proxy.URL, "https://")
+	caPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: proxy.Certificate().Raw}))
+	relay, err := New(Config{Mode: ModeHTTPS, UpstreamAddr: proxyAddress, Username: "base-user", Password: "upstream-secret",
+		UsernameSuffixMode: "dot", CAPEM: caPEM})
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay.SetRound(1, true, "round-1", "account-a")
+	if err := relay.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer relay.Close()
+	if target := <-requests; target != "example.com:443" {
+		t.Fatalf("HTTPS probe CONNECT target = %q", target)
+	}
+	if authorization := <-authorizations; authorization != "Basic "+base64.StdEncoding.EncodeToString([]byte("base-user.account-a:upstream-secret")) {
+		t.Fatalf("HTTPS probe authorization = %q", authorization)
+	}
+	client, err := net.Dial("tcp", relay.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	client.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := client.Write([]byte{5, 1, 0}); err != nil {
+		t.Fatal(err)
+	}
+	var greeting [2]byte
+	if _, err := io.ReadFull(client, greeting[:]); err != nil || greeting != [2]byte{5, 0} {
+		t.Fatalf("relay SOCKS greeting = %v, %v", greeting, err)
+	}
+	writeDomainRequest(t, client, 443)
+	if target := <-requests; target != "echo.test:443" {
+		t.Fatalf("runtime CONNECT target = %q", target)
+	}
+	if authorization := <-authorizations; authorization != "Basic "+base64.StdEncoding.EncodeToString([]byte("base-user.account-a:upstream-secret")) {
+		t.Fatalf("runtime authorization = %q", authorization)
+	}
+
+	rejected := httptest.NewTLSServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		client, buffered, err := response.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		defer client.Close()
+		io.WriteString(buffered, "HTTP/1.1 403 Forbidden\r\nX-Resin-Error: AUTH_FAILED\r\n\r\n")
+		buffered.Flush()
+	}))
+	defer rejected.Close()
+	rejectedAddress := strings.TrimPrefix(rejected.URL, "https://")
+	rejectedCA := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rejected.Certificate().Raw}))
+	rejectedRelay, err := New(Config{Mode: ModeHTTPS, UpstreamAddr: rejectedAddress, CAPEM: rejectedCA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = rejectedRelay.ProbeUpstream(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "403 Forbidden") || !strings.Contains(err.Error(), "X-Resin-Error: AUTH_FAILED") {
+		t.Fatalf("HTTPS rejection error = %v", err)
+	}
+}
 
 type fakeSOCKS struct {
 	listener net.Listener
