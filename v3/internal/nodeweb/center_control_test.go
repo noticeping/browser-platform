@@ -14,6 +14,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -81,6 +83,27 @@ func TestCenterDispatchCustomFingerprintSeedAndUpdatePreservation(t *testing.T) 
 	var proxy proxyConfig
 	if err := json.Unmarshal([]byte(proxyPlain), &proxy); err != nil || proxy.UsernameSuffixMode != "dot" {
 		t.Fatalf("updated proxy config = %#v, %v", proxy, err)
+	}
+}
+
+func TestCenterActivateCapsuleRejectsRunningBrowser(t *testing.T) {
+	node := startTestNode(t)
+	if err := node.store.UpsertImportedBrowser(sqlstore.NodeBrowser{ID: "running-restore", OwnerEpoch: 1, StateSeq: 6,
+		RunState: "stopped", Config: sqlstore.BrowserConfig{Name: "Existing"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := node.store.MarkStart("running-restore"); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/_center/browsers/running-restore/activate-capsule",
+		strings.NewReader(`{"owner_epoch":2,"state_seq":1,"resume_seq":6,"dek_hex":"00"}`))
+	response := httptest.NewRecorder()
+	node.internalTunnelHandler().ServeHTTP(response, request)
+	if response.Code != http.StatusConflict || strings.TrimSpace(response.Body.String()) != "browser is currently running; stop before restore" {
+		t.Fatalf("running capsule activation response = %d %q", response.Code, response.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(node.cfg.Dir, "profiles", "running-restore")); !os.IsNotExist(err) {
+		t.Fatalf("running capsule activation touched profile, stat error %v", err)
 	}
 }
 

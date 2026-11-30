@@ -1182,6 +1182,7 @@ func (s *Server) centerActivateCapsule(w http.ResponseWriter, r *http.Request, b
 	var request struct {
 		OwnerEpoch    uint64             `json:"owner_epoch"`
 		StateSeq      uint64             `json:"state_seq"`
+		ResumeSeq     uint64             `json:"resume_seq,omitempty"`
 		ConfigRev     uint64             `json:"config_rev"`
 		DEKHex        string             `json:"dek_hex"`
 		DisplayDriver string             `json:"display_driver"`
@@ -1189,6 +1190,21 @@ func (s *Server) centerActivateCapsule(w http.ResponseWriter, r *http.Request, b
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&request); err != nil {
 		http.Error(w, "invalid activation request", http.StatusBadRequest)
+		return
+	}
+	if s.manager.IsRunning(browserID) {
+		http.Error(w, "browser is currently running; stop before restore", http.StatusConflict)
+		return
+	}
+	existing, existingErr := s.store.LoadBrowser(browserID)
+	if existingErr == nil {
+		if existing.RunState != "stopped" {
+			http.Error(w, "browser is currently running; stop before restore", http.StatusConflict)
+			return
+		}
+	}
+	if existingErr != nil && !errors.Is(existingErr, sql.ErrNoRows) {
+		http.Error(w, "browser state unavailable", http.StatusInternalServerError)
 		return
 	}
 	if request.StateSeq == 0 {
@@ -1316,7 +1332,11 @@ func (s *Server) centerActivateCapsule(w http.ResponseWriter, r *http.Request, b
 		}
 	}
 	tagsJSON, _ := json.Marshal(manifest.Tags)
-	if err := s.store.UpsertImportedBrowser(sqlstore.NodeBrowser{ID: browserID, OwnerEpoch: request.OwnerEpoch, StateSeq: request.StateSeq,
+	effectiveSeq := request.StateSeq
+	if request.ResumeSeq > effectiveSeq {
+		effectiveSeq = request.ResumeSeq
+	}
+	if err := s.store.UpsertImportedBrowser(sqlstore.NodeBrowser{ID: browserID, OwnerEpoch: request.OwnerEpoch, StateSeq: effectiveSeq,
 		ConfigRev: request.ConfigRev, RunState: "stopped", Fenced: false, Config: sqlstore.BrowserConfig{Name: manifest.Name,
 			Engine: manifest.Engine, EngineVersion: manifest.EngineVersion, DisplayDriver: displayDriver, CacheMode: fields.CacheMode,
 			LeasePolicy: fields.LeasePolicy, ProxyCipher: proxyCipher, FingerprintJSON: fingerprint, ResinJSON: string(manifest.ResinState),

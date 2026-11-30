@@ -103,6 +103,7 @@ func (s *Server) putCapsule(w http.ResponseWriter, r *http.Request, browserID st
 		http.Error(w, "capsule index update failed", http.StatusInternalServerError)
 		return
 	}
+	s.pruneCenterCapsules(browserID, s.GetBrowserCapsuleBackupConfig().CenterKeepCount, sequence)
 	s.mirrorCapsule(browserID, sequence, path, digest)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -117,7 +118,15 @@ func (s *Server) getCapsule(w http.ResponseWriter, r *http.Request, browserID st
 		http.Error(w, "node certificate rejected", http.StatusUnauthorized)
 		return
 	}
-	path := filepath.Join(s.cfg.Dir, "capsules", browserID, fmt.Sprintf("%d.bpbundle", sequence))
+	knownPath := ""
+	if browser.LatestStateSeq == sequence {
+		knownPath = browser.LatestCapsulePath
+	}
+	path, err := s.ensureCenterCapsule(r.Context(), browserID, sequence, knownPath)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
 	file, err := os.Open(path)
 	if err != nil {
 		http.NotFound(w, r)

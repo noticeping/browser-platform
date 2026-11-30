@@ -80,6 +80,33 @@ func TestLocalSinkListSeqs(t *testing.T) {
 	}
 }
 
+func TestLocalSinkListScopes(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "vault")
+	sink := NewLocalSink(root)
+	scopes, err := sink.ListScopes(context.Background())
+	if err != nil || len(scopes) != 0 {
+		t.Fatalf("missing local vault scopes = %v, %v", scopes, err)
+	}
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"zeta", ".hidden", "alpha"} {
+		if err := os.Mkdir(filepath.Join(root, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "plain-file"), []byte("ignored"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	scopes, err = sink.ListScopes(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"alpha", "zeta"}; !reflect.DeepEqual(scopes, want) {
+		t.Fatalf("local scopes = %v, want %v", scopes, want)
+	}
+}
+
 func TestS3SinkPutGetPruneAndSigV4(t *testing.T) {
 	const accessKey, secretKey = "test-access", "test-secret"
 	objects := make(map[string][]byte)
@@ -107,13 +134,38 @@ func TestS3SinkPutGetPruneAndSigV4(t *testing.T) {
 			mu.Unlock()
 			sort.Strings(keys)
 			type listResponse struct {
-				XMLName   xml.Name `xml:"ListBucketResult"`
-				Truncated bool     `xml:"IsTruncated"`
-				Contents  []struct {
+				XMLName        xml.Name `xml:"ListBucketResult"`
+				Truncated      bool     `xml:"IsTruncated"`
+				CommonPrefixes []struct {
+					Prefix string `xml:"Prefix"`
+				} `xml:"CommonPrefixes"`
+				Contents []struct {
 					Key string `xml:"Key"`
 				} `xml:"Contents"`
 			}
 			response := listResponse{}
+			if r.URL.Query().Get("delimiter") == "/" {
+				seen := make(map[string]struct{})
+				for _, listedKey := range keys {
+					remainder := strings.TrimPrefix(listedKey, prefix)
+					separator := strings.IndexByte(remainder, '/')
+					if separator < 0 {
+						continue
+					}
+					commonPrefix := prefix + remainder[:separator+1]
+					seen[commonPrefix] = struct{}{}
+				}
+				for commonPrefix := range seen {
+					response.CommonPrefixes = append(response.CommonPrefixes, struct {
+						Prefix string `xml:"Prefix"`
+					}{Prefix: commonPrefix})
+				}
+				w.Header().Set("Content-Type", "application/xml")
+				if err := xml.NewEncoder(w).Encode(response); err != nil {
+					t.Errorf("encode common prefix response: %v", err)
+				}
+				return
+			}
 			for _, listedKey := range keys {
 				response.Contents = append(response.Contents, struct {
 					Key string `xml:"Key"`
@@ -179,6 +231,21 @@ func TestS3SinkPutGetPruneAndSigV4(t *testing.T) {
 	}
 	if want := []uint64{1, 2, 3}; !reflect.DeepEqual(seqs, want) {
 		t.Fatalf("S3 sequences = %v, want %v", seqs, want)
+	}
+	scopes, err := sink.ListScopes(ctx)
+	if err != nil || !reflect.DeepEqual(scopes, []string{"browser-a"}) {
+		t.Fatalf("prefixed S3 scopes = %v, %v", scopes, err)
+	}
+	unprefixedSink, err := NewS3Sink(S3Config{
+		Endpoint: "http://s3.example.test", Bucket: "test-bucket", Region: "us-east-1", AccessKey: accessKey,
+		SecretKey: secretKey, Client: &http.Client{Transport: handlerTransport{handler: handler}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scopes, err = unprefixedSink.ListScopes(ctx)
+	if err != nil || !reflect.DeepEqual(scopes, []string{"browser-backups"}) {
+		t.Fatalf("unprefixed S3 scopes = %v, %v", scopes, err)
 	}
 	var downloaded bytes.Buffer
 	if err := sink.Get(ctx, "browser-a", 2, &downloaded); err != nil {

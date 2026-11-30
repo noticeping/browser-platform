@@ -63,6 +63,9 @@ func TestCenterStateBackupRequiresExplicitRecoveryPassphrase(t *testing.T) {
 
 func TestCenterStateBackupLocalPruneAndRestore(t *testing.T) {
 	service := newCenterBackupServer(t, filepath.Join(t.TempDir(), "center"), "recovery test passphrase 123")
+	if err := service.store.SetSetting(deletedBrowserNamesSetting, `{"deleted-browser":"Private Browser Name"}`); err != nil {
+		t.Fatal(err)
+	}
 	if err := service.store.UpsertNode("backup-node", "Backup node", "cert-1", []byte("test signing key"), "{}", service.now().Unix()); err != nil {
 		t.Fatal(err)
 	}
@@ -149,6 +152,9 @@ func TestCenterStateBackupLocalPruneAndRestore(t *testing.T) {
 	if updated.Enabled || updated.IntervalHours != 12 || updated.KeepCount != 2 || updated.LastSeq != cfg.LastSeq ||
 		updated.LastBackupAt != cfg.LastBackupAt || updated.LastSizeBytes != cfg.LastSizeBytes || updated.LastSHA256 != cfg.LastSHA256 || updated.LastError != cfg.LastError {
 		t.Fatalf("saving config did not preserve backup status: before %#v, after %#v", cfg, updated)
+	}
+	if _, err := restored.store.GetSetting(deletedBrowserNamesSetting); err == nil {
+		t.Fatal("remote center backup included the local-only deleted browser name memo")
 	}
 }
 
@@ -285,12 +291,17 @@ func TestCenterStateBackupHTTPRoutes(t *testing.T) {
 
 func TestBrowserCapsuleBackupConfigSyncsToNodes(t *testing.T) {
 	test := newCenterTest(t)
-	if got := test.server.GetBrowserCapsuleBackupConfig(); got != (BrowserCapsuleBackupConfig{Enabled: true, KeepCount: 5}) {
+	if got := test.server.GetBrowserCapsuleBackupConfig(); got != (BrowserCapsuleBackupConfig{Enabled: true, KeepCount: 5, CenterKeepCount: 5}) {
 		t.Fatalf("default browser capsule backup config = %#v", got)
 	}
 	for _, keepCount := range []int{-1, 31} {
-		if _, _, err := test.server.SaveBrowserCapsuleBackupConfig(true, keepCount); err == nil || err.Error() != "单个浏览器保留份数须在 0–30 之间" {
+		if _, _, err := test.server.SaveBrowserCapsuleBackupConfig(true, keepCount, 5); err == nil || err.Error() != "外部存储单实例保留份数须在 0–30 之间" {
 			t.Fatalf("keep count %d validation error = %v", keepCount, err)
+		}
+	}
+	for _, centerKeepCount := range []int{0, 31} {
+		if _, _, err := test.server.SaveBrowserCapsuleBackupConfig(true, 5, centerKeepCount); err == nil || err.Error() != "中心本地金库保留份数须在 1–30 之间" {
+			t.Fatalf("center keep count %d validation error = %v", centerKeepCount, err)
 		}
 	}
 
@@ -314,7 +325,7 @@ func TestBrowserCapsuleBackupConfigSyncsToNodes(t *testing.T) {
 	if _, _, err := test.server.SaveAndSyncBackupConfig(centerBackup, "saved-center-secret", false); err != nil {
 		t.Fatal(err)
 	}
-	if synced, failed, err := test.server.SaveBrowserCapsuleBackupConfig(false, 8); err != nil || synced != 1 || failed != 0 {
+	if synced, failed, err := test.server.SaveBrowserCapsuleBackupConfig(false, 8, 5); err != nil || synced != 1 || failed != 0 {
 		t.Fatalf("disabled browser backup sync = %d/%d, %v", synced, failed, err)
 	}
 	if test.server.currentRemoteSink() == nil {
@@ -330,7 +341,7 @@ func TestBrowserCapsuleBackupConfigSyncsToNodes(t *testing.T) {
 		t.Fatalf("disabled node backup kind = %q, %v", kind, err)
 	}
 
-	if synced, failed, err := test.server.SaveBrowserCapsuleBackupConfig(true, 2); err != nil || synced != 1 || failed != 0 {
+	if synced, failed, err := test.server.SaveBrowserCapsuleBackupConfig(true, 2, 5); err != nil || synced != 1 || failed != 0 {
 		t.Fatalf("enabled browser backup sync = %d/%d, %v", synced, failed, err)
 	}
 	encoded, err = nodeStore.GetSetting("backup_config_json")
@@ -398,7 +409,7 @@ func TestBrowserCapsuleBackupHTTPRoute(t *testing.T) {
 	service := newCenterBackupServer(t, filepath.Join(t.TempDir(), "center"), "recovery test passphrase 123")
 	sessionID, csrf := "browser-backup-test-session", "browser-backup-test-csrf"
 	service.sessions[sessionID] = centerSession{CSRF: csrf, ExpiresAt: service.now().Add(time.Hour).Unix()}
-	form := url.Values{"csrf": {csrf}, "enabled": {"on"}, "keep_count": {"3"}}
+	form := url.Values{"csrf": {csrf}, "enabled": {"on"}, "keep_count": {"3"}, "center_keep_count": {"4"}}
 	request := httptest.NewRequest(http.MethodPost, "/settings/backup/browser", strings.NewReader(form.Encode()))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.AddCookie(&http.Cookie{Name: "bp_center_session", Value: sessionID})
@@ -407,7 +418,7 @@ func TestBrowserCapsuleBackupHTTPRoute(t *testing.T) {
 	if response.Code != http.StatusSeeOther || response.Header().Get("Location") != "/settings?tab=backup&subtab=browser" {
 		t.Fatalf("browser backup route response = %d, location %q", response.Code, response.Header().Get("Location"))
 	}
-	if got := service.GetBrowserCapsuleBackupConfig(); got != (BrowserCapsuleBackupConfig{Enabled: true, KeepCount: 3}) {
+	if got := service.GetBrowserCapsuleBackupConfig(); got != (BrowserCapsuleBackupConfig{Enabled: true, KeepCount: 3, CenterKeepCount: 4}) {
 		t.Fatalf("browser backup route config = %#v", got)
 	}
 }

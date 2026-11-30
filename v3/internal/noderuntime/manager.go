@@ -453,6 +453,12 @@ func (m *Manager) RunningPID(browserID string) int {
 	return process.ProcessPID()
 }
 
+func (m *Manager) IsRunning(browserID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.running[browserID] != nil
+}
+
 func (m *Manager) StartedAt(browserID string) time.Time {
 	m.mu.Lock()
 	entry := m.running[browserID]

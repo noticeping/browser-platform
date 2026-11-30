@@ -101,10 +101,10 @@ func (s *Server) ExportEncryptedCenterBackup(ctx context.Context, dst io.Writer)
 	if !s.HasConfiguredRecoveryPassphrase() {
 		return "", 0, errCenterBackupPassphrase
 	}
-	return s.exportEncryptedCenterBackup(ctx, dst)
+	return s.exportEncryptedCenterBackup(ctx, dst, true)
 }
 
-func (s *Server) exportEncryptedCenterBackup(ctx context.Context, dst io.Writer) (string, int64, error) {
+func (s *Server) exportEncryptedCenterBackup(ctx context.Context, dst io.Writer, includeLocalBrowserNames bool) (string, int64, error) {
 	if err := ctx.Err(); err != nil {
 		return "", 0, err
 	}
@@ -119,7 +119,13 @@ func (s *Server) exportEncryptedCenterBackup(ctx context.Context, dst io.Writer)
 	if err := os.Remove(db.Name()); err != nil {
 		return "", 0, err
 	}
-	if err := s.store.BackupVacuumInto(db.Name()); err != nil {
+	if includeLocalBrowserNames {
+		err = s.store.BackupVacuumInto(db.Name())
+	}
+	if !includeLocalBrowserNames {
+		err = s.store.BackupVacuumIntoWithoutSetting(db.Name(), deletedBrowserNamesSetting)
+	}
+	if err != nil {
 		return "", 0, err
 	}
 	input := centerbackup.PackInput{DBPath: db.Name(), CenterVersion: buildinfo.Short()}
@@ -219,7 +225,7 @@ func (s *Server) uploadCenterStateBackup(ctx context.Context, sink backupsink.Si
 		return err
 	}
 	defer os.Remove(file.Name())
-	digest, size, exportErr := s.exportEncryptedCenterBackup(ctx, file)
+	digest, size, exportErr := s.exportEncryptedCenterBackup(ctx, file, false)
 	if err := errors.Join(exportErr, file.Close()); err != nil {
 		return err
 	}
@@ -286,7 +292,7 @@ func (s *Server) downloadCenterStateBackup(w http.ResponseWriter, r *http.Reques
 	}
 	defer os.Remove(file.Name())
 	defer file.Close()
-	if _, _, err := s.exportEncryptedCenterBackup(r.Context(), file); err != nil {
+	if _, _, err := s.exportEncryptedCenterBackup(r.Context(), file, true); err != nil {
 		s.setFlash(sessionID, "导出中心加密灾备失败："+err.Error(), "danger")
 		http.Redirect(w, r, "/settings?tab=backup&subtab=center", http.StatusSeeOther)
 		return

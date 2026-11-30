@@ -176,6 +176,69 @@ func (s *S3Sink) ListSeqs(ctx context.Context, scopeID string) ([]uint64, error)
 	return seqs, nil
 }
 
+func (s *S3Sink) ListScopes(ctx context.Context) ([]string, error) {
+	query := make(url.Values)
+	query.Set("list-type", "2")
+	query.Set("delimiter", "/")
+	listPrefix := ""
+	if s.prefix != "" {
+		listPrefix = s.prefix + "/"
+		query.Set("prefix", listPrefix)
+	}
+	scopesByName := make(map[string]struct{})
+	for {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.objectURL("", query).String(), nil)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := s.send(req, emptySHA256)
+		if err != nil {
+			return nil, err
+		}
+		var page struct {
+			IsTruncated           bool   `xml:"IsTruncated"`
+			NextContinuationToken string `xml:"NextContinuationToken"`
+			CommonPrefixes        []struct {
+				Prefix string `xml:"Prefix"`
+			} `xml:"CommonPrefixes"`
+		}
+		if err := checkResponse(resp); err != nil {
+			resp.Body.Close()
+			return nil, err
+		}
+		decodeErr := xml.NewDecoder(resp.Body).Decode(&page)
+		closeErr := resp.Body.Close()
+		if decodeErr != nil {
+			return nil, decodeErr
+		}
+		if closeErr != nil {
+			return nil, closeErr
+		}
+		for _, common := range page.CommonPrefixes {
+			if listPrefix != "" && !strings.HasPrefix(common.Prefix, listPrefix) {
+				continue
+			}
+			name := strings.TrimSuffix(strings.TrimPrefix(common.Prefix, listPrefix), "/")
+			if name != "" && !strings.Contains(name, "/") {
+				scopesByName[name] = struct{}{}
+			}
+		}
+		if !page.IsTruncated {
+			break
+		}
+		if page.NextContinuationToken == "" {
+			return nil, errors.New("truncated S3 listing has no continuation token")
+		}
+		query.Set("continuation-token", page.NextContinuationToken)
+	}
+	scopes := make([]string, 0, len(scopesByName))
+	for name := range scopesByName {
+		scopes = append(scopes, name)
+	}
+	sort.Strings(scopes)
+	return scopes, nil
+}
+
 func (s *S3Sink) Prune(ctx context.Context, browserID string, keep int) error {
 	if keep < 0 {
 		return errors.New("keep must not be negative")

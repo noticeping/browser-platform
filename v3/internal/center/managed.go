@@ -590,6 +590,9 @@ func (s *Server) DeleteManagedBrowser(browserID string) (actionErr error) {
 	if response.StatusCode != http.StatusNoContent {
 		return fmt.Errorf("node browser delete returned HTTP %d", response.StatusCode)
 	}
+	if err := s.rememberDeletedBrowserName(browser); err != nil {
+		return err
+	}
 	return s.store.DeleteBrowser(browserID)
 }
 
@@ -732,16 +735,22 @@ func (s *Server) activateManagedTarget(browserID, targetNodeID string) error {
 	request := struct {
 		OwnerEpoch    uint64                   `json:"owner_epoch"`
 		StateSeq      uint64                   `json:"state_seq"`
+		ResumeSeq     uint64                   `json:"resume_seq,omitempty"`
 		ConfigRev     uint64                   `json:"config_rev"`
 		DEKHex        string                   `json:"dek_hex"`
 		DisplayDriver string                   `json:"display_driver,omitempty"`
 		Browser       *centerDispatchedBrowser `json:"browser,omitempty"`
-	}{OwnerEpoch: browser.OwnerEpoch, StateSeq: browser.LatestStateSeq, ConfigRev: browser.ConfigRev}
+	}{OwnerEpoch: browser.OwnerEpoch, StateSeq: browser.LatestStateSeq, ResumeSeq: browser.LatestStateSeq, ConfigRev: browser.ConfigRev}
 	if displayDriver != "" {
 		request.DisplayDriver = displayDriver
 	}
 	if browser.LatestStateSeq > 0 {
-		file, err := os.Open(browser.LatestCapsulePath)
+		capsuleSeq := capsuleSequenceFromPath(browser.LatestCapsulePath, browser.LatestStateSeq)
+		capsulePath, err := s.ensureCenterCapsule(context.Background(), browserID, capsuleSeq, browser.LatestCapsulePath)
+		if err != nil {
+			return err
+		}
+		file, err := os.Open(capsulePath)
 		if err != nil {
 			return err
 		}
@@ -750,6 +759,7 @@ func (s *Server) activateManagedTarget(browserID, targetNodeID string) error {
 		if err != nil {
 			return err
 		}
+		request.StateSeq = header.StateSeq
 		dek, err := capsule.UnwrapCenterDEK(header, s.vaultKey.PrivateKey)
 		if err != nil {
 			return err

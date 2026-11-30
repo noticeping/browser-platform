@@ -262,6 +262,18 @@ func (s *CenterStore) UpdateBrowserSnapshot(browserID string, leaseDeadlineUnix 
 	return nil
 }
 
+func (s *CenterStore) BackupVacuumIntoWithoutSetting(dstFile, settingKey string) error {
+	if err := s.BackupVacuumInto(dstFile); err != nil {
+		return err
+	}
+	backup, err := sql.Open("sqlite", dstFile)
+	if err != nil {
+		return err
+	}
+	_, err = backup.Exec("DELETE FROM kv_settings WHERE key=?", settingKey)
+	return errors.Join(err, backup.Close())
+}
+
 func (s *CenterStore) ResolveBrowserConflict(browserID, opID string, acceptNode bool) error {
 	tx, err := s.db.Begin()
 	if err != nil {

@@ -17,6 +17,10 @@ type SeqLister interface {
 	ListSeqs(ctx context.Context, scopeID string) ([]uint64, error)
 }
 
+type ScopeLister interface {
+	ListScopes(ctx context.Context) ([]string, error)
+}
+
 func parseSeqName(name string) (uint64, bool) {
 	if len(name) != len("seq-")+20+len(".bpbundle") || !strings.HasPrefix(name, "seq-") || !strings.HasSuffix(name, ".bpbundle") {
 		return 0, false

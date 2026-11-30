@@ -223,6 +223,13 @@
     sync();
   });
 
+  // 2c. Confirm Prompt on Sensitive Forms ([data-confirm])
+  document.addEventListener('submit', ev => {
+    const form = ev.target;
+    if (!(form instanceof HTMLFormElement) || !form.dataset.confirm) return;
+    if (!window.confirm(form.dataset.confirm)) ev.preventDefault();
+  });
+
   // 3. Instant Table Filter & Sort ([data-filter-root])
   document.querySelectorAll('[data-filter-root]').forEach(root => {
     const search = root.querySelector('[data-filter-search]');

@@ -21,10 +21,10 @@ Status: implemented
    - `center.Server` 内置可优雅排空（`Server.Close()` 等待退出后再关库）的后台调度循环，支持 `1 / 6 / 12 / 24` 小时周期热备、立即触发上传（`POST /settings/backup/center-now`）与离线加密包下载（`POST /settings/backup/center-download`），所有写/下载入口均纳入同源 `Origin` 与 CSRF 校验；
    - `bp-center restore` 支持 `--file`、 `--local-dir` 与 `--s3-*` 三类互斥源（支持 `BP_S3_SECRET_KEY`、`BP_RECOVERY_PASSPHRASE` 环境变量，避免密钥留在命令行历史），`--seq 0` 自动经 `ListSeqs` 选取云端最新快照，校验 CA 签名、解包 `PassSlot` 并经 `os.OpenRoot` 原子写入 `0600` 文件（非空目录默认拒绝覆盖，须显式 `--force`，写入异常自动回滚）。
 3. **桌面与移动端响应式界面重设计（`uikit.css` / `uikit.js` / `pages.html`）**：
-   - 将 `/settings?tab=backup` 扩展为 URL 参数可控（`data-tab-param="subtab"`）的四标签结构：「存储目标」「浏览器备份」「中心灾备」「导入恢复」——「存储目标」按所选目标类型（`none` / `s3` / `local`）动态展示对应输入项；「浏览器备份」独立控制节点胶囊开关与单实例保留份数；「中心灾备」提供状态 Hero 卡、4 格紧凑元数据网格、定时策略表单、立即执行/下载操作栏与按当前存储配置自动生成的 `bp-center restore` 命令卡；
+   - 将 `/settings?tab=backup` 扩展为 URL 参数可控（`data-tab-param="subtab"`）的四标签结构：「存储目标」「浏览器备份」「中心灾备」「浏览器恢复」——「存储目标」按所选目标类型（`none` / `s3` / `local`）动态展示对应输入项；「浏览器备份」统一配置中心本地金库保留份数（`1..30`，目录固定 `<--dir>/capsules` 只读展示）与外部存储开关及保留份数；「中心灾备」提供状态 Hero 卡、4 格紧凑元数据网格、定时策略表单、立即执行/下载操作栏与按当前存储配置自动生成的 `bp-center restore` 命令卡；「浏览器恢复」聚合中心本地金库、外部存储（按需扫描 + 流式拉取）与本地文件上传三来源恢复；
    - 重构 `/settings?tab=system` 与 `/nodes` 升级弹窗为统一的 Hero 状态卡 + 2×2 元数据网格 + 卡片式集群节点版本清单（`.fleet-ver-list`）+ 可横向滚动不撑破布局的命令卡（`.sys-cmd-card`）；
    - 在 `uikit.css` 的 `@media (max-width: 760px)` 中新增横向惯性滑动胶囊标签栏（`uikit.js` 自动滚动当前选中项入视口）、移动端底部抽屉弹窗（`dialog` 贴底圆角滑出）及 `/nodes` 手机端卡片布局（`.nodes-mobile-cards`），基础规则严格置于媒体查询之前以保证层叠优先级正确。
-4. **浏览器胶囊上传控制与中心存储目标分离**：中心将独立开关和保留数保存至 `browser_capsule_backup_json`，未配置时默认启用并保留 5 份；节点接收的 `backup_config_json` 携带 `keep_count`，值域为 `0..30`，`0` 关闭自动裁剪。禁用节点上传或中心目标为 `none` 时，中心仅同步 `{"kind":"none"}`；启用时同步存储目标、已保存的 S3 secret 和保留数。节点在远端 `Put` 成功并标记 outbox 完成后，按 browser ID 执行 `Prune`。该开关只改变在线节点配置，不修改中心自己的灾备 sink。
+4. **浏览器胶囊双副本保留与三来源安全恢复**：中心将外部备份开关、外部保留份数（`0..30`）与中心本地金库保留份数（`1..30`）保存至 `browser_capsule_backup_json`（默认启用、双边各留 5 份）；保存时立即按上限裁剪中心已有金库目录（同时保护活跃实例当前引用的胶囊）。节点上传外部存储与中心 `mirrorCapsule` 兜底上传均受开关控制并在上传后执行 `Prune`，关闭开关不影响节点向中心本地金库的强制同步。`backupsink` 新增 `ScopeLister` 支持按需枚举外部存储中的 `br-*` 备份；`ImportCapsuleToNode` 与节点 `centerActivateCapsule` 联合落实 3 条恢复护栏（拒绝覆盖运行中实例、跨节点恢复自动递增 `OwnerEpoch`、恢复旧序号通过 `resume_seq` 维持 `StateSeq` 单调不撞号并即时同步状态），Failover 复活与 `getCapsule` 在本地缺胶囊时通过 `ensureCenterCapsule` 自动从外部存储拉取兜底；中心本地 `deleted_browser_names_json` 仅记录本机已删除实例名称（云端自动热备时剔除，保持云端零明文）。
 
 ## Wire & Crypto Contract
 
@@ -40,6 +40,7 @@ Status: implemented
 - **直接复用 `.bpbundle v1` 浏览器胶囊格式来存中心状态**：最强理由是无需新增 `BPCNTR01` 魔数与解析代码；但 `.bpbundle` 强绑定 `browser_id` / `owner_epoch` / `manifest.json` 语义，若混用会导致管理员误将中心包当浏览器胶囊导入或反之。使用独立魔数 `BPCNTR01` 并在内部复用 `capsule.WrapDEK` / `capsule.UnwrapVaultKey` / `capsule.ValidatePassphraseSlot`，既做到物理防混用又零密码学重复代码。
 - **在手机端继续保留表格并仅加 `overflow-x: auto` 横向滚动**：最强理由是 CSS 改动量最小、无需调整 DOM 语义；但窄屏下管理节点版本、状态徽章与操作按钮仍需来回左右拖拽，体验割裂。通过 `.nodes-mobile-cards` 与卡片式 `.fleet-ver-list` 在桌面端保持紧凑信息密度、在手机端自然折排为卡片与底部抽屉。
 - **将节点胶囊开关并入中心存储目标配置**：最强理由是减少一项独立设置并沿用现有配置同步入口；但这会让停止节点上传同时影响中心灾备，无法表达两种备份目标的独立生命周期，因此使用单独配置并在节点同步时合并为一份生效配置。
+- **在 Web 界面开放修改中心本地金库目录（`<--dir>/capsules`）**：最强理由是允许管理员在界面里把胶囊临时改写到其他数据盘；但这直接破坏 `--dir` 单目录契约，在 `systemd`（`ProtectSystem=strict` + `ReadWritePaths=<--dir>`）下会立刻触发权限失败，在 Docker 部署下若改到未挂载路径会导致容器重建丢数据。因此中心本地金库路径固定为 `<--dir>/capsules` 只读展示，通过可配置的保留份数上限（`1..30`）与独立的外部存储目标解决空间管理需求。
 
 ## Consequences
 

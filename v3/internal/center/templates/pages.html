@@ -519,11 +519,12 @@
     </dl>
 
     <details style="padding:12px 14px;border-radius:10px;background:var(--bg-surface-subtle);border:1px solid var(--border-subtle)">
-      <summary style="cursor:pointer;font-weight:600;font-size:13px;color:var(--text-secondary)">底层胶囊与一致性元数据 (ID / Epoch / 封存时间)</summary>
+      <summary style="cursor:pointer;font-weight:600;font-size:13px;color:var(--text-secondary)">底层胶囊与一致性元数据 (ID / Epoch / 封存路径)</summary>
       <dl class="detail-grid" style="margin-top:12px">
         <div><dt>Browser ID</dt><dd class="mono">{{.Browser.ID}}</dd></div>
         <div><dt>权属纪元 / 配置修订</dt><dd class="mono">Epoch #{{.Browser.OwnerEpoch}} · rev #{{.Browser.ConfigRev}}</dd></div>
         <div><dt>最新胶囊封存时间</dt><dd class="mono">{{.CapsuleTimeText}}{{if gt .Browser.LatestStateSeq 0}} <span class="cell-sub">(Seq #{{.Browser.LatestStateSeq}})</span>{{end}}</dd></div>
+        <div><dt>中心本地金库目录</dt><dd class="mono" style="word-break:break-all">{{.CenterVaultDir}}{{if .LatestCapsuleFile}} <span class="cell-sub">({{.LatestCapsuleFile}})</span>{{end}} <button type="button" class="id-hover-badge" data-copy-text="{{.CenterVaultDir}}" title="复制中心本地金库目录">复制</button></dd></div>
         <div><dt>最新胶囊 SHA-256</dt><dd class="mono">{{if .CapsuleSHA256}}{{.CapsuleSHA256}}{{else}}尚未封存胶囊{{end}}</dd></div>
         <div><dt>租约截止时间</dt><dd class="mono">{{.LeaseDeadlineText}}</dd></div>
       </dl>
@@ -3261,11 +3262,11 @@
 
 <section class="panel tab-pane" data-tab-pane="admin-settings" data-pane-name="backup" hidden>
   <div class="panel-tabs">
-    <div class="panel-tab-list" data-tab-group="admin-backup-tabs" data-tab-param="subtab" role="tablist">
+    <div class="panel-tab-list" data-tab-group="admin-backup-tabs" data-tab-param="subtab" data-tab-auto-params="import:scan_remote" role="tablist">
       <button type="button" class="panel-tab active" data-tab-target="storage" role="tab" aria-selected="true">{{icon "cloud"}}存储目标</button>
       <button type="button" class="panel-tab" data-tab-target="browser" role="tab" aria-selected="false">{{icon "browser"}}浏览器备份</button>
       <button type="button" class="panel-tab" data-tab-target="center" role="tab" aria-selected="false">{{icon "shield"}}中心灾备</button>
-      <button type="button" class="panel-tab" data-tab-target="import" role="tab" aria-selected="false">{{icon "upload"}}导入恢复</button>
+      <button type="button" class="panel-tab" data-tab-target="import" role="tab" aria-selected="false">{{icon "upload"}}浏览器恢复</button>
     </div>
     <span class="badge {{if eq .Backup.Kind "s3"}}success{{else if eq .Backup.Kind "local"}}info{{else}}{{end}}">{{if eq .Backup.Kind "s3"}}S3 / R2 已配置{{else if eq .Backup.Kind "local"}}本地目录已配置{{else}}未配置存储目标{{end}}</span>
   </div>
@@ -3336,41 +3337,41 @@
           <div class="sys-hero-body">
             <span class="sys-hero-kicker">浏览器胶囊归档备份（.bpbundle）</span>
             <div class="sys-ver-row">
-              <span class="sys-ver-big">{{if and .BrowserCapsuleBackup.Enabled (ne .Backup.Kind "none")}}{{if gt .BrowserCapsuleBackup.KeepCount 0}}自动上传 · 单实例留 {{.BrowserCapsuleBackup.KeepCount}} 份{{else}}自动上传 · 不自动清理{{end}}{{else if eq .Backup.Kind "none"}}待配置存储目标{{else}}已停用归档上传{{end}}</span>
+              <span class="sys-ver-big">{{if and .BrowserCapsuleBackup.Enabled (ne .Backup.Kind "none")}}中心留 {{.BrowserCapsuleBackup.CenterKeepCount}} 份 · 外部{{if gt .BrowserCapsuleBackup.KeepCount 0}}留 {{.BrowserCapsuleBackup.KeepCount}} 份{{else}}不自动清理{{end}}{{else}}中心金库留 {{.BrowserCapsuleBackup.CenterKeepCount}} 份{{end}}</span>
               {{if and .BrowserCapsuleBackup.Enabled (ne .Backup.Kind "none")}}
-              <span class="badge success"><span class="badge-dot"></span>保护中</span>
+              <span class="badge success"><span class="badge-dot"></span>双副本保护中</span>
               {{else}}
-              <span class="badge">未启用</span>
+              <span class="badge info">仅中心本地金库</span>
               {{end}}
             </div>
-            <p class="sys-hero-sub">浏览器实例停机封存后，由所在节点将加密胶囊异步写入已配置的存储目标（含 Cookie、IndexedDB、扩展与配置，自动跳过可再生缓存与 <code>Downloads</code>）。</p>
+            <p class="sys-hero-sub">浏览器停机封存后<strong>强制同步至中心本地金库</strong>；若开启下方外部存储备份，节点上传且中心兜底镜像至已配置的 S3 / R2 或本地目录（含 Cookie、IndexedDB、扩展与配置，跳过可再生缓存与 <code>Downloads</code>）。</p>
           </div>
         </div>
       </div>
 
       {{if eq .Backup.Kind "none"}}
-      <div class="notice warning">尚未配置存储目标，当前节点仅在本地保留浏览器胶囊；请先在左侧「存储目标」配置 S3 / Cloudflare R2 或本地归档目录。</div>
+      <div class="notice warning">尚未配置外部存储目标，当前仅同步至中心本地金库；如需异地灾备请先在左侧「存储目标」配置 S3 / Cloudflare R2 或本地归档目录。</div>
       {{end}}
       {{if eq .Backup.Kind "local"}}
-      <div class="notice">当前存储目标为「宿主机本地目录」：每个节点会将所属浏览器胶囊写入<strong>该节点自己宿主机</strong>的 <code>{{.Backup.LocalDir}}</code>（不经中心中转）。</div>
+      <div class="notice">当前外部存储目标为「宿主机本地目录」：节点与中心会分别写入各自宿主机的 <code>{{.Backup.LocalDir}}</code>。</div>
       {{end}}
 
       <div class="sys-meta-grid">
         <div class="sys-meta-item">
-          <span class="sys-meta-label">存储目标</span>
+          <span class="sys-meta-label">中心本地金库（只读）</span>
+          <span class="sys-meta-val mono" style="font-size:12px;word-break:break-all">{{.CenterVaultDir}}</span>
+        </div>
+        <div class="sys-meta-item">
+          <span class="sys-meta-label">外部存储目标</span>
           <span class="sys-meta-val">{{if eq .Backup.Kind "s3"}}S3 / R2 ({{.Backup.Bucket}}){{else if eq .Backup.Kind "local"}}本地目录 ({{.Backup.LocalDir}}){{else}}未配置{{end}}</span>
         </div>
         <div class="sys-meta-item">
-          <span class="sys-meta-label">归档路径</span>
+          <span class="sys-meta-label">单实例保留策略</span>
+          <span class="sys-meta-val mono">中心 {{.BrowserCapsuleBackup.CenterKeepCount}} 份 / 外部 {{if gt .BrowserCapsuleBackup.KeepCount 0}}{{.BrowserCapsuleBackup.KeepCount}} 份{{else}}不限{{end}}</span>
+        </div>
+        <div class="sys-meta-item">
+          <span class="sys-meta-label">外部对象路径</span>
           <span class="sys-meta-val mono">{{if .Backup.Prefix}}{{.Backup.Prefix}}/{{end}}br-&lt;ID&gt;/</span>
-        </div>
-        <div class="sys-meta-item">
-          <span class="sys-meta-label">触发时机</span>
-          <span class="sys-meta-val">实例停机封存后自动上传</span>
-        </div>
-        <div class="sys-meta-item">
-          <span class="sys-meta-label">单实例保留</span>
-          <span class="sys-meta-val mono">{{if gt .BrowserCapsuleBackup.KeepCount 0}}最近 {{.BrowserCapsuleBackup.KeepCount}} 份{{else}}不自动清理{{end}}</span>
         </div>
       </div>
 
@@ -3378,12 +3379,18 @@
         <input type="hidden" name="csrf" value="{{.CSRF}}">
         <label class="check-label">
           <input type="checkbox" name="enabled" value="1" {{if .BrowserCapsuleBackup.Enabled}}checked{{end}}>
-          <span><strong>启用浏览器胶囊自动备份</strong>（保存后立即同步给全部在线节点；停用时仅关闭浏览器上传，不影响「中心灾备」）</span>
+          <span><strong>启用外部存储自动备份</strong>（节点封存上传 + 中心兜底镜像；停用后仍会强制同步中心本地金库，且不影响「中心灾备」）</span>
         </label>
-        <label style="max-width:420px">单个浏览器保留份数（0 = 不自动清理，1–30 = 保留最近 N 份）
-          <input type="number" name="keep_count" min="0" max="30" value="{{.BrowserCapsuleBackup.KeepCount}}" required>
-          <span class="field-help">每次胶囊上传成功后，节点按实例自动清理超出保留份数的更早快照（对 S3 / R2 与本地目录均生效）。</span>
-        </label>
+        <div class="dr-schedule-grid">
+          <label>中心本地金库保留份数（1–30，保存后立即裁剪）
+            <input type="number" name="center_keep_count" min="1" max="30" value="{{.BrowserCapsuleBackup.CenterKeepCount}}" required>
+            <span class="field-help">控制中心磁盘 <code>capsules/</code> 中每个实例保留的最新胶囊数（最少保留 1 份以支撑迁移与灾备复活）。</span>
+          </label>
+          <label>外部存储保留份数（0 = 不自动清理，1–30 = 保留最近 N 份）
+            <input type="number" name="keep_count" min="0" max="30" value="{{.BrowserCapsuleBackup.KeepCount}}" required>
+            <span class="field-help">每次上传至 S3 / Cloudflare R2 或本地归档目录成功后，按实例自动清理超出份数的更早快照。</span>
+          </label>
+        </div>
         <div class="form-actions">
           <button type="submit" class="btn-primary btn-sm">保存并同步到在线节点</button>
         </div>
@@ -3501,28 +3508,159 @@
   <div class="tab-pane" data-tab-pane="admin-backup-tabs" data-pane-name="import" hidden>
     <div class="panel-heading">
       <div>
-        <h2>导入 <code>.bpbundle</code> 胶囊并恢复到指定节点</h2>
-        <p>支持直接恢复本中心加密的胶囊（免填口令），或填写外部节点恢复主口令跨集群盲恢复单个浏览器环境。</p>
+        <h2>浏览器恢复（中心本地金库 / 外部存储 / 上传文件）</h2>
+        <p>支持从中心本地金库秒级找回、直接从 Cloudflare R2 / S3 / 本地归档拉取恢复，或上传离线 <code>.bpbundle</code> 文件跨集群盲恢复。按原 <code>Browser ID</code> 恢复至目标节点：运行中实例需先停止，恢复旧序号自动保持单调不撞号。</p>
       </div>
     </div>
-    <div class="panel-body">
-      <form class="stack-form" method="post" action="/capsules/import" enctype="multipart/form-data">
-        <input type="hidden" name="csrf" value="{{.CSRF}}">
-        <div class="dropzone" data-dropzone>
-          <input type="file" name="capsule" accept=".bpbundle" required hidden>
-          <strong data-dropzone-label>点击选择或拖拽 <code>.bpbundle</code> 胶囊文件到此处</strong>
-          <small>全流式 AES-256-GCM 验签解包，恢复完成后立即出现在浏览器管理列表中</small>
+    <div class="panel-body stack-form">
+      <div class="restore-source-card stack-form">
+        <div class="restore-source-head">
+          <div>
+            <h3>1. 从中心本地金库恢复 <span class="count-pill">{{len .VaultBackups}}</span></h3>
+            <p class="field-help" style="margin:2px 0 0">目录：<code class="mono">{{.CenterVaultDir}}</code>（零外网流量；支持找回误删实例或回滚历史版本，可清理已删除实例的残留旧胶囊）</p>
+          </div>
         </div>
-        <div class="form-two-col">
-          <label>目标恢复节点
-            <select name="target_node_id" required>
-              {{range .Nodes}}<option value="{{.ID}}">{{.Name}} ({{if .TunnelOnline}}实时在线{{else}}{{.FreshnessText}}{{end}})</option>{{end}}
-            </select>
-          </label>
-          <label>恢复主口令（仅外部胶囊需要，本中心胶囊留空即可）<input type="password" name="passphrase" autocomplete="off" placeholder="选填"></label>
+        {{if .VaultBackups}}
+        <div class="fleet-ver-list">
+          {{range .VaultBackups}}
+          <div class="fleet-ver-item">
+            <div class="fleet-ver-main">
+              <div class="entity-title-row">
+                <strong>{{.BrowserName}}</strong>
+                {{if .Active}}
+                  {{if .IsRunning}}<span class="badge warning">活跃 · 运行中</span>{{else}}<span class="badge info">活跃实例</span>{{end}}
+                {{else}}
+                  <span class="badge">已删除实例</span>
+                {{end}}
+                <button type="button" class="id-hover-badge" data-copy-text="{{.BrowserID}}" title="浏览器 ID：{{.BrowserID}}（点击复制）">ID</button>
+              </div>
+              <div class="entity-subline">
+                <span>共 {{len .Seqs}} 份</span>
+                <span class="meta-sep">·</span>
+                <span class="mono">最新 #{{.LatestSeq}} ({{.LatestSize}})</span>
+                {{if .LatestTime}}<span class="meta-sep">·</span><span class="mono">{{.LatestTime}}</span>{{end}}
+                {{if .NodeName}}<span class="meta-sep">·</span><span>当前节点 {{.NodeName}}</span>{{end}}
+              </div>
+            </div>
+            <div class="restore-row-actions">
+              <form class="restore-row-form" method="post" action="/capsules/restore-vault"{{if .Active}} data-confirm="将覆盖当前活跃浏览器「{{.BrowserName}}」的状态（覆盖前的最新快照仍保留在中心金库中，可随时撤回），确认恢复？"{{end}}>
+                <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                <input type="hidden" name="browser_id" value="{{.BrowserID}}">
+                <select name="seq" aria-label="选择恢复版本">
+                  {{range .Seqs}}<option value="{{.}}">Seq #{{.}}</option>{{end}}
+                </select>
+                <select name="target_node_id" aria-label="目标恢复节点" required>
+                  {{range $.Nodes}}<option value="{{.ID}}">{{.Name}}{{if not .TunnelOnline}} (离线){{end}}</option>{{end}}
+                </select>
+                <button type="submit" class="btn-primary btn-sm"{{if or .IsRunning (not $.Nodes)}} disabled{{end}}{{if .IsRunning}} title="请先停止该浏览器再恢复"{{end}}>恢复到节点</button>
+              </form>
+              {{if not .Active}}
+              <form method="post" action="/capsules/delete-vault" style="margin:0" data-confirm="将永久删除已删除实例「{{.BrowserName}}」在中心本地金库中的全部历史胶囊（不影响 R2 / 外部存储），确认清理？">
+                <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                <input type="hidden" name="browser_id" value="{{.BrowserID}}">
+                <input type="hidden" name="seq" value="0">
+                <button type="submit" class="btn-danger btn-sm">彻底清理</button>
+              </form>
+              {{end}}
+            </div>
+          </div>
+          {{end}}
         </div>
-        <div class="form-actions"><button type="submit" class="btn-primary">{{icon "upload"}}上传并恢复到节点</button></div>
-      </form>
+        {{else}}
+        <div class="empty-state" style="padding:18px">
+          <strong>中心本地金库暂无胶囊文件</strong>
+          <p>浏览器实例首次停机封存后会自动同步到此处。</p>
+        </div>
+        {{end}}
+      </div>
+
+      <div class="restore-source-card stack-form">
+        <div class="restore-source-head">
+          <div>
+            <h3>2. 从外部存储目标直接拉取恢复</h3>
+            <p class="field-help" style="margin:2px 0 0">直接扫描已配置的 {{if eq .Backup.Kind "s3"}}S3 / Cloudflare R2 ({{.Backup.Bucket}}){{else if eq .Backup.Kind "local"}}本地归档目录 ({{.Backup.LocalDir}}){{else}}外部存储目标{{end}} 并流式拉取恢复，无需手动下载再上传。</p>
+          </div>
+          {{if ne .Backup.Kind "none"}}
+          <a class="button btn-quiet btn-sm" href="/settings?tab=backup&amp;subtab=import&amp;scan_remote=1">{{icon "refresh"}}{{if .RemoteBackupScanned}}重新扫描外部存储{{else}}扫描存储目标中的备份{{end}}</a>
+          {{end}}
+        </div>
+        {{if eq .Backup.Kind "none"}}
+        <div class="notice">当前尚未配置外部存储目标；如需从 Cloudflare R2 / S3 或本地归档目录拉取恢复，请先前往「存储目标」子页配置。</div>
+        {{else if .RemoteBackupScanError}}
+        <div class="notice danger">扫描外部存储失败：{{.RemoteBackupScanError}}</div>
+        {{else if .RemoteBackupScanned}}
+          {{if .RemoteBackups}}
+          <div class="fleet-ver-list">
+            {{range .RemoteBackups}}
+            <div class="fleet-ver-item">
+              <div class="fleet-ver-main">
+                <div class="entity-title-row">
+                  <strong>{{.BrowserName}}</strong>
+                  {{if .Active}}
+                    {{if .IsRunning}}<span class="badge warning">活跃 · 运行中</span>{{else}}<span class="badge info">活跃实例</span>{{end}}
+                  {{else}}
+                    <span class="badge">已删除 / 外部实例</span>
+                  {{end}}
+                  <button type="button" class="id-hover-badge" data-copy-text="{{.BrowserID}}" title="浏览器 ID：{{.BrowserID}}（点击复制）">ID</button>
+                </div>
+                <div class="entity-subline">
+                  <span>共 {{len .Seqs}} 份</span>
+                  <span class="meta-sep">·</span>
+                  <span class="mono">最新 #{{.LatestSeq}}</span>
+                </div>
+              </div>
+              <div class="restore-row-actions">
+                <form class="restore-row-form" method="post" action="/capsules/restore-remote"{{if .Active}} data-confirm="将从外部存储拉取并覆盖当前活跃浏览器「{{.BrowserName}}」的状态（覆盖前的最新快照仍保留在金库中，可随时撤回），确认恢复？"{{end}}>
+                  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                  <input type="hidden" name="browser_id" value="{{.BrowserID}}">
+                  <select name="seq" aria-label="选择外部存储版本">
+                    {{range .Seqs}}<option value="{{.}}">Seq #{{.}}</option>{{end}}
+                  </select>
+                  <select name="target_node_id" aria-label="目标恢复节点" required>
+                    {{range $.Nodes}}<option value="{{.ID}}">{{.Name}}{{if not .TunnelOnline}} (离线){{end}}</option>{{end}}
+                  </select>
+                  <button type="submit" class="btn-primary btn-sm"{{if or .IsRunning (not $.Nodes)}} disabled{{end}}{{if .IsRunning}} title="请先停止该浏览器再恢复"{{end}}>拉取并恢复</button>
+                </form>
+              </div>
+            </div>
+            {{end}}
+          </div>
+          {{else}}
+          <div class="empty-state" style="padding:18px">
+            <strong>外部存储中未发现浏览器胶囊</strong>
+            <p>仅扫描 <code>br-*/</code> 浏览器备份目录（中心灾备目录 <code>_center/</code> 已自动排除）。</p>
+          </div>
+          {{end}}
+        {{else}}
+        <div class="notice">为避免打开设置页时产生多余外部请求，请点击右上角「扫描存储目标中的备份」按需拉取清单。</div>
+        {{end}}
+      </div>
+
+      <div class="restore-source-card stack-form">
+        <div class="restore-source-head">
+          <div>
+            <h3>3. 上传本地 <code>.bpbundle</code> 文件恢复</h3>
+            <p class="field-help" style="margin:2px 0 0">适用于离线导出留底的胶囊文件，或填写原集群「恢复主口令」进行跨集群盲恢复。</p>
+          </div>
+        </div>
+        <form class="stack-form" method="post" action="/capsules/import" enctype="multipart/form-data">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <div class="dropzone" data-dropzone>
+            <input type="file" name="capsule" accept=".bpbundle" required hidden>
+            <strong data-dropzone-label>点击选择或拖拽 <code>.bpbundle</code> 胶囊文件到此处</strong>
+            <small>全流式 AES-256-GCM 验签解包，恢复完成后立即出现在浏览器管理列表中</small>
+          </div>
+          <div class="form-two-col">
+            <label>目标恢复节点
+              <select name="target_node_id" required>
+                {{range .Nodes}}<option value="{{.ID}}">{{.Name}} ({{if .TunnelOnline}}实时在线{{else}}{{.FreshnessText}}{{end}})</option>{{end}}
+              </select>
+            </label>
+            <label>恢复主口令（仅外部集群胶囊需要，本中心胶囊留空即可）<input type="password" name="passphrase" autocomplete="off" placeholder="选填"></label>
+          </div>
+          <div class="form-actions"><button type="submit" class="btn-primary">{{icon "upload"}}上传并恢复到节点</button></div>
+        </form>
+      </div>
     </div>
   </div>
 </section>

@@ -1681,6 +1681,13 @@ func TestImportCapsuleToNodeOverMTLSTunnel(t *testing.T) {
 	if err := source.Close(); err != nil {
 		t.Fatal(err)
 	}
+	priorSnapshot := `{"name":"Before Restore","run_state":"stopped"}`
+	if err := test.server.store.RegisterNodeBrowser("imported-browser", "previous-node", 7, "offline_autonomous", 0, priorSnapshot); err != nil {
+		t.Fatal(err)
+	}
+	if err := test.server.store.UpdateBrowserSnapshot("imported-browser", 0, 12, "", "", priorSnapshot); err != nil {
+		t.Fatal(err)
+	}
 	source, err = os.Open(sourcePath)
 	if err != nil {
 		t.Fatal(err)
@@ -1691,8 +1698,20 @@ func TestImportCapsuleToNodeOverMTLSTunnel(t *testing.T) {
 		t.Fatalf("capsule import = %q, %v", browserID, err)
 	}
 	browser, err := test.server.store.GetBrowser(browserID)
-	if err != nil || browser.OwnerNodeID != "import-node" || browser.LatestStateSeq != 1 {
+	if err != nil || browser.OwnerNodeID != "import-node" || browser.OwnerEpoch != 8 || browser.LatestStateSeq != 12 {
 		t.Fatalf("imported center browser = %#v, %v", browser, err)
+	}
+	var restoredSnapshot browserSnapshot
+	if err := json.Unmarshal([]byte(browser.SnapshotJSON), &restoredSnapshot); err != nil || restoredSnapshot.Name != "Imported" {
+		t.Fatalf("imported center snapshot = %#v, %v", restoredSnapshot, err)
+	}
+	importedNodeBrowser, err := nodeStore.LoadBrowser(browserID)
+	if err != nil || importedNodeBrowser.OwnerEpoch != 8 || importedNodeBrowser.StateSeq != 12 || importedNodeBrowser.Config.Name != "Imported" {
+		t.Fatalf("node imported browser state = %#v, %v", importedNodeBrowser, err)
+	}
+	importedCapsules, err := nodeStore.ListCapsules(browserID)
+	if err != nil || len(importedCapsules) != 1 || importedCapsules[0].StateSeq != 1 {
+		t.Fatalf("node imported capsule records = %#v, %v", importedCapsules, err)
 	}
 	mirrored := filepath.Join(backupDir, browserID, fmt.Sprintf("seq-%020d.bpbundle", 1))
 	deadline := time.Now().Add(2 * time.Second)
@@ -1704,5 +1723,42 @@ func TestImportCapsuleToNodeOverMTLSTunnel(t *testing.T) {
 			t.Fatal("center backup sink did not mirror imported capsule")
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+	failoverEnrollment := test.enroll(t, "capsule-failover-node", "")
+	failoverNode, failoverNodeStore, _, _ := startCenterTunnelNode(t, test.http.URL, mtls.URL, failoverEnrollment, true)
+	defer failoverNode.Close()
+	defer failoverNodeStore.Close()
+	if !waitForNodeTunnels(t, test.server, "capsule-failover-node") {
+		t.Fatal("capsule failover node did not establish its mTLS tunnel")
+	}
+	if err := test.server.store.TransferImportedBrowser("imported-browser", "capsule-failover-node", 9); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(test.server.cfg.Dir, "capsules", "imported-browser", "1.bpbundle")); err != nil {
+		t.Fatal(err)
+	}
+	if err := test.server.activateManagedTarget("imported-browser", "capsule-failover-node"); err != nil {
+		t.Fatalf("failover activation from remote capsule fallback: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(test.server.cfg.Dir, "capsules", "imported-browser", "1.bpbundle")); err != nil {
+		t.Fatalf("remote capsule was not restored to the center vault: %v", err)
+	}
+	failoverBrowser, err := failoverNodeStore.LoadBrowser("imported-browser")
+	if err != nil || failoverBrowser.OwnerEpoch != 9 || failoverBrowser.StateSeq != 12 {
+		t.Fatalf("failover node browser state = %#v, %v", failoverBrowser, err)
+	}
+	if err := test.server.store.SetSetting(deletedBrowserNamesSetting, `{"deleted-import":"Old Deleted Name"}`); err != nil {
+		t.Fatal(err)
+	}
+	deletedCapsule := createRestoreTestCapsule(t, test.server, "deleted-import", 2, 2, "Restored Deleted Browser")
+	if restoredID, err := test.server.ImportCapsuleToNode("import-node", bytes.NewReader(deletedCapsule), ""); err != nil || restoredID != "deleted-import" {
+		t.Fatalf("deleted browser restore = %q, %v", restoredID, err)
+	}
+	deletedNames, err := test.server.deletedBrowserNames()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := deletedNames["deleted-import"]; exists {
+		t.Fatal("deleted browser name memo remained after successful restore")
 	}
 }

@@ -100,6 +100,28 @@ func (s *LocalSink) ListSeqs(ctx context.Context, scopeID string) ([]uint64, err
 	return seqs, nil
 }
 
+func (s *LocalSink) ListScopes(ctx context.Context) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(s.root)
+	if os.IsNotExist(err) {
+		return []string{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	scopes := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".") || !entry.IsDir() {
+			continue
+		}
+		scopes = append(scopes, entry.Name())
+	}
+	sort.Strings(scopes)
+	return scopes, nil
+}
+
 func (s *LocalSink) Prune(ctx context.Context, browserID string, keep int) error {
 	if err := ctx.Err(); err != nil {
 		return err

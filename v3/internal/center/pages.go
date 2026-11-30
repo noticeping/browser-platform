@@ -1,6 +1,7 @@
 package center
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -827,6 +828,7 @@ func (s *Server) renderBrowser(w http.ResponseWriter, r *http.Request, browserID
 	}
 	view := CenterBrowserDetailView{
 		CSRF: csrf, Browser: row, Timezone: timezone, CapsuleTimeText: capsuleTimeText, CapsuleSHA256: browser.LatestCapsuleSHA256,
+		CenterVaultDir:    filepath.Join(s.cfg.Dir, "capsules", browserID),
 		LeaseDeadlineText: leaseDeadline, CurrentSnapshotJSON: browser.SnapshotJSON,
 		Regions: s.AllRegions(), Displays: s.AllDisplays(),
 		GlobalProxies: proxies, TargetNodes: targetNodeChoices(nodes, browser.OwnerNodeID, s),
@@ -835,6 +837,9 @@ func (s *Server) renderBrowser(w http.ResponseWriter, r *http.Request, browserID
 		Collab: collabState, Fingerprint: fpCfg, FP5: fp5Report, FP5ObservedText: fp5ObservedText,
 		LanguagesCSV:         strings.Join(fpCfg.Region.Languages, ", "),
 		DisplayDriverOptions: driverOptions, CurrentDriverUnsupported: driverUnsupported, OwnerDriversKnown: driversKnown,
+	}
+	if browser.LatestStateSeq > 0 {
+		view.LatestCapsuleFile = fmt.Sprintf("%d.bpbundle", browser.LatestStateSeq)
 	}
 	if view.CurrentSnapshotJSON == "" {
 		view.CurrentSnapshotJSON = `{}`
@@ -1724,6 +1729,22 @@ func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, sessionI
 	latestRelease := s.CachedPlatformRelease()
 	backup := s.GetCenterBackupConfig()
 	browserCapsuleBackup := s.GetBrowserCapsuleBackupConfig()
+	vaultBackups := s.ListCenterVaultBackups()
+	var remoteBackups []RemoteBrowserBackup
+	remoteBackupScanned := false
+	remoteBackupScanError := ""
+	if r.URL.Query().Get("scan_remote") == "1" && backup.Kind != "none" {
+		remoteBackupScanned = true
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		scanned, scanErr := s.ListRemoteBrowserBackups(ctx)
+		cancel()
+		if scanErr != nil {
+			remoteBackupScanError = scanErr.Error()
+		}
+		if scanErr == nil {
+			remoteBackups = scanned
+		}
+	}
 	centerState := s.GetCenterStateBackupConfig()
 	lastBackupTime, lastBackupSize := "", ""
 	if centerState.LastBackupAt > 0 {
@@ -1765,6 +1786,11 @@ func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, sessionI
 		AuditRows:               auditRows,
 		Backup:                  backup,
 		BrowserCapsuleBackup:    browserCapsuleBackup,
+		CenterVaultDir:          filepath.Join(s.cfg.Dir, "capsules"),
+		VaultBackups:            vaultBackups,
+		RemoteBackups:           remoteBackups,
+		RemoteBackupScanned:     remoteBackupScanned,
+		RemoteBackupScanError:   remoteBackupScanError,
 		CenterStateBackup:       centerState,
 		HasRecoveryPassphrase:   s.HasConfiguredRecoveryPassphrase(),
 		CenterStateLastTimeText: lastBackupTime,
@@ -1898,6 +1924,15 @@ func (s *Server) handlePagePost(w http.ResponseWriter, r *http.Request, sessionI
 		return
 	case "/settings/backup/browser":
 		s.saveBrowserBackupAction(w, r, sessionID)
+		return
+	case "/capsules/restore-vault":
+		s.restoreVaultCapsuleAction(w, r, sessionID)
+		return
+	case "/capsules/restore-remote":
+		s.restoreRemoteCapsuleAction(w, r, sessionID)
+		return
+	case "/capsules/delete-vault":
+		s.deleteVaultCapsuleAction(w, r, sessionID)
 		return
 	case "/settings/backup/sqlite":
 		s.backupDatabase(w)
@@ -2310,7 +2345,16 @@ func (s *Server) deleteBrowserAction(w http.ResponseWriter, r *http.Request, ses
 		return
 	}
 	if !s.HasNodeTunnel(browser.OwnerNodeID) && browser.LatestStateSeq == 0 {
-		_ = s.store.DeleteBrowser(browserID)
+		if err := s.rememberDeletedBrowserName(browser); err != nil {
+			s.setFlash(sessionID, "移除目录记录失败："+err.Error(), "danger")
+			http.Redirect(w, r, safeReturnPath(r.FormValue("return"), "/"), http.StatusSeeOther)
+			return
+		}
+		if err := s.store.DeleteBrowser(browserID); err != nil {
+			s.setFlash(sessionID, "移除目录记录失败："+err.Error(), "danger")
+			http.Redirect(w, r, safeReturnPath(r.FormValue("return"), "/"), http.StatusSeeOther)
+			return
+		}
 		s.setFlash(sessionID, "未落地目录记录已移除", "success")
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
@@ -2509,8 +2553,17 @@ func (s *Server) saveBrowserBackupAction(w http.ResponseWriter, r *http.Request,
 		http.Redirect(w, r, "/settings?tab=backup&subtab=browser", http.StatusSeeOther)
 		return
 	}
+	centerKeepCount := s.GetBrowserCapsuleBackupConfig().CenterKeepCount
+	if value := strings.TrimSpace(r.FormValue("center_keep_count")); value != "" {
+		centerKeepCount, err = strconv.Atoi(value)
+		if err != nil {
+			s.setFlash(sessionID, "保存浏览器胶囊备份配置失败：中心本地金库保留份数须为整数", "danger")
+			http.Redirect(w, r, "/settings?tab=backup&subtab=browser", http.StatusSeeOther)
+			return
+		}
+	}
 	enabled := r.FormValue("enabled") == "1" || r.FormValue("enabled") == "on"
-	synced, failed, err := s.SaveBrowserCapsuleBackupConfig(enabled, keepCount)
+	synced, failed, err := s.SaveBrowserCapsuleBackupConfig(enabled, keepCount, centerKeepCount)
 	if err != nil {
 		s.setFlash(sessionID, "保存浏览器胶囊备份配置失败："+err.Error(), "danger")
 		http.Redirect(w, r, "/settings?tab=backup&subtab=browser", http.StatusSeeOther)
@@ -2523,25 +2576,88 @@ func (s *Server) saveBrowserBackupAction(w http.ResponseWriter, r *http.Request,
 func (s *Server) importCapsuleAction(w http.ResponseWriter, r *http.Request, sessionID string) {
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
 		s.setFlash(sessionID, "读取上传胶囊失败："+err.Error(), "danger")
-		http.Redirect(w, r, "/settings?tab=backup", http.StatusSeeOther)
+		http.Redirect(w, r, "/settings?tab=backup&subtab=import", http.StatusSeeOther)
 		return
 	}
 	targetNode := strings.TrimSpace(r.FormValue("target_node_id"))
 	file, _, err := r.FormFile("capsule")
 	if err != nil {
 		s.setFlash(sessionID, "请选择要导入恢复的 .bpbundle 胶囊文件", "danger")
-		http.Redirect(w, r, "/settings?tab=backup", http.StatusSeeOther)
+		http.Redirect(w, r, "/settings?tab=backup&subtab=import", http.StatusSeeOther)
 		return
 	}
 	defer file.Close()
 	browserID, err := s.ImportCapsuleToNode(targetNode, file, r.FormValue("passphrase"))
 	if err != nil {
 		s.setFlash(sessionID, "胶囊恢复失败（如为外部节点导出包请填写恢复主口令）："+err.Error(), "danger")
-		http.Redirect(w, r, "/settings?tab=backup", http.StatusSeeOther)
+		http.Redirect(w, r, "/settings?tab=backup&subtab=import", http.StatusSeeOther)
 		return
 	}
 	s.setFlash(sessionID, fmt.Sprintf("胶囊 %s 已解包恢复到目标节点，可直接打开使用", browserID), "success")
-	http.Redirect(w, r, "/browsers/"+browserID, http.StatusSeeOther)
+	http.Redirect(w, r, "/settings?tab=backup&subtab=import", http.StatusSeeOther)
+}
+
+func (s *Server) restoreVaultCapsuleAction(w http.ResponseWriter, r *http.Request, sessionID string) {
+	seq, err := strconv.ParseUint(capsuleSequenceFormValue(r), 10, 64)
+	if err != nil {
+		s.setFlash(sessionID, "中心本地金库恢复失败：无效胶囊序号", "danger")
+		http.Redirect(w, r, "/settings?tab=backup&subtab=import", http.StatusSeeOther)
+		return
+	}
+	browserID, err := s.RestoreFromCenterVault(r.FormValue("browser_id"), seq, r.FormValue("target_node_id"), r.FormValue("passphrase"))
+	if err != nil {
+		s.setFlash(sessionID, "中心本地金库恢复失败："+err.Error(), "danger")
+		http.Redirect(w, r, "/settings?tab=backup&subtab=import", http.StatusSeeOther)
+		return
+	}
+	s.setFlash(sessionID, fmt.Sprintf("中心本地金库中的胶囊 %s 已恢复到目标节点", browserID), "success")
+	http.Redirect(w, r, "/settings?tab=backup&subtab=import", http.StatusSeeOther)
+}
+
+func (s *Server) restoreRemoteCapsuleAction(w http.ResponseWriter, r *http.Request, sessionID string) {
+	seq, err := strconv.ParseUint(capsuleSequenceFormValue(r), 10, 64)
+	if err != nil {
+		s.setFlash(sessionID, "外部存储恢复失败：无效胶囊序号", "danger")
+		http.Redirect(w, r, "/settings?tab=backup&subtab=import", http.StatusSeeOther)
+		return
+	}
+	browserID, err := s.RestoreFromRemoteSink(r.Context(), r.FormValue("browser_id"), seq,
+		r.FormValue("target_node_id"), r.FormValue("passphrase"))
+	if err != nil {
+		s.setFlash(sessionID, "外部存储恢复失败："+err.Error(), "danger")
+		http.Redirect(w, r, "/settings?tab=backup&subtab=import", http.StatusSeeOther)
+		return
+	}
+	s.setFlash(sessionID, fmt.Sprintf("外部存储中的胶囊 %s 已恢复到目标节点", browserID), "success")
+	http.Redirect(w, r, "/settings?tab=backup&subtab=import", http.StatusSeeOther)
+}
+
+func (s *Server) deleteVaultCapsuleAction(w http.ResponseWriter, r *http.Request, sessionID string) {
+	seq := uint64(0)
+	if value := capsuleSequenceFormValue(r); value != "" {
+		parsed, err := strconv.ParseUint(value, 10, 64)
+		if err != nil {
+			s.setFlash(sessionID, "删除中心本地胶囊失败：无效胶囊序号", "danger")
+			http.Redirect(w, r, "/settings?tab=backup&subtab=import", http.StatusSeeOther)
+			return
+		}
+		seq = parsed
+	}
+	if err := s.DeleteCenterVaultBackup(r.FormValue("browser_id"), seq); err != nil {
+		s.setFlash(sessionID, "删除中心本地胶囊失败："+err.Error(), "danger")
+		http.Redirect(w, r, "/settings?tab=backup&subtab=import", http.StatusSeeOther)
+		return
+	}
+	s.setFlash(sessionID, "中心本地金库胶囊已删除", "success")
+	http.Redirect(w, r, "/settings?tab=backup&subtab=import", http.StatusSeeOther)
+}
+
+func capsuleSequenceFormValue(r *http.Request) string {
+	sequence := strings.TrimSpace(r.FormValue("state_seq"))
+	if sequence != "" {
+		return sequence
+	}
+	return strings.TrimSpace(r.FormValue("seq"))
 }
 
 func (s *Server) mintEnrollToken(w http.ResponseWriter, r *http.Request, sessionID string) {

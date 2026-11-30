@@ -33,8 +33,9 @@ type CenterBackupConfig struct {
 }
 
 type BrowserCapsuleBackupConfig struct {
-	Enabled   bool `json:"enabled"`
-	KeepCount int  `json:"keep_count"`
+	Enabled         bool `json:"enabled"`
+	KeepCount       int  `json:"keep_count"`
+	CenterKeepCount int  `json:"center_keep_count"`
 }
 
 const browserCapsuleBackupSetting = "browser_capsule_backup_json"
@@ -87,10 +88,13 @@ func (s *Server) GetBrowserCapsuleBackupConfig() BrowserCapsuleBackupConfig {
 	if err == nil {
 		var config BrowserCapsuleBackupConfig
 		if json.Unmarshal([]byte(raw), &config) == nil {
+			if config.CenterKeepCount <= 0 {
+				config.CenterKeepCount = 5
+			}
 			return config
 		}
 	}
-	return BrowserCapsuleBackupConfig{Enabled: true, KeepCount: 5}
+	return BrowserCapsuleBackupConfig{Enabled: true, KeepCount: 5, CenterKeepCount: 5}
 }
 
 func (s *Server) SaveAndSyncBackupConfig(config CenterBackupConfig, secretKey string, syncNodes bool) (synced, failed int, err error) {
@@ -124,13 +128,16 @@ func (s *Server) SaveAndSyncBackupConfig(config CenterBackupConfig, secretKey st
 	return s.syncBackupConfigToNodes(config, resolved, s.GetBrowserCapsuleBackupConfig())
 }
 
-func (s *Server) SaveBrowserCapsuleBackupConfig(enabled bool, keepCount int) (synced, failed int, err error) {
+func (s *Server) SaveBrowserCapsuleBackupConfig(enabled bool, keepCount, centerKeepCount int) (synced, failed int, err error) {
 	if keepCount < 0 || keepCount > 30 {
-		return 0, 0, errors.New("单个浏览器保留份数须在 0–30 之间")
+		return 0, 0, errors.New("外部存储单实例保留份数须在 0–30 之间")
+	}
+	if centerKeepCount < 1 || centerKeepCount > 30 {
+		return 0, 0, errors.New("中心本地金库保留份数须在 1–30 之间")
 	}
 	s.backupMu.Lock()
 	defer s.backupMu.Unlock()
-	config := BrowserCapsuleBackupConfig{Enabled: enabled, KeepCount: keepCount}
+	config := BrowserCapsuleBackupConfig{Enabled: enabled, KeepCount: keepCount, CenterKeepCount: centerKeepCount}
 	data, err := json.Marshal(config)
 	if err != nil {
 		return 0, 0, err
@@ -138,6 +145,7 @@ func (s *Server) SaveBrowserCapsuleBackupConfig(enabled bool, keepCount int) (sy
 	if err := s.store.SetSetting(browserCapsuleBackupSetting, string(data)); err != nil {
 		return 0, 0, err
 	}
+	s.pruneAllCenterCapsules(centerKeepCount)
 	backupConfig := s.GetCenterBackupConfig()
 	secret := ""
 	if enabled && backupConfig.Kind == "s3" {
@@ -401,8 +409,39 @@ func (s *Server) ImportCapsuleToNode(targetNodeID string, reader io.Reader, pass
 	if err != nil {
 		return "", err
 	}
-	if !validIdentity(targetNodeID) || !validIdentity(header.BrowserID) || header.OwnerEpoch == 0 || header.StateSeq == 0 {
+	if !validIdentity(targetNodeID) || targetNodeID == "." || targetNodeID == ".." ||
+		!validIdentity(header.BrowserID) || header.BrowserID == "." || header.BrowserID == ".." || header.OwnerEpoch == 0 || header.StateSeq == 0 {
 		return "", errors.New("invalid capsule target or identity")
+	}
+	browser, browserErr := s.store.GetBrowser(header.BrowserID)
+	if browserErr != nil && !errors.Is(browserErr, sql.ErrNoRows) {
+		return "", browserErr
+	}
+	browserExists := browserErr == nil
+	targetEpoch := header.OwnerEpoch
+	resumeSeq := header.StateSeq
+	snapshotJSON := "{}"
+	if browserExists {
+		var snapshot browserSnapshot
+		_ = json.Unmarshal([]byte(browser.SnapshotJSON), &snapshot)
+		if snapshot.RunState != "" && snapshot.RunState != "stopped" {
+			return "", errors.New("该浏览器当前正在运行，请先停止后再恢复")
+		}
+		if snapshot.RunState == "" && browser.LeaseDeadlineUnix > s.now().Unix() {
+			return "", errors.New("该浏览器当前正在运行，请先停止后再恢复")
+		}
+		if browser.OwnerEpoch > targetEpoch {
+			targetEpoch = browser.OwnerEpoch
+		}
+		if browser.OwnerNodeID != "" && browser.OwnerNodeID != targetNodeID {
+			targetEpoch++
+		}
+		if browser.LatestStateSeq > resumeSeq {
+			resumeSeq = browser.LatestStateSeq
+		}
+		if browser.SnapshotJSON != "" {
+			snapshotJSON = browser.SnapshotJSON
+		}
 	}
 	var dek []byte
 	dek, err = capsule.UnwrapCenterDEK(header, s.vaultKey.PrivateKey)
@@ -421,24 +460,6 @@ func (s *Server) ImportCapsuleToNode(targetNodeID string, reader io.Reader, pass
 	if err != nil {
 		return "", err
 	}
-	browser, err := s.store.GetBrowser(header.BrowserID)
-	if err != nil {
-		if !errors.Is(err, sql.ErrNoRows) {
-			return "", err
-		}
-		if err := s.store.RegisterNodeBrowser(header.BrowserID, targetNodeID, header.OwnerEpoch, "offline_autonomous", 0, "{}"); err != nil {
-			return "", err
-		}
-		browser, err = s.store.GetBrowser(header.BrowserID)
-		if err != nil {
-			return "", err
-		}
-	}
-	if browser.OwnerNodeID != targetNodeID || browser.OwnerEpoch != header.OwnerEpoch {
-		if err := s.store.TransferImportedBrowser(header.BrowserID, targetNodeID, header.OwnerEpoch); err != nil {
-			return "", err
-		}
-	}
 	capsuleDir := filepath.Join(s.cfg.Dir, "capsules", header.BrowserID)
 	if err := os.MkdirAll(capsuleDir, 0o700); err != nil {
 		return "", err
@@ -451,25 +472,41 @@ func (s *Server) ImportCapsuleToNode(targetNodeID string, reader io.Reader, pass
 	if err != nil {
 		return "", err
 	}
-	if err := s.store.UpdateBrowserSnapshot(header.BrowserID, 0, header.StateSeq, path, digest, "{}"); err != nil {
+	if !browserExists {
+		if err := s.store.RegisterNodeBrowser(header.BrowserID, targetNodeID, targetEpoch, "offline_autonomous", 0, snapshotJSON); err != nil {
+			return "", err
+		}
+	}
+	if browserExists && (browser.OwnerNodeID != targetNodeID || browser.OwnerEpoch != targetEpoch) {
+		if err := s.store.TransferImportedBrowser(header.BrowserID, targetNodeID, targetEpoch); err != nil {
+			return "", err
+		}
+	}
+	if err := s.store.UpdateBrowserSnapshot(header.BrowserID, 0, resumeSeq, path, digest, snapshotJSON); err != nil {
 		return "", err
 	}
+	s.pruneCenterCapsules(header.BrowserID, s.GetBrowserCapsuleBackupConfig().CenterKeepCount, header.StateSeq)
 	s.mirrorCapsule(header.BrowserID, header.StateSeq, path, digest)
 	payload, err := json.Marshal(struct {
 		OwnerEpoch uint64 `json:"owner_epoch"`
 		StateSeq   uint64 `json:"state_seq"`
+		ResumeSeq  uint64 `json:"resume_seq"`
 		DEKHex     string `json:"dek_hex"`
-	}{header.OwnerEpoch, header.StateSeq, hex.EncodeToString(dek)})
+	}{targetEpoch, header.StateSeq, resumeSeq, hex.EncodeToString(dek)})
 	if err != nil {
 		return "", err
 	}
-	response, err := s.nodeTunnelRequest(context.Background(), node.ID, http.MethodPost, "/_center/browsers/"+header.BrowserID+"/activate-capsule", bytes.NewReader(payload), jsonHeader())
+	state, err := s.callNodeState(context.Background(), node.ID, http.MethodPost, "/_center/browsers/"+header.BrowserID+"/activate-capsule", payload)
 	if err != nil {
 		return "", err
 	}
-	response.Body.Close()
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return "", fmt.Errorf("capsule activation returned HTTP %d", response.StatusCode)
+	if err := s.syncManagedBrowser(header.BrowserID, state, "", 0); err != nil {
+		return "", err
+	}
+	if !browserExists {
+		if err := s.deleteDeletedBrowserName(header.BrowserID); err != nil {
+			return "", err
+		}
 	}
 	return header.BrowserID, nil
 }
@@ -494,11 +531,20 @@ func (s *Server) currentRemoteSink() backupsink.Sink {
 }
 
 func (s *Server) mirrorCapsule(browserID string, sequence uint64, path, digest string) {
+	browserCfg := s.GetBrowserCapsuleBackupConfig()
+	if !browserCfg.Enabled {
+		return
+	}
 	sink := s.currentRemoteSink()
 	if sink == nil {
 		return
 	}
 	go func() {
-		_ = sink.Put(context.Background(), browserID, sequence, path, digest)
+		if err := sink.Put(context.Background(), browserID, sequence, path, digest); err != nil {
+			return
+		}
+		if browserCfg.KeepCount > 0 {
+			_ = sink.Prune(context.Background(), browserID, browserCfg.KeepCount)
+		}
 	}()
 }

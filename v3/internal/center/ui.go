@@ -219,6 +219,8 @@ type DisplayDriverOption struct {
 type CenterBrowserDetailView struct {
 	CSRF                     string
 	Browser                  BrowserSummaryRow
+	CenterVaultDir           string
+	LatestCapsuleFile        string
 	Timezone                 string
 	CapsuleTimeText          string
 	CapsuleSHA256            string
@@ -541,6 +543,11 @@ type CenterSettingsView struct {
 	AuditRows               []SecurityAuditRowView
 	Backup                  CenterBackupConfig
 	BrowserCapsuleBackup    BrowserCapsuleBackupConfig
+	CenterVaultDir          string
+	VaultBackups            []VaultBrowserBackup
+	RemoteBackups           []RemoteBrowserBackup
+	RemoteBackupScanned     bool
+	RemoteBackupScanError   string
 	CenterStateBackup       CenterStateBackupConfig
 	HasRecoveryPassphrase   bool
 	CenterStateLastTimeText string
