@@ -1723,6 +1723,7 @@ func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, sessionI
 	systemCaps := s.CenterSelfCapabilities()
 	latestRelease := s.CachedPlatformRelease()
 	backup := s.GetCenterBackupConfig()
+	browserCapsuleBackup := s.GetBrowserCapsuleBackupConfig()
 	centerState := s.GetCenterStateBackupConfig()
 	lastBackupTime, lastBackupSize := "", ""
 	if centerState.LastBackupAt > 0 {
@@ -1763,6 +1764,7 @@ func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, sessionI
 		AuditNextPage:           auditPage.NextPage,
 		AuditRows:               auditRows,
 		Backup:                  backup,
+		BrowserCapsuleBackup:    browserCapsuleBackup,
 		CenterStateBackup:       centerState,
 		HasRecoveryPassphrase:   s.HasConfiguredRecoveryPassphrase(),
 		CenterStateLastTimeText: lastBackupTime,
@@ -1893,6 +1895,9 @@ func (s *Server) handlePagePost(w http.ResponseWriter, r *http.Request, sessionI
 		return
 	case "/settings/backup/cloud":
 		s.saveCloudBackupAction(w, r, sessionID)
+		return
+	case "/settings/backup/browser":
+		s.saveBrowserBackupAction(w, r, sessionID)
 		return
 	case "/settings/backup/sqlite":
 		s.backupDatabase(w)
@@ -2482,19 +2487,37 @@ func (s *Server) saveCloudBackupAction(w http.ResponseWriter, r *http.Request, s
 	if cfg.Region == "" && cfg.Kind == "s3" {
 		cfg.Region = "auto"
 	}
-	syncNodes := r.FormValue("sync_nodes") == "1"
+	syncNodes := r.FormValue("sync_nodes") != "0"
 	synced, failed, err := s.SaveAndSyncBackupConfig(cfg, r.FormValue("secret_key"), syncNodes)
 	if err != nil {
-		s.setFlash(sessionID, "保存云备份配置失败："+err.Error(), "danger")
-		http.Redirect(w, r, "/settings?tab=backup", http.StatusSeeOther)
+		s.setFlash(sessionID, "保存备份存储目标配置失败："+err.Error(), "danger")
+		http.Redirect(w, r, "/settings?tab=backup&subtab=storage", http.StatusSeeOther)
 		return
 	}
-	msg := "中心云备份策略已生效"
+	msg := "备份存储目标配置已保存"
 	if syncNodes {
-		msg = fmt.Sprintf("云备份策略已保存并同步（在线节点成功 %d 台，失败 %d 台）", synced, failed)
+		msg = fmt.Sprintf("备份存储目标配置已保存并同步（在线节点成功 %d 台，失败 %d 台）", synced, failed)
 	}
 	s.setFlash(sessionID, msg, "success")
-	http.Redirect(w, r, "/settings?tab=backup", http.StatusSeeOther)
+	http.Redirect(w, r, "/settings?tab=backup&subtab=storage", http.StatusSeeOther)
+}
+
+func (s *Server) saveBrowserBackupAction(w http.ResponseWriter, r *http.Request, sessionID string) {
+	keepCount, err := strconv.Atoi(strings.TrimSpace(r.FormValue("keep_count")))
+	if err != nil {
+		s.setFlash(sessionID, "保存浏览器胶囊备份配置失败：保留份数须为整数", "danger")
+		http.Redirect(w, r, "/settings?tab=backup&subtab=browser", http.StatusSeeOther)
+		return
+	}
+	enabled := r.FormValue("enabled") == "1" || r.FormValue("enabled") == "on"
+	synced, failed, err := s.SaveBrowserCapsuleBackupConfig(enabled, keepCount)
+	if err != nil {
+		s.setFlash(sessionID, "保存浏览器胶囊备份配置失败："+err.Error(), "danger")
+		http.Redirect(w, r, "/settings?tab=backup&subtab=browser", http.StatusSeeOther)
+		return
+	}
+	s.setFlash(sessionID, fmt.Sprintf("浏览器胶囊备份配置已保存并同步（在线节点成功 %d 台，失败 %d 台）", synced, failed), "success")
+	http.Redirect(w, r, "/settings?tab=backup&subtab=browser", http.StatusSeeOther)
 }
 
 func (s *Server) importCapsuleAction(w http.ResponseWriter, r *http.Request, sessionID string) {

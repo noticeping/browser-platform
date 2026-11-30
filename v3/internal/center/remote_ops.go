@@ -32,6 +32,13 @@ type CenterBackupConfig struct {
 	HasSecret bool   `json:"has_secret"`
 }
 
+type BrowserCapsuleBackupConfig struct {
+	Enabled   bool `json:"enabled"`
+	KeepCount int  `json:"keep_count"`
+}
+
+const browserCapsuleBackupSetting = "browser_capsule_backup_json"
+
 type NodeEnginesResponse struct {
 	GOOS       string                  `json:"goos"`
 	GOARCH     string                  `json:"goarch"`
@@ -75,6 +82,17 @@ func (s *Server) GetCenterBackupConfig() CenterBackupConfig {
 	return CenterBackupConfig{Kind: "none"}
 }
 
+func (s *Server) GetBrowserCapsuleBackupConfig() BrowserCapsuleBackupConfig {
+	raw, err := s.store.GetSetting(browserCapsuleBackupSetting)
+	if err == nil {
+		var config BrowserCapsuleBackupConfig
+		if json.Unmarshal([]byte(raw), &config) == nil {
+			return config
+		}
+	}
+	return BrowserCapsuleBackupConfig{Enabled: true, KeepCount: 5}
+}
+
 func (s *Server) SaveAndSyncBackupConfig(config CenterBackupConfig, secretKey string, syncNodes bool) (synced, failed int, err error) {
 	s.backupMu.Lock()
 	defer s.backupMu.Unlock()
@@ -103,20 +121,62 @@ func (s *Server) SaveAndSyncBackupConfig(config CenterBackupConfig, secretKey st
 	if !syncNodes {
 		return 0, 0, nil
 	}
+	return s.syncBackupConfigToNodes(config, resolved, s.GetBrowserCapsuleBackupConfig())
+}
+
+func (s *Server) SaveBrowserCapsuleBackupConfig(enabled bool, keepCount int) (synced, failed int, err error) {
+	if keepCount < 0 || keepCount > 30 {
+		return 0, 0, errors.New("单个浏览器保留份数须在 0–30 之间")
+	}
+	s.backupMu.Lock()
+	defer s.backupMu.Unlock()
+	config := BrowserCapsuleBackupConfig{Enabled: enabled, KeepCount: keepCount}
+	data, err := json.Marshal(config)
+	if err != nil {
+		return 0, 0, err
+	}
+	if err := s.store.SetSetting(browserCapsuleBackupSetting, string(data)); err != nil {
+		return 0, 0, err
+	}
+	backupConfig := s.GetCenterBackupConfig()
+	secret := ""
+	if enabled && backupConfig.Kind == "s3" {
+		secret, err = s.store.LoadS3SecretKey()
+		if err != nil {
+			return 0, 0, errors.New("S3 secret key is required")
+		}
+	}
+	return s.syncBackupConfigToNodes(backupConfig, secret, config)
+}
+
+func (s *Server) syncBackupConfigToNodes(config CenterBackupConfig, secret string, browserCfg BrowserCapsuleBackupConfig) (synced, failed int, err error) {
 	nodes, err := s.store.ListNodes()
 	if err != nil {
 		return 0, 0, err
 	}
-	body, err := json.Marshal(struct {
+	payload := struct {
 		Kind      string `json:"kind"`
-		LocalDir  string `json:"local_dir"`
-		Endpoint  string `json:"endpoint"`
-		Region    string `json:"region"`
-		Bucket    string `json:"bucket"`
-		Prefix    string `json:"prefix"`
-		AccessKey string `json:"access_key"`
-		SecretKey string `json:"secret_key"`
-	}{config.Kind, config.LocalDir, config.Endpoint, config.Region, config.Bucket, config.Prefix, config.AccessKey, resolved})
+		LocalDir  string `json:"local_dir,omitempty"`
+		Endpoint  string `json:"endpoint,omitempty"`
+		Region    string `json:"region,omitempty"`
+		Bucket    string `json:"bucket,omitempty"`
+		Prefix    string `json:"prefix,omitempty"`
+		AccessKey string `json:"access_key,omitempty"`
+		SecretKey string `json:"secret_key,omitempty"`
+		KeepCount int    `json:"keep_count,omitempty"`
+	}{Kind: "none"}
+	if browserCfg.Enabled && config.Kind != "none" {
+		payload.Kind = config.Kind
+		payload.LocalDir = config.LocalDir
+		payload.Endpoint = config.Endpoint
+		payload.Region = config.Region
+		payload.Bucket = config.Bucket
+		payload.Prefix = config.Prefix
+		payload.AccessKey = config.AccessKey
+		payload.SecretKey = secret
+		payload.KeepCount = browserCfg.KeepCount
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return 0, 0, err
 	}

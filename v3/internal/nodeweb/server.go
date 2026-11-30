@@ -215,7 +215,7 @@ func New(cfg Config) (*Server, error) {
 		}
 	}
 	cfg.RuntimeBackend = backend
-	remote, err := configuredSink(store)
+	remote, remoteKeepCount, err := configuredSink(store)
 	if err != nil {
 		store.Close()
 		return nil, err
@@ -256,7 +256,7 @@ func New(cfg Config) (*Server, error) {
 	publicVaultKey := capsule.VaultKeyPair{PublicKey: append([]byte(nil), vault.PublicKey...), CenterPublicKey: centerVaultPublicKey, PassSlot: vault.PassSlot}
 	publicVault := publicVaultKey.PublicOnly()
 	manager, err := noderuntime.NewManager(noderuntime.ManagerConfig{
-		Signer: signer, VaultPub: publicVault, EncKeyID: encKeyID, Store: store, RemoteSink: remote,
+		Signer: signer, VaultPub: publicVault, EncKeyID: encKeyID, Store: store, RemoteSink: remote, RemoteKeepCount: remoteKeepCount,
 		Backend: backend, EngineRoot: cfg.EngineRoot, ProfileRoot: filepath.Join(cfg.Dir, "profiles"),
 		RuntimeRoot: filepath.Join(cfg.Dir, "runtime"), CapsulesDir: filepath.Join(cfg.Dir, "capsules"),
 		Plugins: cfg.Plugins, OnExit: display.RemoveBackend,
@@ -1136,29 +1136,33 @@ func randomHex(size int) (string, error) {
 	return hex.EncodeToString(value), nil
 }
 
-func configuredSink(store *sqlstore.NodeStore) (backupsink.Sink, error) {
+func configuredSink(store *sqlstore.NodeStore) (backupsink.Sink, int, error) {
 	configJSON, err := store.GetSetting("backup_config_json")
 	if errors.Is(err, sql.ErrNoRows) || configJSON == "" {
-		return nil, nil
+		return nil, 0, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	var config backupConfig
 	if err := json.Unmarshal([]byte(configJSON), &config); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	var secret string
 	if config.Kind == "s3" {
 		secret, err = store.LoadS3SecretKey()
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 	}
-	return config.sink(secret)
+	sink, err := config.sink(secret)
+	return sink, config.KeepCount, err
 }
 
 func (s *Server) updateBackupSettings(config backupConfig, secret string) error {
+	if config.KeepCount < 0 || config.KeepCount > 30 {
+		return errors.New("keep count must be between 0 and 30")
+	}
 	s.backupMu.Lock()
 	defer s.backupMu.Unlock()
 	resolved := secret
@@ -1180,7 +1184,7 @@ func (s *Server) updateBackupSettings(config backupConfig, secret string) error 
 	if err := s.store.SaveBackupSettings("backup_config_json", string(encoded), secret); err != nil {
 		return err
 	}
-	s.manager.SetRemoteSink(sink)
+	s.manager.SetRemoteBackup(sink, config.KeepCount)
 	return nil
 }
 
@@ -1192,6 +1196,7 @@ type backupConfig struct {
 	Bucket    string `json:"bucket"`
 	Prefix    string `json:"prefix"`
 	AccessKey string `json:"access_key"`
+	KeepCount int    `json:"keep_count,omitempty"`
 }
 
 func (config backupConfig) sink(secret string) (backupsink.Sink, error) {

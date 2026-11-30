@@ -211,6 +211,18 @@
     }
   });
 
+  // 2b. Backup Target Kind Switcher ([data-backup-kind-select] + [data-backup-kind-panel])
+  document.querySelectorAll('[data-backup-kind-select]').forEach(sel => {
+    const scope = sel.closest('form') || document;
+    const panels = [...scope.querySelectorAll('[data-backup-kind-panel]')];
+    const sync = () => {
+      const kind = sel.value;
+      panels.forEach(panel => { panel.hidden = panel.dataset.backupKindPanel !== kind; });
+    };
+    sel.addEventListener('change', sync);
+    sync();
+  });
+
   // 3. Instant Table Filter & Sort ([data-filter-root])
   document.querySelectorAll('[data-filter-root]').forEach(root => {
     const search = root.querySelector('[data-filter-search]');

@@ -3,6 +3,7 @@ package center
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -259,6 +260,135 @@ func TestCenterStateBackupHTTPRoutes(t *testing.T) {
 	if err != nil || response.StatusCode != http.StatusOK || response.Header.Get("Cache-Control") != "no-store" ||
 		!strings.Contains(response.Header.Get("Content-Disposition"), "bp-center-backup-") || !bytes.HasPrefix(body, []byte(centerbackup.Magic)) {
 		t.Fatalf("download response = %d, headers %#v, body size %d, error %v", response.StatusCode, response.Header, len(body), err)
+	}
+}
+
+func TestBrowserCapsuleBackupConfigSyncsToNodes(t *testing.T) {
+	test := newCenterTest(t)
+	if got := test.server.GetBrowserCapsuleBackupConfig(); got != (BrowserCapsuleBackupConfig{Enabled: true, KeepCount: 5}) {
+		t.Fatalf("default browser capsule backup config = %#v", got)
+	}
+	for _, keepCount := range []int{-1, 31} {
+		if _, _, err := test.server.SaveBrowserCapsuleBackupConfig(true, keepCount); err == nil || err.Error() != "单个浏览器保留份数须在 0–30 之间" {
+			t.Fatalf("keep count %d validation error = %v", keepCount, err)
+		}
+	}
+
+	enrollment := test.enroll(t, "capsule-backup-node", "")
+	tlsConfig, err := test.server.NodeTLSConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mtls := httptest.NewUnstartedServer(test.server)
+	mtls.TLS = tlsConfig
+	mtls.StartTLS()
+	t.Cleanup(mtls.Close)
+	node, nodeStore, _, _ := startCenterTunnelNode(t, test.http.URL, mtls.URL, enrollment, true)
+	defer node.Close()
+	defer nodeStore.Close()
+	if !waitForNodeTunnels(t, test.server, "capsule-backup-node") {
+		t.Fatal("backup test node did not establish its mTLS tunnel")
+	}
+
+	centerBackup := CenterBackupConfig{Kind: "s3", Endpoint: "http://127.0.0.1:9000", Region: "auto", Bucket: "capsules", AccessKey: "center-access"}
+	if _, _, err := test.server.SaveAndSyncBackupConfig(centerBackup, "saved-center-secret", false); err != nil {
+		t.Fatal(err)
+	}
+	if synced, failed, err := test.server.SaveBrowserCapsuleBackupConfig(false, 8); err != nil || synced != 1 || failed != 0 {
+		t.Fatalf("disabled browser backup sync = %d/%d, %v", synced, failed, err)
+	}
+	if test.server.currentRemoteSink() == nil {
+		t.Fatal("disabling node capsule upload cleared the center disaster-recovery sink")
+	}
+	var nodeConfig map[string]json.RawMessage
+	encoded, err := nodeStore.GetSetting("backup_config_json")
+	if err != nil || json.Unmarshal([]byte(encoded), &nodeConfig) != nil {
+		t.Fatalf("disabled node backup config = %s, %v", encoded, err)
+	}
+	var kind string
+	if err := json.Unmarshal(nodeConfig["kind"], &kind); err != nil || kind != "none" {
+		t.Fatalf("disabled node backup kind = %q, %v", kind, err)
+	}
+
+	if synced, failed, err := test.server.SaveBrowserCapsuleBackupConfig(true, 2); err != nil || synced != 1 || failed != 0 {
+		t.Fatalf("enabled browser backup sync = %d/%d, %v", synced, failed, err)
+	}
+	encoded, err = nodeStore.GetSetting("backup_config_json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var enabledConfig struct {
+		Kind      string `json:"kind"`
+		KeepCount int    `json:"keep_count"`
+	}
+	if err := json.Unmarshal([]byte(encoded), &enabledConfig); err != nil || enabledConfig.Kind != "s3" || enabledConfig.KeepCount != 2 {
+		t.Fatalf("enabled node backup config = %#v, %v", enabledConfig, err)
+	}
+	if secret, err := nodeStore.LoadS3SecretKey(); err != nil || secret != "saved-center-secret" {
+		t.Fatalf("synced S3 secret = %q, %v", secret, err)
+	}
+	if test.server.currentRemoteSink() == nil {
+		t.Fatal("enabled node capsule upload cleared the center disaster-recovery sink")
+	}
+
+	sessionID, csrf := "cloud-backup-test-session", "cloud-backup-test-csrf"
+	test.server.sessions[sessionID] = centerSession{CSRF: csrf, ExpiresAt: test.server.now().Add(time.Hour).Unix()}
+	postSettings := func(form url.Values) *httptest.ResponseRecorder {
+		form.Set("csrf", csrf)
+		request := httptest.NewRequest(http.MethodPost, "/settings/backup/cloud", strings.NewReader(form.Encode()))
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		request.AddCookie(&http.Cookie{Name: "bp_center_session", Value: sessionID})
+		response := httptest.NewRecorder()
+		test.server.ServeHTTP(response, request)
+		return response
+	}
+	firstLocalDir := filepath.Join(t.TempDir(), "node-backup-default-sync")
+	response := postSettings(url.Values{"kind": {"local"}, "local_dir": {firstLocalDir}})
+	if response.Code != http.StatusSeeOther || response.Header().Get("Location") != "/settings?tab=backup&subtab=storage" {
+		t.Fatalf("default cloud backup sync route = %d, %q", response.Code, response.Header().Get("Location"))
+	}
+	encoded, err = nodeStore.GetSetting("backup_config_json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var defaultSyncConfig struct {
+		Kind      string `json:"kind"`
+		LocalDir  string `json:"local_dir"`
+		KeepCount int    `json:"keep_count"`
+	}
+	if err := json.Unmarshal([]byte(encoded), &defaultSyncConfig); err != nil || defaultSyncConfig.Kind != "local" ||
+		defaultSyncConfig.LocalDir != firstLocalDir || defaultSyncConfig.KeepCount != 2 {
+		t.Fatalf("cloud route without sync_nodes did not sync node config: %#v, %v", defaultSyncConfig, err)
+	}
+	secondLocalDir := filepath.Join(t.TempDir(), "node-backup-no-sync")
+	response = postSettings(url.Values{"kind": {"local"}, "local_dir": {secondLocalDir}, "sync_nodes": {"0"}})
+	if response.Code != http.StatusSeeOther {
+		t.Fatalf("explicit no-sync cloud backup route = %d", response.Code)
+	}
+	encoded, err = nodeStore.GetSetting("backup_config_json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(encoded), &defaultSyncConfig); err != nil || defaultSyncConfig.LocalDir != firstLocalDir {
+		t.Fatalf("sync_nodes=0 changed node config: %#v, %v", defaultSyncConfig, err)
+	}
+}
+
+func TestBrowserCapsuleBackupHTTPRoute(t *testing.T) {
+	service := newCenterBackupServer(t, filepath.Join(t.TempDir(), "center"), "recovery test passphrase 123")
+	sessionID, csrf := "browser-backup-test-session", "browser-backup-test-csrf"
+	service.sessions[sessionID] = centerSession{CSRF: csrf, ExpiresAt: service.now().Add(time.Hour).Unix()}
+	form := url.Values{"csrf": {csrf}, "enabled": {"on"}, "keep_count": {"3"}}
+	request := httptest.NewRequest(http.MethodPost, "/settings/backup/browser", strings.NewReader(form.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.AddCookie(&http.Cookie{Name: "bp_center_session", Value: sessionID})
+	response := httptest.NewRecorder()
+	service.ServeHTTP(response, request)
+	if response.Code != http.StatusSeeOther || response.Header().Get("Location") != "/settings?tab=backup&subtab=browser" {
+		t.Fatalf("browser backup route response = %d, location %q", response.Code, response.Header().Get("Location"))
+	}
+	if got := service.GetBrowserCapsuleBackupConfig(); got != (BrowserCapsuleBackupConfig{Enabled: true, KeepCount: 3}) {
+		t.Fatalf("browser backup route config = %#v", got)
 	}
 }
 

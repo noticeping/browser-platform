@@ -27,21 +27,22 @@ import (
 )
 
 type ManagerConfig struct {
-	Signer      capsule.Signer
-	VaultPub    capsule.VaultKeyPair
-	EncKeyID    string
-	Store       *sqlstore.NodeStore
-	RemoteSink  backupsink.Sink
-	Backend     RuntimeBackend
-	EngineRoot  string
-	ProfileRoot string
-	RuntimeRoot string
-	CapsulesDir string
-	HostStats   func(dir string) osutil.HostTelemetry
-	LeaseTTL    time.Duration
-	Plugins     map[string]engines.Plugin
-	Displays    map[string]DisplayDriver
-	OnExit      func(string)
+	Signer          capsule.Signer
+	VaultPub        capsule.VaultKeyPair
+	EncKeyID        string
+	Store           *sqlstore.NodeStore
+	RemoteSink      backupsink.Sink
+	RemoteKeepCount int
+	Backend         RuntimeBackend
+	EngineRoot      string
+	ProfileRoot     string
+	RuntimeRoot     string
+	CapsulesDir     string
+	HostStats       func(dir string) osutil.HostTelemetry
+	LeaseTTL        time.Duration
+	Plugins         map[string]engines.Plugin
+	Displays        map[string]DisplayDriver
+	OnExit          func(string)
 }
 
 type Manager struct {
@@ -179,17 +180,30 @@ func (m *Manager) SetRemoteSink(sink backupsink.Sink) {
 	}
 }
 
+func (m *Manager) SetRemoteBackup(sink backupsink.Sink, keepCount int) {
+	m.keyMu.Lock()
+	m.config.RemoteSink = sink
+	m.config.RemoteKeepCount = keepCount
+	m.keyMu.Unlock()
+	if sink != nil {
+		select {
+		case m.wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
 func (m *Manager) SetCenterPublicKey(publicKey []byte) {
 	m.keyMu.Lock()
 	m.config.VaultPub.CenterPublicKey = append([]byte(nil), publicKey...)
 	m.keyMu.Unlock()
 }
 
-func (m *Manager) remoteSink() backupsink.Sink {
+func (m *Manager) remoteBackup() (backupsink.Sink, int) {
 	m.keyMu.RLock()
-	sink := m.config.RemoteSink
+	sink, keepCount := m.config.RemoteSink, m.config.RemoteKeepCount
 	m.keyMu.RUnlock()
-	return sink
+	return sink, keepCount
 }
 
 func (m *Manager) Start(ctx context.Context, browserID string, unlock UnlockMaterial) (InstanceHandle, error) {
@@ -1191,7 +1205,8 @@ func (m *Manager) watchExit(browserID string, entry *runningInstance) {
 	if entry.roundProfileDir != "" && entry.baselineSeq != 0 {
 		sealErr = m.config.Store.AbortStart(browserID)
 	}
-	if sealErr == nil && m.remoteSink() != nil {
+	sink, _ := m.remoteBackup()
+	if sealErr == nil && sink != nil {
 		select {
 		case m.wake <- struct{}{}:
 		default:
@@ -1299,7 +1314,7 @@ func (m *Manager) uploadLoop() {
 		case <-m.wake:
 		case <-ticker.C:
 		}
-		sink := m.remoteSink()
+		sink, keepCount := m.remoteBackup()
 		if sink == nil {
 			continue
 		}
@@ -1312,6 +1327,9 @@ func (m *Manager) uploadLoop() {
 				continue
 			}
 			_ = m.config.Store.MarkOutboxUploaded(record.BrowserID, record.StateSeq)
+			if keepCount > 0 {
+				_ = sink.Prune(m.ctx, record.BrowserID, keepCount)
+			}
 		}
 	}
 }

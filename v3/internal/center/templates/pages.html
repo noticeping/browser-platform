@@ -3030,7 +3030,7 @@
   <button type="button" class="section-tab active" data-tab-target="policies" role="tab" aria-selected="true">浏览器策略</button>
   <button type="button" class="section-tab" data-tab-target="credentials" role="tab" aria-selected="false">凭据服务</button>
   <button type="button" class="section-tab" data-tab-target="security" role="tab" aria-selected="false">安全与审计</button>
-  <button type="button" class="section-tab" data-tab-target="backup" role="tab" aria-selected="false">云备份与灾备</button>
+  <button type="button" class="section-tab" data-tab-target="backup" role="tab" aria-selected="false">备份与灾备</button>
   <button type="button" class="section-tab" data-tab-target="password" role="tab" aria-selected="false">密码与主口令</button>
   <button type="button" class="section-tab" data-tab-target="appearance" role="tab" aria-selected="false">界面外观</button>
   <button type="button" class="section-tab" data-tab-target="system" role="tab" aria-selected="false">系统与更新{{if .CenterUpdateAvailable}} <span class="badge warning" style="margin-left:4px">新版</span>{{end}}</button>
@@ -3262,65 +3262,131 @@
 <section class="panel tab-pane" data-tab-pane="admin-settings" data-pane-name="backup" hidden>
   <div class="panel-tabs">
     <div class="panel-tab-list" data-tab-group="admin-backup-tabs" data-tab-param="subtab" role="tablist">
-      <button type="button" class="panel-tab active" data-tab-target="cloud" role="tab" aria-selected="true">{{icon "cloud"}}异地云存储</button>
-      <button type="button" class="panel-tab" data-tab-target="center" role="tab" aria-selected="false">{{icon "shield"}}中心全量灾备</button>
-      <button type="button" class="panel-tab" data-tab-target="import" role="tab" aria-selected="false">{{icon "upload"}}导入胶囊恢复</button>
+      <button type="button" class="panel-tab active" data-tab-target="storage" role="tab" aria-selected="true">{{icon "cloud"}}存储目标</button>
+      <button type="button" class="panel-tab" data-tab-target="browser" role="tab" aria-selected="false">{{icon "browser"}}浏览器备份</button>
+      <button type="button" class="panel-tab" data-tab-target="center" role="tab" aria-selected="false">{{icon "shield"}}中心灾备</button>
+      <button type="button" class="panel-tab" data-tab-target="import" role="tab" aria-selected="false">{{icon "upload"}}导入恢复</button>
     </div>
-    <span class="badge {{if eq .Backup.Kind "s3"}}success{{else if eq .Backup.Kind "local"}}info{{else}}{{end}}">{{if eq .Backup.Kind "s3"}}S3 / R2 已启用{{else if eq .Backup.Kind "local"}}本地归档已启用{{else}}未开启异地云备份{{end}}</span>
+    <span class="badge {{if eq .Backup.Kind "s3"}}success{{else if eq .Backup.Kind "local"}}info{{else}}{{end}}">{{if eq .Backup.Kind "s3"}}S3 / R2 已配置{{else if eq .Backup.Kind "local"}}本地目录已配置{{else}}未配置存储目标{{end}}</span>
   </div>
 
-  <div class="tab-pane" data-tab-pane="admin-backup-tabs" data-pane-name="cloud">
+  <div class="tab-pane" data-tab-pane="admin-backup-tabs" data-pane-name="storage">
     <div class="panel-heading">
       <div>
-        <h2>全局异地云存储（S3 / Cloudflare R2 / MinIO / 本地目录）</h2>
-        <p>配置共享的异地存储目标，中心加密保存 S3 Secret Key，并可一键统一下发给全部在线节点。</p>
+        <h2>备份存储目标配置</h2>
+        <p>统一配置备份写入位置（S3 兼容对象存储或宿主机本地目录），供「浏览器备份」与「中心灾备」共同使用；具体是否启用与保留份数请在对应子页分别控制。</p>
       </div>
     </div>
-    <div class="panel-body stack-form">
-      <div class="notice">
-        <div>
-          <strong>两类备份分工说明：</strong>
-          <strong>浏览器胶囊</strong>在勾选下方「下发到全部在线节点」后，随实例停机封存<strong>自动上传</strong>（路径 <code>&lt;前缀&gt;/br-*/</code>）；
-          <strong>中心全量灾备</strong>仅复用此处存储配置，默认不自动上传，需切到右侧「<strong>中心全量灾备</strong>」子页手动触发或开启定时热备（路径 <code>&lt;前缀&gt;/_center/</code>）。
-        </div>
-      </div>
+    <div class="panel-body">
       <form class="stack-form" method="post" action="/settings/backup/cloud">
         <input type="hidden" name="csrf" value="{{.CSRF}}">
-        <div class="form-two-col">
-          <label>备份目标类型
-            <select name="kind">
-              <option value="none" {{if eq .Backup.Kind "none"}}selected{{end}}>关闭异地备份（仅中心与节点本地胶囊）</option>
-              <option value="s3" {{if eq .Backup.Kind "s3"}}selected{{end}}>S3 兼容对象存储（AWS S3 / Cloudflare R2 / MinIO）</option>
-              <option value="local" {{if eq .Backup.Kind "local"}}selected{{end}}>宿主机本地挂载归档目录</option>
-            </select>
-          </label>
-          <label>本地归档目录（仅选本地目录时填写）<input type="text" name="local_dir" value="{{.Backup.LocalDir}}" placeholder="/mnt/backup/bp-capsules"></label>
+        <label style="max-width:460px">备份目标类型
+          <select name="kind" data-backup-kind-select>
+            <option value="none" {{if eq .Backup.Kind "none"}}selected{{end}}>关闭备份目标（仅保留各节点本地最新胶囊）</option>
+            <option value="s3" {{if eq .Backup.Kind "s3"}}selected{{end}}>S3 兼容对象存储（AWS S3 / Cloudflare R2 / MinIO）</option>
+            <option value="local" {{if eq .Backup.Kind "local"}}selected{{end}}>宿主机本地挂载归档目录</option>
+          </select>
+        </label>
+
+        <div class="notice" data-backup-kind-panel="none"{{if ne .Backup.Kind "none"}} hidden{{end}}>
+          当前未启用外部归档目标：仅保留各执行节点本机目录中的最新浏览器胶囊，不执行自动归档上传与中心定时热备。
         </div>
-        <div class="form-two-col">
-          <label>S3 Endpoint URL
-            <input type="url" name="endpoint" value="{{.Backup.Endpoint}}" placeholder="https://<account>.r2.cloudflarestorage.com">
-            <span class="field-help">Cloudflare R2 填 <code>https://&lt;AccountID&gt;.r2.cloudflarestorage.com</code>（末尾不要带 Bucket 名），Region 填 <code>auto</code>。</span>
+
+        <div class="stack-form" data-backup-kind-panel="local"{{if ne .Backup.Kind "local"}} hidden{{end}}>
+          <label style="max-width:560px">宿主机本地归档目录
+            <input type="text" name="local_dir" value="{{.Backup.LocalDir}}" placeholder="/mnt/backup/bp-capsules">
+            <span class="field-help">中心与各执行节点分别写入<strong>各自宿主机</strong>上的该目录（浏览器备份不会中转回中心）；跨机汇总需挂载同一 NFS / SMB 共享盘，多机异地灾备推荐使用 S3 / Cloudflare R2。</span>
           </label>
-          <label>Region / Bucket
-            <div class="form-two-col">
-              <input type="text" name="region" value="{{.Backup.Region}}" placeholder="auto 或 us-east-1">
-              <input type="text" name="bucket" value="{{.Backup.Bucket}}" placeholder="my-browser-capsules">
+        </div>
+
+        <div class="stack-form" data-backup-kind-panel="s3"{{if ne .Backup.Kind "s3"}} hidden{{end}}>
+          <div class="form-two-col">
+            <label>S3 Endpoint URL
+              <input type="text" inputmode="url" name="endpoint" value="{{.Backup.Endpoint}}" placeholder="https://<account>.r2.cloudflarestorage.com">
+              <span class="field-help">Cloudflare R2 填写 <code>https://&lt;AccountID&gt;.r2.cloudflarestorage.com</code>（末尾不要带 Bucket 名），Region 填 <code>auto</code>。</span>
+            </label>
+            <label>Region / Bucket
+              <div class="form-two-col">
+                <input type="text" name="region" value="{{.Backup.Region}}" placeholder="auto 或 us-east-1">
+                <input type="text" name="bucket" value="{{.Backup.Bucket}}" placeholder="my-browser-capsules">
+              </div>
+              <span class="field-help">单实例与中心快照会自动按子目录隔离（<code>br-*/</code> 与 <code>_center/</code>）。</span>
+            </label>
+          </div>
+          <div class="form-two-col">
+            <label>Access Key ID<input type="text" name="access_key" value="{{.Backup.AccessKey}}" autocomplete="off"></label>
+            <label>Secret Access Key（{{if .Backup.HasSecret}}已加密保存，留空保持不变{{else}}首次启用 S3 必填{{end}}）<input type="password" name="secret_key" autocomplete="new-password"></label>
+          </div>
+          <label style="max-width:460px">对象路径前缀（可选）
+            <input type="text" name="prefix" value="{{.Backup.Prefix}}" placeholder="prod/">
+            <span class="field-help">用于区分不同环境；最终对象键为 <code>&lt;前缀&gt;/br-&lt;ID&gt;/seq-*.bpbundle</code> 与 <code>&lt;前缀&gt;/_center/seq-*.bpbundle</code>。</span>
+          </label>
+        </div>
+
+        <div class="form-actions"><button type="submit" class="btn-primary">{{icon "cloud"}}保存存储目标配置</button></div>
+      </form>
+    </div>
+  </div>
+
+  <div class="tab-pane" data-tab-pane="admin-backup-tabs" data-pane-name="browser" hidden>
+    <div class="panel-body stack-form">
+      <div class="sys-hero">
+        <div class="sys-hero-main">
+          <span class="sys-hero-icon">{{icon "browser"}}</span>
+          <div class="sys-hero-body">
+            <span class="sys-hero-kicker">浏览器胶囊归档备份（.bpbundle）</span>
+            <div class="sys-ver-row">
+              <span class="sys-ver-big">{{if and .BrowserCapsuleBackup.Enabled (ne .Backup.Kind "none")}}{{if gt .BrowserCapsuleBackup.KeepCount 0}}自动上传 · 单实例留 {{.BrowserCapsuleBackup.KeepCount}} 份{{else}}自动上传 · 不自动清理{{end}}{{else if eq .Backup.Kind "none"}}待配置存储目标{{else}}已停用归档上传{{end}}</span>
+              {{if and .BrowserCapsuleBackup.Enabled (ne .Backup.Kind "none")}}
+              <span class="badge success"><span class="badge-dot"></span>保护中</span>
+              {{else}}
+              <span class="badge">未启用</span>
+              {{end}}
             </div>
-            <span class="field-help">浏览器胶囊不会自动删除远端旧版本，建议在 R2 / S3 桶按 <code>&lt;前缀&gt;/br-</code> 配置过期生命周期规则。</span>
-          </label>
+            <p class="sys-hero-sub">浏览器实例停机封存后，由所在节点将加密胶囊异步写入已配置的存储目标（含 Cookie、IndexedDB、扩展与配置，自动跳过可再生缓存与 <code>Downloads</code>）。</p>
+          </div>
         </div>
-        <div class="form-two-col">
-          <label>Access Key ID<input type="text" name="access_key" value="{{.Backup.AccessKey}}" autocomplete="off"></label>
-          <label>Secret Access Key（{{if .Backup.HasSecret}}已加密保存，留空保持不变{{else}}首次启用 S3 必填{{end}}）<input type="password" name="secret_key" autocomplete="new-password"></label>
+      </div>
+
+      {{if eq .Backup.Kind "none"}}
+      <div class="notice warning">尚未配置存储目标，当前节点仅在本地保留浏览器胶囊；请先在左侧「存储目标」配置 S3 / Cloudflare R2 或本地归档目录。</div>
+      {{end}}
+      {{if eq .Backup.Kind "local"}}
+      <div class="notice">当前存储目标为「宿主机本地目录」：每个节点会将所属浏览器胶囊写入<strong>该节点自己宿主机</strong>的 <code>{{.Backup.LocalDir}}</code>（不经中心中转）。</div>
+      {{end}}
+
+      <div class="sys-meta-grid">
+        <div class="sys-meta-item">
+          <span class="sys-meta-label">存储目标</span>
+          <span class="sys-meta-val">{{if eq .Backup.Kind "s3"}}S3 / R2 ({{.Backup.Bucket}}){{else if eq .Backup.Kind "local"}}本地目录 ({{.Backup.LocalDir}}){{else}}未配置{{end}}</span>
         </div>
-        <div class="form-two-col">
-          <label>对象路径前缀（可选）<input type="text" name="prefix" value="{{.Backup.Prefix}}" placeholder="prod/"></label>
-          <label class="check-label" style="align-self:end;padding-bottom:8px">
-            <input type="checkbox" name="sync_nodes" value="1" checked>
-            <span>同时下发到全部在线节点（开启浏览器胶囊自动上传）</span>
-          </label>
+        <div class="sys-meta-item">
+          <span class="sys-meta-label">归档路径</span>
+          <span class="sys-meta-val mono">{{if .Backup.Prefix}}{{.Backup.Prefix}}/{{end}}br-&lt;ID&gt;/</span>
         </div>
-        <div class="form-actions"><button type="submit" class="btn-primary">{{icon "cloud"}}保存并同步云存储配置</button></div>
+        <div class="sys-meta-item">
+          <span class="sys-meta-label">触发时机</span>
+          <span class="sys-meta-val">实例停机封存后自动上传</span>
+        </div>
+        <div class="sys-meta-item">
+          <span class="sys-meta-label">单实例保留</span>
+          <span class="sys-meta-val mono">{{if gt .BrowserCapsuleBackup.KeepCount 0}}最近 {{.BrowserCapsuleBackup.KeepCount}} 份{{else}}不自动清理{{end}}</span>
+        </div>
+      </div>
+
+      <form class="dr-schedule-card stack-form" method="post" action="/settings/backup/browser">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <label class="check-label">
+          <input type="checkbox" name="enabled" value="1" {{if .BrowserCapsuleBackup.Enabled}}checked{{end}}>
+          <span><strong>启用浏览器胶囊自动备份</strong>（保存后立即同步给全部在线节点；停用时仅关闭浏览器上传，不影响「中心灾备」）</span>
+        </label>
+        <label style="max-width:420px">单个浏览器保留份数（0 = 不自动清理，1–30 = 保留最近 N 份）
+          <input type="number" name="keep_count" min="0" max="30" value="{{.BrowserCapsuleBackup.KeepCount}}" required>
+          <span class="field-help">每次胶囊上传成功后，节点按实例自动清理超出保留份数的更早快照（对 S3 / R2 与本地目录均生效）。</span>
+        </label>
+        <div class="form-actions">
+          <button type="submit" class="btn-primary btn-sm">保存并同步到在线节点</button>
+        </div>
       </form>
     </div>
   </div>
@@ -3346,7 +3412,7 @@
         <div class="sys-hero-actions">
           <form method="post" action="/settings/backup/center-now">
             <input type="hidden" name="csrf" value="{{.CSRF}}">
-            <button type="submit" class="btn-primary btn-sm"{{if or (not .HasRecoveryPassphrase) (eq .Backup.Kind "none")}} disabled{{end}}>{{icon "cloud"}}立即热备到云端</button>
+            <button type="submit" class="btn-primary btn-sm"{{if or (not .HasRecoveryPassphrase) (eq .Backup.Kind "none")}} disabled{{end}}>{{icon "cloud"}}立即执行热备</button>
           </form>
           <form method="post" action="/settings/backup/center-download">
             <input type="hidden" name="csrf" value="{{.CSRF}}">
@@ -3359,7 +3425,7 @@
       <div class="notice warning">尚未设置你的「恢复主口令」。为防止使用随机初始口令加密导致换机无法解密，请先前往 <a href="/settings?tab=password&amp;subtab=recovery" style="font-weight:650;color:inherit;text-decoration:underline">密码与主口令 → 恢复主口令</a> 设置至少 12 位恢复主口令。</div>
       {{end}}
       {{if eq .Backup.Kind "none"}}
-      <div class="notice">当前尚未配置 S3 / Cloudflare R2 或本地归档目录；仍可点击「下载加密包」离线留底，或在左侧「异地云存储」配置后开启自动定时热备。</div>
+      <div class="notice">当前尚未配置存储目标；仍可点击「下载加密包」离线留底，或在左侧「存储目标」配置 S3 / Cloudflare R2 或本地归档目录后开启定时热备。</div>
       {{end}}
       {{if .CenterStateBackup.LastError}}
       <div class="notice danger">最近一次中心加密热备失败：{{.CenterStateBackup.LastError}}</div>
@@ -3367,8 +3433,8 @@
 
       <div class="sys-meta-grid">
         <div class="sys-meta-item">
-          <span class="sys-meta-label">云端目标</span>
-          <span class="sys-meta-val">{{if eq .Backup.Kind "s3"}}S3 / R2 ({{.Backup.Bucket}}){{else if eq .Backup.Kind "local"}}本地归档{{else}}未配置{{end}}</span>
+          <span class="sys-meta-label">存储目标</span>
+          <span class="sys-meta-val">{{if eq .Backup.Kind "s3"}}S3 / R2 ({{.Backup.Bucket}}){{else if eq .Backup.Kind "local"}}本地目录 ({{.Backup.LocalDir}}){{else}}未配置{{end}}</span>
         </div>
         <div class="sys-meta-item">
           <span class="sys-meta-label">最新快照序号</span>
@@ -3388,7 +3454,7 @@
         <input type="hidden" name="csrf" value="{{.CSRF}}">
         <label class="check-label">
           <input type="checkbox" name="enabled" value="1" {{if .CenterStateBackup.Enabled}}checked{{end}}>
-          <span><strong>启用中心定时加密热备</strong>（仅控制中心灾备包上传，不影响浏览器胶囊；后台仅用公钥封装，不存储明文恢复主口令）</span>
+          <span><strong>启用中心定时加密热备</strong>（仅控制中心灾备包上传，不影响「浏览器备份」；后台仅用公钥封装，不存储明文恢复主口令）</span>
         </label>
         <div class="dr-schedule-grid">
           <label>备份周期
@@ -3399,7 +3465,7 @@
               <option value="24" {{if eq .CenterStateBackup.IntervalHours 24}}selected{{end}}>每 24 小时</option>
             </select>
           </label>
-          <label>云端保留份数（自动清理旧快照，1–30）
+          <label>保留份数（自动清理旧快照，1–30）
             <input type="number" name="keep_count" min="1" max="30" value="{{.CenterStateBackup.KeepCount}}" required>
           </label>
         </div>

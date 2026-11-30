@@ -29,6 +29,20 @@ func startTestNode(t *testing.T) *Server {
 	return node
 }
 
+func TestRemoteBackupKeepCountValidationAndRestore(t *testing.T) {
+	node := startTestNode(t)
+	if err := node.updateBackupSettings(backupConfig{Kind: "local", LocalDir: t.TempDir(), KeepCount: 31}, ""); err == nil {
+		t.Fatal("backup keep count above 30 was accepted")
+	}
+	if err := node.updateBackupSettings(backupConfig{Kind: "local", LocalDir: t.TempDir(), KeepCount: 2}, ""); err != nil {
+		t.Fatal(err)
+	}
+	sink, keepCount, err := configuredSink(node.store)
+	if err != nil || sink == nil || keepCount != 2 {
+		t.Fatalf("configured remote backup = %v, %d, %v", sink, keepCount, err)
+	}
+}
+
 func TestNodeHeadlessRoutesReturnNotFound(t *testing.T) {
 	node := startTestNode(t)
 	for _, path := range []string{

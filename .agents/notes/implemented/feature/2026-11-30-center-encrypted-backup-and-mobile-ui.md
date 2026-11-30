@@ -7,7 +7,8 @@ Status: implemented
 在 [v3.0 解耦架构](../architecture/2026-11-28-v3-decoupled-architecture.md) 与 [真实版本号注入与在线自更新](./2026-11-30-versioning-and-online-self-update.md) 落地后，实际生产部署暴露出两个明显缺口：
 
 1. **中心自身缺少零信任定时异地热备与一键恢复闭环**：浏览器 `.bpbundle` 胶囊已支持自动上传 S3 / R2，但管理中心自身数据目录里的 4 个核心文件（`center.db`、`ca.json`、`secret.key`、`vault_key.json`）此前只有手动下载明文 `center.db` 的单文件按钮。中心宿主机一旦整盘损毁，管理员不仅会丢失节点注册表、加密代理池、MCP 令牌与设置，还会因丢失 `ca.json` 根私钥而被迫逐台边缘节点手动执行 `--replace-center` 重注册；
-2. **版本升级与备份界面在桌面与手机窄屏下体验粗糙**：新增的 `/settings?tab=system`、`/nodes` 升级弹窗及 `/settings?tab=backup` 沿用了宽表格与堆叠表单块，在手机窄屏（`<= 760px`）下出现标签换行拥挤、5 列版本表横向裁切、命令块撑破视口及弹窗体验生硬的问题。
+2. **浏览器胶囊异地备份缺少独立开关和每实例保留策略**：节点上传与中心存储目标配置耦合，管理员不能在保留中心自身灾备时单独关闭节点上传，也不能按浏览器裁剪远端历史胶囊；
+3. **版本升级与备份界面在桌面与手机窄屏下体验粗糙**：新增的 `/settings?tab=system`、`/nodes` 升级弹窗及 `/settings?tab=backup` 沿用了宽表格与堆叠表单块，在手机窄屏（`<= 760px`）下出现标签换行拥挤、5 列版本表横向裁切、命令块撑破视口及弹窗体验生硬的问题。
 
 ## Decision
 
@@ -20,15 +21,17 @@ Status: implemented
    - `center.Server` 内置可优雅排空（`Server.Close()` 等待退出后再关库）的后台调度循环，支持 `1 / 6 / 12 / 24` 小时周期热备、立即触发上传（`POST /settings/backup/center-now`）与离线加密包下载（`POST /settings/backup/center-download`），所有写/下载入口均纳入同源 `Origin` 与 CSRF 校验；
    - `bp-center restore` 支持 `--file`、 `--local-dir` 与 `--s3-*` 三类互斥源（支持 `BP_S3_SECRET_KEY`、`BP_RECOVERY_PASSPHRASE` 环境变量，避免密钥留在命令行历史），`--seq 0` 自动经 `ListSeqs` 选取云端最新快照，校验 CA 签名、解包 `PassSlot` 并经 `os.OpenRoot` 原子写入 `0600` 文件（非空目录默认拒绝覆盖，须显式 `--force`，写入异常自动回滚）。
 3. **桌面与移动端响应式界面重设计（`uikit.css` / `uikit.js` / `pages.html`）**：
-   - 将 `/settings?tab=backup` 扩展为 URL 参数可控（`data-tab-param="subtab"`）的三标签结构：「异地云存储」「中心全量灾备」「导入胶囊恢复」，在「中心全量灾备」中提供状态 Hero 卡、4 格紧凑元数据网格、定时策略表单、立即上传/下载操作栏与按当前云存储配置自动生成的 `bp-center restore` 命令卡；
+   - 将 `/settings?tab=backup` 扩展为 URL 参数可控（`data-tab-param="subtab"`）的四标签结构：「存储目标」「浏览器备份」「中心灾备」「导入恢复」——「存储目标」按所选目标类型（`none` / `s3` / `local`）动态展示对应输入项；「浏览器备份」独立控制节点胶囊开关与单实例保留份数；「中心灾备」提供状态 Hero 卡、4 格紧凑元数据网格、定时策略表单、立即执行/下载操作栏与按当前存储配置自动生成的 `bp-center restore` 命令卡；
    - 重构 `/settings?tab=system` 与 `/nodes` 升级弹窗为统一的 Hero 状态卡 + 2×2 元数据网格 + 卡片式集群节点版本清单（`.fleet-ver-list`）+ 可横向滚动不撑破布局的命令卡（`.sys-cmd-card`）；
    - 在 `uikit.css` 的 `@media (max-width: 760px)` 中新增横向惯性滑动胶囊标签栏（`uikit.js` 自动滚动当前选中项入视口）、移动端底部抽屉弹窗（`dialog` 贴底圆角滑出）及 `/nodes` 手机端卡片布局（`.nodes-mobile-cards`），基础规则严格置于媒体查询之前以保证层叠优先级正确。
+4. **浏览器胶囊上传控制与中心存储目标分离**：中心将独立开关和保留数保存至 `browser_capsule_backup_json`，未配置时默认启用并保留 5 份；节点接收的 `backup_config_json` 携带 `keep_count`，值域为 `0..30`，`0` 关闭自动裁剪。禁用节点上传或中心目标为 `none` 时，中心仅同步 `{"kind":"none"}`；启用时同步存储目标、已保存的 S3 secret 和保留数。节点在远端 `Put` 成功并标记 outbox 完成后，按 browser ID 执行 `Prune`。该开关只改变在线节点配置，不修改中心自己的灾备 sink。
 
 ## Wire & Crypto Contract
 
 - **文件魔数与帧结构**：`Magic("BPCNTR01", 8B) || HeaderLen(uint32 BE, <= 64 KiB) || CanonicalHeaderJSON || AES-256-GCM(zstd(tar(4 files)))`；
 - **固定白名单成员**：`center.db`、`ca.json`、`secret.key`、`vault_key.json`（解压严格拒绝缺失、重复、软硬链接与路径穿越，单档解压上限 512 MiB）；
 - **单调序列保护**：每次云端上传前先通过 `ListSeqs(ctx, "_center")` 与本地 `LastSeq` 取最大值再 `+1`，确保新机恢复后继续备份不会覆写或倒退已有云端序号。
+- **节点胶囊保留契约**：`backup_config_json.keep_count` 表示每个浏览器远端保留的最近份数，范围 `0..30`；大于零时节点每次上传成功后裁剪，中心与节点使用各自的存储配置状态。
 
 ## Alternatives considered
 
@@ -36,9 +39,11 @@ Status: implemented
 - **通过 `rclone` / `cron` 外部脚本或 Litestream 复制 `center.db`**：最强理由是利用成熟外部工具且可实现更细粒度的 WAL 持续复制；但外部脚本只能同步单文件 `center.db` 而漏掉 `ca.json`、`secret.key`、`vault_key.json` 导致节点证书与加密库失效，且大幅增加 Docker `distroless:nonroot` 与非 Root 单目录部署的运维复杂度。内置单文件全量加密归档将中心身份与数据原子打包，保持单二进制零外部依赖。
 - **直接复用 `.bpbundle v1` 浏览器胶囊格式来存中心状态**：最强理由是无需新增 `BPCNTR01` 魔数与解析代码；但 `.bpbundle` 强绑定 `browser_id` / `owner_epoch` / `manifest.json` 语义，若混用会导致管理员误将中心包当浏览器胶囊导入或反之。使用独立魔数 `BPCNTR01` 并在内部复用 `capsule.WrapDEK` / `capsule.UnwrapVaultKey` / `capsule.ValidatePassphraseSlot`，既做到物理防混用又零密码学重复代码。
 - **在手机端继续保留表格并仅加 `overflow-x: auto` 横向滚动**：最强理由是 CSS 改动量最小、无需调整 DOM 语义；但窄屏下管理节点版本、状态徽章与操作按钮仍需来回左右拖拽，体验割裂。通过 `.nodes-mobile-cards` 与卡片式 `.fleet-ver-list` 在桌面端保持紧凑信息密度、在手机端自然折排为卡片与底部抽屉。
+- **将节点胶囊开关并入中心存储目标配置**：最强理由是减少一项独立设置并沿用现有配置同步入口；但这会让停止节点上传同时影响中心灾备，无法表达两种备份目标的独立生命周期，因此使用单独配置并在节点同步时合并为一份生效配置。
 
 ## Consequences
 
-- **收益**：管理中心获得与边缘浏览器同级的零信任异地灾备闭环，支持整机毁盘后单行命令秒级重建中心且全部存量节点免重注册自动重连；版本更新与备份管理界面在桌面与手机窄屏下均具备清晰层次与一致触控体验。
+- **收益**：管理中心获得与边缘浏览器同级的零信任异地灾备闭环，支持整机毁盘后单行命令秒级重建中心且全部存量节点免重注册自动重连；版本更新与备份管理界面在桌面与手机窄屏下均具备清晰层次与一致触控体验；节点上传可独立关闭并按浏览器滚动裁剪远端胶囊。
 - **代价与边界**：开启定时灾备或手动导出 `.bpcenter` 前必须先在「密码与主口令」显式配置恢复主口令；中心加密归档采用整包快照（RPO 取决于配置的 `1 / 6 / 12 / 24` 小时间隔，若关键变更后需零丢失可点击「立即加密热备到云端」）。
 - **实测验证**：全量 `./scripts/ci-check.sh`（24 个 Go 包单测、三端 `go vet`、8 端交叉构建、零 `else`/零 `any`、JS 语法检查）全部通过；并在独立临时目录完成真实多进程 E2E 实测——启动 `bp-center` + 注册 `bp-node` → 配置本地回环 S3 → 连续 4 次备份验证 `keep=3` 裁剪与跨域 `403` 防护及 `.bpcenter` 离线下载 → 彻底停机并删除原中心目录（保持 `bp-node` 持续运行）→ 验证错误口令拒解、非空目录无 `--force` 拒覆与正确口令自动选取最新 `seq 4` 一键恢复至新目录（4 文件均 `0600`）→ 启动新中心（无 `--admin-password`/`--passphrase`）后使用原密码登录成功、存量 `bp-node` 自动恢复 mTLS 在线、继续备份单调递增至 `seq 5`。
+- **节点保留验证**：`go test -C v3 ./internal/backupsink ./internal/noderuntime ./internal/nodeweb ./internal/center -count=1` 覆盖节点真实本地 sink 上传后保留 `[2, 3]`、中心经真实 mTLS 隧道同步禁用与启用配置及 S3 secret、设置默认值/范围校验和 HTTP 保存路由。

@@ -540,6 +540,7 @@ type CenterSettingsView struct {
 	AuditNextPage           int
 	AuditRows               []SecurityAuditRowView
 	Backup                  CenterBackupConfig
+	BrowserCapsuleBackup    BrowserCapsuleBackupConfig
 	CenterStateBackup       CenterStateBackupConfig
 	HasRecoveryPassphrase   bool
 	CenterStateLastTimeText string
