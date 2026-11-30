@@ -27,6 +27,19 @@ const centerStateBackupSetting = "center_state_backup_json"
 var errCenterBackupPassphrase = errors.New("请先在「密码与主口令」中设置恢复主口令，再开启中心加密灾备")
 var errCenterBackupSink = errors.New("请先配置 S3 / Cloudflare R2 或本地归档目录")
 
+func formatHumanBytes(size int64) string {
+	switch {
+	case size >= 1<<30:
+		return fmt.Sprintf("%.2f GiB", float64(size)/(1<<30))
+	case size >= 1<<20:
+		return fmt.Sprintf("%.2f MiB", float64(size)/(1<<20))
+	case size >= 1<<10:
+		return fmt.Sprintf("%.1f KiB", float64(size)/(1<<10))
+	default:
+		return fmt.Sprintf("%d B", size)
+	}
+}
+
 type CenterStateBackupConfig struct {
 	Enabled       bool   `json:"enabled"`
 	IntervalHours int    `json:"interval_hours"`
@@ -256,7 +269,7 @@ func (s *Server) runCenterStateBackupAction(w http.ResponseWriter, r *http.Reque
 		http.Redirect(w, r, "/settings?tab=backup&subtab=center", http.StatusSeeOther)
 		return
 	}
-	s.setFlash(sessionID, fmt.Sprintf("中心加密灾备 #%d 已完成（%d 字节）", cfg.LastSeq, cfg.LastSizeBytes), "success")
+	s.setFlash(sessionID, fmt.Sprintf("中心加密灾备 #%d 已完成（%s）", cfg.LastSeq, formatHumanBytes(cfg.LastSizeBytes)), "success")
 	http.Redirect(w, r, "/settings?tab=backup&subtab=center", http.StatusSeeOther)
 }
 

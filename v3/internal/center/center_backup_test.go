@@ -22,6 +22,26 @@ import (
 	"browser-platform/v3/internal/centerbackup"
 )
 
+func TestFormatHumanBytes(t *testing.T) {
+	tests := []struct {
+		name string
+		size int64
+		want string
+	}{
+		{name: "bytes", size: 512, want: "512 B"},
+		{name: "kibibytes", size: 38254, want: "37.4 KiB"},
+		{name: "mebibytes", size: 3 << 20, want: "3.00 MiB"},
+		{name: "gibibytes", size: 3 << 30, want: "3.00 GiB"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := formatHumanBytes(test.size); got != test.want {
+				t.Fatalf("formatHumanBytes(%d) = %q, want %q", test.size, got, test.want)
+			}
+		})
+	}
+}
+
 func TestCenterStateBackupRequiresExplicitRecoveryPassphrase(t *testing.T) {
 	service := newCenterBackupServer(t, filepath.Join(t.TempDir(), "center"), "")
 	if service.HasConfiguredRecoveryPassphrase() {

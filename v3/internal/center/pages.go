@@ -1730,7 +1730,7 @@ func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, sessionI
 		lastBackupTime = time.Unix(centerState.LastBackupAt, 0).UTC().Format("2006-01-02 15:04:05 UTC")
 	}
 	if centerState.LastSizeBytes > 0 {
-		lastBackupSize = fmt.Sprintf("%.2f MiB", float64(centerState.LastSizeBytes)/(1<<20))
+		lastBackupSize = formatHumanBytes(centerState.LastSizeBytes)
 	}
 	view := CenterSettingsView{
 		CSRF:                    csrf,
