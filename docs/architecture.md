@@ -28,6 +28,10 @@
 - `tar + zstd`（解压窗口 `<= 8 MiB`）按 `<= 4 MiB` 明文切块，块 `i` Nonce 为 `stream_base_nonce XOR (0x00000000 || uint64_be(i))`，AAD 绑定 `SHA256(CanonicalPublicHeaderJSON) || uint64_be(i) || byte(is_final)`（必须以唯一 `is_final=1` 块收尾）。
 - 提取使用 Go 标准库 `os.Root` 解入同盘 `0700` 暂存目录，强制限制总解压 `<= 2 GiB`、文件数 `<= 50,000`、路径长 `<= 1024B`，拒绝重复路径及一切符号链接/硬链接/设备节点，末块校验通过后原子切换目录。
 
+### 4. 中心全量加密归档（`.bpcenter`，`v3/internal/centerbackup`）
+- 与浏览器胶囊同源采用零信任混合加密：`Magic("BPCNTR01", 8B) || HeaderLen(uint32 BE, <= 64 KiB) || CanonicalHeaderJSON || Ciphertext`；打包前通过 SQLite `VACUUM INTO` 生成在线一致性 `center.db` 快照，连同 `ca.json`、`secret.key`、`vault_key.json` 共 4 个固定白名单文件做单帧 `zstd` + `AES-256-GCM` 加密（AAD 绑定无签名头 `SHA-256`）。
+- 后台定时热备仅使用中心 `vaultKey` 公钥封装当次随机 `DEK`，头部附带已存盘的 `Argon2id` 恢复主口令 `PassSlot` 与中心 CA `Ed25519` 自签名（全程无需在磁盘保存明文恢复主口令）；新机恢复时验证签名并用恢复主口令解包 `vaultKey` 私钥与 `DEK`，再经 `os.OpenRoot` 原子写入 `0600` 目标文件并支持失败自动回滚。
+
 ---
 
 ## 三、反向 `mTLS` 控制通道、封存代次与双档租约

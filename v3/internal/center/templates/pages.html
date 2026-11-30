@@ -1123,20 +1123,25 @@
   <div class="panel-heading">
     <div>
       <h2>节点列表 <span class="count-pill">{{len .Nodes}}</span>{{if .HasRotatingCert}} <span class="badge warning">证书轮换中</span>{{end}}{{if gt .OutdatedCount 0}} <span class="badge warning">{{.OutdatedCount}} 台可升级</span>{{end}}</h2>
-      <p>默认经中心 <code>mTLS</code> 反向通道转发看屏（免节点域名与公网端口）；中心版本 <code class="mono">{{.CenterVersion}}</code>{{if .LatestRelease.Tag}} · 最新 Release <a href="{{.LatestRelease.ReleaseURL}}" target="_blank" rel="noopener noreferrer" class="mono">{{.LatestRelease.Tag}} ↗</a>{{end}}{{if .LatestRelease.Error}} · <span style="color:var(--danger)">版本检查失败：{{.LatestRelease.Error}}</span>{{end}}。</p>
+      <div class="ver-bar-chips">
+        <span class="spec-tag mono">中心 {{.CenterVersion}}</span>
+        {{if .LatestRelease.Tag}}<a class="spec-tag mono" href="{{.LatestRelease.ReleaseURL}}" target="_blank" rel="noopener noreferrer" style="text-decoration:none">最新 {{.LatestRelease.Tag}} ↗</a>{{end}}
+        {{if .LatestRelease.Error}}<span class="badge danger">版本检查失败</span>{{end}}
+        <span>默认经中心 <code>mTLS</code> 转发看屏</span>
+      </div>
     </div>
     <div class="panel-heading-actions">
       <form method="post" action="/settings/system/check" style="margin:0">
         <input type="hidden" name="csrf" value="{{.CSRF}}">
         <input type="hidden" name="return" value="/nodes">
-        <button type="submit" class="btn-quiet btn-sm">{{icon "refresh"}}检查新版本</button>
+        <button type="submit" class="btn-quiet btn-sm">{{icon "refresh"}}检查版本</button>
       </form>
-      <a class="button btn-primary" href="/nodes/enroll">{{icon "plus"}}接入新节点</a>
+      <a class="button btn-primary btn-sm" href="/nodes/enroll">{{icon "plus"}}接入新节点</a>
     </div>
   </div>
   {{if .Nodes}}
   <div class="table-wrap">
-    <table class="data-table">
+    <table class="data-table nodes-mobile-cards">
       <thead>
         <tr>
           <th>节点</th>
@@ -1155,15 +1160,15 @@
               <div class="entity-meta">
                 <div class="entity-title-row">
                   <span class="cell-primary" title="{{.Name}}">{{.Name}}</span>
-                  <span class="spec-tag mono" title="版本 {{if .NodeVersion}}{{.NodeVersion}}{{else}}待上报{{end}}{{if .NodeCommit}} ({{.NodeCommit}}){{end}} · {{.DeployModeLabel}}">{{if .NodeVersion}}{{.NodeVersion}}{{else}}待上报{{end}}</span>
-                  {{if .UpdateAvailable}}<button type="button" class="badge warning" style="cursor:pointer;border:0" data-modal-open="node-upgrade-{{.ID}}" title="点击升级此节点">可升级</button>{{end}}
+                  {{if .UpdateAvailable}}<button type="button" class="badge warning" style="cursor:pointer;border:0" data-modal-open="node-upgrade-{{.ID}}" title="发现新版本，点击查看升级方式">新版</button>{{end}}
                   <button type="button" class="id-hover-badge" data-copy-text="{{.ID}}" title="节点 ID：{{.ID}}（点击复制）">ID</button>
                 </div>
                 <div class="entity-subline">
-                  <span class="mono">{{if .RemoteIP}}{{.RemoteIP}}{{else}}IP 待上报{{end}}</span>
+                  <button type="button" class="node-ver-link mono" data-modal-open="node-upgrade-{{.ID}}" title="点击查看节点版本与更新{{if .NodeCommit}} ({{.NodeCommit}}){{end}}">{{if .NodeVersion}}{{.NodeVersion}}{{else}}版本待上报{{end}}</button>
                   <span class="meta-sep">·</span>
                   <span>{{if .DeployModeLabel}}{{.DeployModeLabel}}{{else}}{{.TierLabel}}{{end}}</span>
                   {{if .GOOS}}<span class="meta-sep">·</span><span class="mono">{{.GOOS}}/{{.GOARCH}}</span>{{end}}
+                  {{if .RemoteIP}}<span class="meta-sep">·</span><span class="mono">{{.RemoteIP}}</span>{{end}}
                 </div>
               </div>
             </div>
@@ -1267,17 +1272,47 @@
                   <button type="button" class="btn-quiet btn-sm" data-modal-close>关闭</button>
                 </div>
                 <div class="modal-body stack-form">
-                  <dl class="detail-grid">
-                    <div><dt>当前版本</dt><dd class="mono">{{if .NodeVersion}}{{.NodeVersion}}{{else}}待上报{{end}}{{if .NodeCommit}} ({{.NodeCommit}}){{end}}</dd></div>
-                    <div><dt>最新 Release</dt><dd class="mono">{{if $.LatestRelease.Tag}}{{$.LatestRelease.Tag}}{{else}}尚未检查{{end}}</dd></div>
-                    <div><dt>部署形态</dt><dd>{{if .DeployModeLabel}}{{.DeployModeLabel}}{{else}}{{.TierLabel}}{{end}}</dd></div>
-                    <div><dt>系统架构</dt><dd class="mono">{{if .GOOS}}{{.GOOS}}/{{.GOARCH}}{{else}}待上报{{end}}</dd></div>
-                    {{if .BinDir}}<div><dt>二进制目录</dt><dd class="mono">{{.BinDir}}</dd></div>{{end}}
-                    <div><dt>在线自更新</dt><dd>{{if .SelfUpdateSupported}}<span class="badge success">支持原地一键更新</span>{{else}}<span class="badge">宿主机/镜像更新</span>{{end}}</dd></div>
-                  </dl>
+                  <div class="sys-hero">
+                    <div class="sys-hero-main">
+                      <span class="sys-hero-icon">{{icon "node"}}</span>
+                      <div class="sys-hero-body">
+                        <span class="sys-hero-kicker">执行节点 · {{if .DeployModeLabel}}{{.DeployModeLabel}}{{else}}{{.TierLabel}}{{end}}</span>
+                        <div class="sys-ver-row">
+                          <span class="sys-ver-big mono">{{if .NodeVersion}}{{.NodeVersion}}{{else}}待上报{{end}}</span>
+                          {{if .NodeCommit}}<span class="spec-tag mono">{{.NodeCommit}}</span>{{end}}
+                          {{if .UpdateAvailable}}
+                          <span class="badge warning"><span class="badge-dot"></span>可升级{{if $.LatestRelease.Tag}}至 {{$.LatestRelease.Tag}}{{end}}</span>
+                          {{else if $.LatestRelease.Tag}}
+                          <span class="badge success"><span class="badge-dot"></span>已是最新</span>
+                          {{end}}
+                        </div>
+                        <p class="sys-hero-sub">{{if $.LatestRelease.Tag}}官方最新 Release <a href="{{$.LatestRelease.ReleaseURL}}" target="_blank" rel="noopener noreferrer" class="mono">{{$.LatestRelease.Tag}} ↗</a>{{else}}中心当前版本 <span class="mono">{{$.CenterVersion}}</span>{{end}}</p>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="sys-meta-grid">
+                    <div class="sys-meta-item">
+                      <span class="sys-meta-label">通道状态</span>
+                      <span class="sys-meta-val">{{if .TunnelOnline}}实时在线{{else}}{{.FreshnessText}}{{end}}</span>
+                    </div>
+                    <div class="sys-meta-item">
+                      <span class="sys-meta-label">平台架构</span>
+                      <span class="sys-meta-val mono">{{if .GOOS}}{{.GOOS}}/{{.GOARCH}}{{else}}待上报{{end}}</span>
+                    </div>
+                    <div class="sys-meta-item">
+                      <span class="sys-meta-label">更新模式</span>
+                      <span class="sys-meta-val">{{if .SelfUpdateSupported}}网页原地升级{{else}}宿主机 / 镜像{{end}}</span>
+                    </div>
+                    <div class="sys-meta-item">
+                      <span class="sys-meta-label">程序目录</span>
+                      <span class="sys-meta-val mono" title="{{.BinDir}}">{{if .BinDir}}{{.BinDir}}{{else}}—{{end}}</span>
+                    </div>
+                  </div>
+
                   {{if .SelfUpdateSupported}}
                     {{if gt .ActiveBrowsers 0}}
-                    <div class="notice warning">当前有 <strong>{{.ActiveBrowsers}}</strong> 个运行中浏览器；升级并平滑重启原生节点时，会先优雅停机并封存运行中的浏览器。</div>
+                    <div class="notice warning">当前有 <strong>{{.ActiveBrowsers}}</strong> 个运行中浏览器；升级并平滑重启原生节点时会先优雅停机并封存。</div>
                     {{end}}
                     <div class="eng-prog-box" data-upgrade-progress hidden>
                       <div class="eng-prog-head">
@@ -1307,28 +1342,32 @@
                           </div>
                         </div>
                       </details>
-                      <div class="row-actions">
+                      <div class="dr-action-bar">
                         <button type="submit" class="btn-primary" data-up-submit{{if not .TunnelOnline}} disabled{{end}}>{{icon "download"}}一键在线升级节点{{if $.LatestRelease.Tag}} 至 {{$.LatestRelease.Tag}}{{end}}</button>
                       </div>
                     </form>
                   {{else}}
-                    <div class="notice">{{if .SelfUpdateReason}}{{.SelfUpdateReason}}{{else}}当前节点不支持容器内/进程内自替换，请在宿主机执行以下标准更新命令。{{end}}</div>
-                    <div class="code-box">
-                      <div class="code-box-head">
-                        <span>宿主机更新命令</span>
-                        <button type="button" class="btn-sm" data-copy-target="node-upgrade-cmd-{{.ID}}">一键复制</button>
+                    <div class="sys-cmd-card">
+                      <div class="sys-cmd-head">
+                        <div class="sys-cmd-title">
+                          <strong>宿主机更新命令</strong>
+                          <span>{{if .SelfUpdateReason}}{{.SelfUpdateReason}}{{else}}请在宿主机执行以下标准升级命令。{{end}}</span>
+                        </div>
+                        <button type="button" class="btn-quiet btn-sm" data-copy-target="node-upgrade-cmd-{{.ID}}">复制命令</button>
                       </div>
-                      <code id="node-upgrade-cmd-{{.ID}}">{{.ManualUpgradeCmd}}</code>
+                      <div class="sys-cmd-body"><code id="node-upgrade-cmd-{{.ID}}">{{.ManualUpgradeCmd}}</code></div>
+                      {{if eq .DeployMode "docker"}}
+                      <div class="sys-cmd-foot">
+                        <form method="post" action="/nodes/{{.ID}}/docker/pull-images" data-pull-images-form style="margin:0;width:100%">
+                          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                          <div class="dr-action-bar">
+                            <button type="submit" class="btn-quiet btn-sm"{{if not .TunnelOnline}} disabled{{end}}>{{icon "refresh"}}刷新 DooD 底座镜像（bp-relay / bp-worker）</button>
+                            <span class="field-help" data-pull-images-status></span>
+                          </div>
+                        </form>
+                      </div>
+                      {{end}}
                     </div>
-                    {{if eq .DeployMode "docker"}}
-                    <form method="post" action="/nodes/{{.ID}}/docker/pull-images" data-pull-images-form style="margin:0">
-                      <input type="hidden" name="csrf" value="{{$.CSRF}}">
-                      <div class="row-actions">
-                        <button type="submit" class="btn-quiet btn-sm"{{if not .TunnelOnline}} disabled{{end}}>{{icon "refresh"}}刷新 DooD 底座镜像（bp-relay / bp-worker）</button>
-                        <span class="field-help" data-pull-images-status></span>
-                      </div>
-                    </form>
-                    {{end}}
                   {{end}}
                 </div>
                 <div class="modal-footer">
@@ -3199,10 +3238,10 @@
 
 <section class="panel tab-pane" data-tab-pane="admin-settings" data-pane-name="backup" hidden>
   <div class="panel-tabs">
-    <div class="panel-tab-list" data-tab-group="admin-backup-tabs" role="tablist">
-      <button type="button" class="panel-tab active" data-tab-target="cloud" role="tab" aria-selected="true">{{icon "cloud"}}异地云备份</button>
+    <div class="panel-tab-list" data-tab-group="admin-backup-tabs" data-tab-param="subtab" role="tablist">
+      <button type="button" class="panel-tab active" data-tab-target="cloud" role="tab" aria-selected="true">{{icon "cloud"}}异地云存储</button>
+      <button type="button" class="panel-tab" data-tab-target="center" role="tab" aria-selected="false">{{icon "shield"}}中心全量灾备</button>
       <button type="button" class="panel-tab" data-tab-target="import" role="tab" aria-selected="false">{{icon "upload"}}导入胶囊恢复</button>
-      <button type="button" class="panel-tab" data-tab-target="sqlite" role="tab" aria-selected="false">{{icon "download"}}目录库热备 (SQLite)</button>
     </div>
     <span class="badge {{if eq .Backup.Kind "s3"}}success{{else if eq .Backup.Kind "local"}}info{{else}}{{end}}">{{if eq .Backup.Kind "s3"}}S3 / R2 已启用{{else if eq .Backup.Kind "local"}}本地归档已启用{{else}}未开启异地云备份{{end}}</span>
   </div>
@@ -3210,8 +3249,8 @@
   <div class="tab-pane" data-tab-pane="admin-backup-tabs" data-pane-name="cloud">
     <div class="panel-heading">
       <div>
-        <h2>全局异地云备份（S3 / Cloudflare R2 / MinIO / 本地目录）</h2>
-        <p>中心加密保存 S3 Secret Key，自动将收到的 <code>.bpbundle</code> 不可变密文异步归档，并可一键统一下发给全部在线节点。</p>
+        <h2>全局异地云存储（S3 / Cloudflare R2 / MinIO / 本地目录）</h2>
+        <p>由浏览器胶囊与「中心全量灾备」共同复用；中心加密保存 S3 Secret Key，并可一键统一下发给全部在线节点。</p>
       </div>
     </div>
     <div class="panel-body">
@@ -3247,8 +3286,115 @@
             <span>同时下发到全部在线节点立即生效</span>
           </label>
         </div>
-        <div class="form-actions"><button type="submit" class="btn-primary">{{icon "cloud"}}保存并同步云备份配置</button></div>
+        <div class="form-actions"><button type="submit" class="btn-primary">{{icon "cloud"}}保存并同步云存储配置</button></div>
       </form>
+    </div>
+  </div>
+
+  <div class="tab-pane" data-tab-pane="admin-backup-tabs" data-pane-name="center" hidden>
+    <div class="panel-body stack-form">
+      <div class="sys-hero">
+        <div class="sys-hero-main">
+          <span class="sys-hero-icon">{{icon "shield"}}</span>
+          <div class="sys-hero-body">
+            <span class="sys-hero-kicker">中心全量加密灾备（.bpcenter）</span>
+            <div class="sys-ver-row">
+              <span class="sys-ver-big">{{if .CenterStateBackup.Enabled}}每 {{.CenterStateBackup.IntervalHours}} 小时自动热备{{else}}手动灾备模式{{end}}</span>
+              {{if .CenterStateBackup.Enabled}}
+              <span class="badge success"><span class="badge-dot"></span>定时保护中</span>
+              {{else}}
+              <span class="badge">定时未开启</span>
+              {{end}}
+            </div>
+            <p class="sys-hero-sub">打包 <code>center.db</code>（<code>VACUUM INTO</code>）+ <code>ca.json</code> + <code>secret.key</code> + <code>vault_key.json</code>，复用「恢复主口令」加密签名；换新机恢复后全部存量节点自动重连。</p>
+          </div>
+        </div>
+        <div class="sys-hero-actions">
+          <form method="post" action="/settings/backup/center-now">
+            <input type="hidden" name="csrf" value="{{.CSRF}}">
+            <button type="submit" class="btn-primary btn-sm"{{if or (not .HasRecoveryPassphrase) (eq .Backup.Kind "none")}} disabled{{end}}>{{icon "cloud"}}立即热备到云端</button>
+          </form>
+          <form method="post" action="/settings/backup/center-download">
+            <input type="hidden" name="csrf" value="{{.CSRF}}">
+            <button type="submit" class="btn-quiet btn-sm"{{if not .HasRecoveryPassphrase}} disabled{{end}}>{{icon "download"}}下载加密包</button>
+          </form>
+        </div>
+      </div>
+
+      {{if not .HasRecoveryPassphrase}}
+      <div class="notice warning">尚未设置你的「恢复主口令」。为防止使用随机初始口令加密导致换机无法解密，请先前往 <a href="/settings?tab=password" style="font-weight:650;color:inherit;text-decoration:underline">密码与主口令</a> 设置至少 12 位恢复主口令。</div>
+      {{end}}
+      {{if eq .Backup.Kind "none"}}
+      <div class="notice">当前尚未配置 S3 / Cloudflare R2 或本地归档目录；仍可点击「下载加密包」离线留底，或在左侧「异地云存储」配置后开启自动定时热备。</div>
+      {{end}}
+      {{if .CenterStateBackup.LastError}}
+      <div class="notice danger">最近一次中心加密热备失败：{{.CenterStateBackup.LastError}}</div>
+      {{end}}
+
+      <div class="sys-meta-grid">
+        <div class="sys-meta-item">
+          <span class="sys-meta-label">云端目标</span>
+          <span class="sys-meta-val">{{if eq .Backup.Kind "s3"}}S3 / R2 ({{.Backup.Bucket}}){{else if eq .Backup.Kind "local"}}本地归档{{else}}未配置{{end}}</span>
+        </div>
+        <div class="sys-meta-item">
+          <span class="sys-meta-label">最新快照序号</span>
+          <span class="sys-meta-val mono">{{if gt .CenterStateBackup.LastSeq 0}}#{{.CenterStateBackup.LastSeq}}{{else}}尚未备份{{end}}</span>
+        </div>
+        <div class="sys-meta-item">
+          <span class="sys-meta-label">最近成功时间</span>
+          <span class="sys-meta-val mono">{{if .CenterStateLastTimeText}}{{.CenterStateLastTimeText}}{{else}}—{{end}}</span>
+        </div>
+        <div class="sys-meta-item">
+          <span class="sys-meta-label">加密包体积</span>
+          <span class="sys-meta-val mono">{{if .CenterStateLastSizeText}}{{.CenterStateLastSizeText}}{{else}}—{{end}}</span>
+        </div>
+      </div>
+
+      <form class="dr-schedule-card stack-form" method="post" action="/settings/backup/center-config">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <label class="check-label">
+          <input type="checkbox" name="enabled" value="1" {{if .CenterStateBackup.Enabled}}checked{{end}}>
+          <span><strong>启用中心定时加密热备</strong>（后台仅用公钥封装，不存储明文恢复主口令）</span>
+        </label>
+        <div class="dr-schedule-grid">
+          <label>备份周期
+            <select name="interval_hours">
+              <option value="1" {{if eq .CenterStateBackup.IntervalHours 1}}selected{{end}}>每 1 小时</option>
+              <option value="6" {{if eq .CenterStateBackup.IntervalHours 6}}selected{{end}}>每 6 小时（推荐）</option>
+              <option value="12" {{if eq .CenterStateBackup.IntervalHours 12}}selected{{end}}>每 12 小时</option>
+              <option value="24" {{if eq .CenterStateBackup.IntervalHours 24}}selected{{end}}>每 24 小时</option>
+            </select>
+          </label>
+          <label>云端保留份数（自动清理旧快照，1–30）
+            <input type="number" name="keep_count" min="1" max="30" value="{{.CenterStateBackup.KeepCount}}" required>
+          </label>
+        </div>
+        <div class="form-actions">
+          <button type="submit" class="btn-primary btn-sm">保存定时策略</button>
+        </div>
+      </form>
+
+      <div class="sys-cmd-card">
+        <div class="sys-cmd-head">
+          <div class="sys-cmd-title">
+            <strong>新机一键恢复命令（<code>bp-center restore</code>）</strong>
+            <span>中心整盘损毁时，在新机运行此命令自动拉取最新快照并还原全部身份与数据，启动后所有节点自动重连。</span>
+          </div>
+          <button type="button" class="btn-quiet btn-sm" data-copy-target="center-restore-cmd">复制命令</button>
+        </div>
+        <div class="sys-cmd-body"><code id="center-restore-cmd">{{.CenterRestoreCmd}}</code></div>
+      </div>
+
+      <details class="eng-custom-details">
+        <summary>高级：仅导出裸 <code>center.db</code>（SQLite 明文快照，不含 CA 与密钥）</summary>
+        <div class="stack-form" style="margin-top:10px">
+          <p class="field-help">仅用于本地 SQLite 审计或手工排查；整机迁移与灾备请优先使用上方加密 <code>.bpcenter</code> 灾备包。</p>
+          <form method="post" action="/settings/backup/sqlite" style="margin:0">
+            <input type="hidden" name="csrf" value="{{.CSRF}}">
+            <button type="submit" class="btn-quiet btn-sm">{{icon "download"}}导出裸 center.db 快照</button>
+          </form>
+        </div>
+      </details>
     </div>
   </div>
 
@@ -3276,21 +3422,6 @@
           <label>恢复主口令（仅外部胶囊需要，本中心胶囊留空即可）<input type="password" name="passphrase" autocomplete="off" placeholder="选填"></label>
         </div>
         <div class="form-actions"><button type="submit" class="btn-primary">{{icon "upload"}}上传并恢复到节点</button></div>
-      </form>
-    </div>
-  </div>
-
-  <div class="tab-pane" data-tab-pane="admin-backup-tabs" data-pane-name="sqlite" hidden>
-    <div class="panel-heading">
-      <div>
-        <h2>中心目录库在线热备 (SQLite)</h2>
-        <p>通过 SQLite <code>VACUUM INTO</code> 一致性快照导出完整 <code>center.db</code>（含节点清单、代理、模板、令牌、2FA 与审计记录）。</p>
-      </div>
-    </div>
-    <div class="panel-body">
-      <form method="post" action="/settings/backup/sqlite" style="margin:0">
-        <input type="hidden" name="csrf" value="{{.CSRF}}">
-        <button type="submit" class="btn-primary">{{icon "download"}}导出 center.db 一致性快照</button>
       </form>
     </div>
   </div>
@@ -3520,34 +3651,55 @@
 
 <div class="tab-pane stack-form" data-tab-pane="admin-settings" data-pane-name="system" hidden>
   <section class="panel" data-upgrade-box data-upgrade-kind="center" data-status-url="/settings/system/status" data-current-version="{{.SystemCaps.Version}}" data-has-active="{{if .SystemUpgrade.Active}}1{{else}}0{{end}}">
-    <div class="panel-heading">
-      <div>
-        <h2>管理中心（<code>bp-center</code>）版本与更新</h2>
-        <p>建议始终按「先更新管理中心 → 再更新边缘节点」顺序升级。官方 Release 强制校验 <code>SHA256SUMS.txt</code> 与 ELF 文件头。</p>
-      </div>
-      <div class="panel-heading-actions">
-        {{if .CenterUpdateAvailable}}
-        <span class="badge warning"><span class="badge-dot"></span>发现新版 {{.LatestRelease.Tag}}</span>
-        {{else if .LatestRelease.Tag}}
-        <span class="badge success"><span class="badge-dot"></span>已是最新 {{.LatestRelease.Tag}}</span>
-        {{end}}
-        <form method="post" action="/settings/system/check" style="margin:0">
-          <input type="hidden" name="csrf" value="{{.CSRF}}">
-          <input type="hidden" name="return" value="/settings?tab=system">
-          <button type="submit" class="btn-quiet btn-sm">{{icon "refresh"}}检查最新版本</button>
-        </form>
-      </div>
-    </div>
     <div class="panel-body stack-form">
+      <div class="sys-hero">
+        <div class="sys-hero-main">
+          <span class="sys-hero-icon">{{icon "settings"}}</span>
+          <div class="sys-hero-body">
+            <span class="sys-hero-kicker">管理中心（bp-center）</span>
+            <div class="sys-ver-row">
+              <span class="sys-ver-big mono">{{.SystemCaps.Version}}</span>
+              {{if .SystemCaps.Commit}}<span class="spec-tag mono">{{.SystemCaps.Commit}}</span>{{end}}
+              {{if .CenterUpdateAvailable}}
+              <span class="badge warning"><span class="badge-dot"></span>发现新版 {{.LatestRelease.Tag}}</span>
+              {{else if .LatestRelease.Tag}}
+              <span class="badge success"><span class="badge-dot"></span>已是最新</span>
+              {{else}}
+              <span class="badge">待检查</span>
+              {{end}}
+            </div>
+            <p class="sys-hero-sub">{{if .LatestRelease.Tag}}官方最新 Release <a href="{{.LatestRelease.ReleaseURL}}" target="_blank" rel="noopener noreferrer" class="mono">{{.LatestRelease.Tag}} ↗</a> · 建议先升中心再升边缘节点{{else}}建议按「先升管理中心 → 再升边缘节点」顺序升级，官方包强制校验 SHA-256 与 ELF 头。{{end}}</p>
+          </div>
+        </div>
+        <div class="sys-hero-actions">
+          <form method="post" action="/settings/system/check">
+            <input type="hidden" name="csrf" value="{{.CSRF}}">
+            <input type="hidden" name="return" value="/settings?tab=system">
+            <button type="submit" class="btn-quiet btn-sm">{{icon "refresh"}}检查最新版本</button>
+          </form>
+        </div>
+      </div>
+
       {{if .LatestRelease.Error}}<div class="notice warning">检查 GitHub Releases 失败：{{.LatestRelease.Error}}</div>{{end}}
-      <dl class="detail-grid">
-        <div><dt>当前中心版本</dt><dd class="mono">{{.SystemCaps.Version}}{{if .SystemCaps.Commit}} ({{.SystemCaps.Commit}}){{end}}</dd></div>
-        <div><dt>最新 Release</dt><dd class="mono">{{if .LatestRelease.Tag}}<a href="{{.LatestRelease.ReleaseURL}}" target="_blank" rel="noopener noreferrer">{{.LatestRelease.Tag}} ↗</a>{{else}}尚未检查{{end}}</dd></div>
-        <div><dt>部署形态</dt><dd>{{if eq .SystemCaps.DeployMode "docker"}}Docker 容器{{else}}宿主机原生{{end}}</dd></div>
-        <div><dt>系统架构</dt><dd class="mono">{{.SystemCaps.GOOS}}/{{.SystemCaps.GOARCH}}</dd></div>
-        {{if .SystemCaps.BinDir}}<div><dt>二进制目录</dt><dd class="mono">{{.SystemCaps.BinDir}}</dd></div>{{end}}
-        <div><dt>在线自更新</dt><dd>{{if .SystemCaps.Supported}}<span class="badge success">支持原地一键更新</span>{{else}}<span class="badge">宿主机/镜像更新</span>{{end}}</dd></div>
-      </dl>
+
+      <div class="sys-meta-grid">
+        <div class="sys-meta-item">
+          <span class="sys-meta-label">部署形态</span>
+          <span class="sys-meta-val">{{if eq .SystemCaps.DeployMode "docker"}}Docker 容器{{else}}宿主机原生{{end}}</span>
+        </div>
+        <div class="sys-meta-item">
+          <span class="sys-meta-label">系统架构</span>
+          <span class="sys-meta-val mono">{{.SystemCaps.GOOS}}/{{.SystemCaps.GOARCH}}</span>
+        </div>
+        <div class="sys-meta-item">
+          <span class="sys-meta-label">更新模式</span>
+          <span class="sys-meta-val">{{if .SystemCaps.Supported}}网页原地升级{{else}}宿主机 / 镜像{{end}}</span>
+        </div>
+        <div class="sys-meta-item">
+          <span class="sys-meta-label">程序目录</span>
+          <span class="sys-meta-val mono" title="{{.SystemCaps.BinDir}}">{{if .SystemCaps.BinDir}}{{.SystemCaps.BinDir}}{{else}}—{{end}}</span>
+        </div>
+      </div>
 
       {{if .SystemCaps.Supported}}
         <div class="eng-prog-box" data-upgrade-progress{{if not .SystemUpgrade.Active}} hidden{{end}}>
@@ -3578,18 +3730,20 @@
               </div>
             </div>
           </details>
-          <div class="row-actions">
+          <div class="dr-action-bar">
             <button type="submit" class="btn-primary" data-up-submit>{{icon "download"}}一键升级管理中心{{if .LatestRelease.Tag}} 至 {{.LatestRelease.Tag}}{{end}}</button>
           </div>
         </form>
       {{else}}
-        <div class="notice">{{if .SystemCaps.Reason}}{{.SystemCaps.Reason}}{{else}}当前部署不支持进程内自替换，请在宿主机执行以下更新命令。{{end}}</div>
-        <div class="code-box">
-          <div class="code-box-head">
-            <span>宿主机更新命令</span>
-            <button type="button" class="btn-sm" data-copy-target="center-upgrade-cmd">一键复制</button>
+        <div class="sys-cmd-card">
+          <div class="sys-cmd-head">
+            <div class="sys-cmd-title">
+              <strong>宿主机更新命令</strong>
+              <span>{{if .SystemCaps.Reason}}{{.SystemCaps.Reason}}{{else}}请在宿主机执行以下标准更新命令。{{end}}</span>
+            </div>
+            <button type="button" class="btn-quiet btn-sm" data-copy-target="center-upgrade-cmd">复制命令</button>
           </div>
-          <code id="center-upgrade-cmd">{{.CenterManualUpgradeCmd}}</code>
+          <div class="sys-cmd-body"><code id="center-upgrade-cmd">{{.CenterManualUpgradeCmd}}</code></div>
         </div>
       {{end}}
     </div>
@@ -3598,31 +3752,46 @@
   <section class="panel">
     <div class="panel-heading">
       <div>
-        <h2>集群节点版本总览 <span class="count-pill">{{len .Nodes}}</span></h2>
-        <p>所有节点心跳实时上报二进制版本、部署形态与自更新能力；可在「节点管理」发起单节点在线升级或获取精准更新命令。</p>
+        <h2>集群节点版本 <span class="count-pill">{{len .Nodes}}</span></h2>
+        <p>所有节点通过心跳实时上报版本与自更新能力；可前往「节点管理」发起单节点升级或复制宿主机命令。</p>
       </div>
-      <a class="button btn-quiet btn-sm" href="/nodes">前往节点管理 →</a>
+      <div class="panel-heading-actions">
+        <a class="button btn-quiet btn-sm" href="/nodes">前往节点管理 →</a>
+      </div>
     </div>
-    {{if .Nodes}}
-    <div class="table-wrap">
-      <table class="data-table">
-        <thead><tr><th>节点</th><th>部署形态</th><th>当前版本</th><th>状态</th><th>更新方式</th></tr></thead>
-        <tbody>
-          {{range .Nodes}}
-          <tr>
-            <td><strong>{{.Name}}</strong><span class="cell-sub mono">{{.GOOS}}/{{.GOARCH}}</span></td>
-            <td>{{if .DeployModeLabel}}{{.DeployModeLabel}}{{else}}{{.TierLabel}}{{end}}</td>
-            <td class="mono">{{if .NodeVersion}}{{.NodeVersion}}{{else}}待上报{{end}}{{if .UpdateAvailable}} <span class="badge warning">可升级</span>{{end}}</td>
-            <td><span class="badge {{if .TunnelOnline}}success{{else}}{{.FreshnessTone}}{{end}}">{{if .TunnelOnline}}实时在线{{else}}{{.FreshnessText}}{{end}}</span></td>
-            <td>{{if .SelfUpdateSupported}}<span class="badge success">网页一键更新</span>{{else}}<span class="badge">宿主机/镜像命令</span>{{end}}</td>
-          </tr>
-          {{end}}
-        </tbody>
-      </table>
+    <div class="panel-body">
+      {{if .Nodes}}
+      <div class="fleet-ver-list">
+        {{range .Nodes}}
+        <div class="fleet-ver-item">
+          <div class="fleet-ver-main">
+            <span class="item-icon-box{{if .TunnelOnline}} is-live{{else if eq .FreshnessTone "warning"}} is-warn{{end}}">{{icon "node"}}<span class="item-status-dot{{if .TunnelOnline}} online{{else if eq .FreshnessTone "warning"}} warn{{end}}" aria-hidden="true"></span></span>
+            <div class="fleet-ver-info">
+              <div class="fleet-ver-head">
+                <strong>{{.Name}}</strong>
+                <span class="spec-tag mono">{{if .NodeVersion}}{{.NodeVersion}}{{else}}待上报{{end}}</span>
+                {{if .UpdateAvailable}}<span class="badge warning">可升级</span>{{end}}
+              </div>
+              <div class="fleet-ver-meta">
+                <span>{{if .DeployModeLabel}}{{.DeployModeLabel}}{{else}}{{.TierLabel}}{{end}}</span>
+                {{if .GOOS}}<span>·</span><span class="mono">{{.GOOS}}/{{.GOARCH}}</span>{{end}}
+                <span>·</span>
+                <span>{{if .TunnelOnline}}实时在线{{else}}{{.FreshnessText}}{{end}}</span>
+                <span>·</span>
+                <span>{{if .SelfUpdateSupported}}支持网页一键更新{{else}}宿主机 / 镜像更新{{end}}</span>
+              </div>
+            </div>
+          </div>
+          <div class="fleet-ver-actions">
+            <a class="button btn-quiet btn-sm" href="/nodes">查看 / 升级 →</a>
+          </div>
+        </div>
+        {{end}}
+      </div>
+      {{else}}
+      <div class="empty-state"><strong>尚未接入任何节点</strong><p>前往「节点管理 → 接入新节点」添加第一台执行节点。</p></div>
+      {{end}}
     </div>
-    {{else}}
-    <div class="empty-state"><strong>尚未接入任何节点</strong><p>前往「节点管理 → 接入新节点」添加第一台执行节点。</p></div>
-    {{end}}
   </section>
 </div>
 {{end}}

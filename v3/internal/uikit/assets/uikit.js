@@ -172,10 +172,12 @@
     }, intervalMs);
   }
 
-  // 2. Section Tabs ([data-tab-group] + [data-tab-target], supports ?tab=<name>)
-  const queryTab = new URLSearchParams(location.search).get('tab');
+  // 2. Section Tabs ([data-tab-group] + [data-tab-target], supports ?tab=<name> & data-tab-param)
+  const queryParams = new URLSearchParams(location.search);
   document.querySelectorAll('[data-tab-group]').forEach(bar => {
     const group = bar.dataset.tabGroup;
+    const paramName = bar.dataset.tabParam || 'tab';
+    const queryTab = queryParams.get(paramName);
     const buttons = [...bar.querySelectorAll('[data-tab-target]')];
     const panes = [...document.querySelectorAll(`[data-tab-pane="${group}"]`)];
     const activate = targetName => {
@@ -183,6 +185,9 @@
         const active = btn.dataset.tabTarget === targetName;
         btn.classList.toggle('active', active);
         btn.setAttribute('aria-selected', String(active));
+        if (active && typeof btn.scrollIntoView === 'function' && window.innerWidth <= 760) {
+          btn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+        }
       });
       panes.forEach(pane => {
         pane.hidden = pane.dataset.paneName !== targetName;

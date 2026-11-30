@@ -67,6 +67,39 @@ func (s *LocalSink) Get(ctx context.Context, browserID string, stateSeq uint64, 
 	return err
 }
 
+func (s *LocalSink) ListSeqs(ctx context.Context, scopeID string) ([]uint64, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	dir, err := s.browserDir(scopeID)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return []uint64{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	seqs := make([]uint64, 0, len(entries))
+	for _, entry := range entries {
+		seq, ok := parseSeqName(entry.Name())
+		if !ok || entry.IsDir() {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return nil, err
+		}
+		if info.Mode().IsRegular() {
+			seqs = append(seqs, seq)
+		}
+	}
+	sort.Slice(seqs, func(i, j int) bool { return seqs[i] < seqs[j] })
+	return seqs, nil
+}
+
 func (s *LocalSink) Prune(ctx context.Context, browserID string, keep int) error {
 	if err := ctx.Err(); err != nil {
 		return err

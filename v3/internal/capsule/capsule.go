@@ -25,6 +25,8 @@ type PublicSlot struct {
 	WrappedDEK  []byte `json:"wrapped_dek"`
 }
 
+type PublicKeySlot = PublicSlot
+
 type PassphraseSlot struct {
 	Salt           []byte `json:"salt"`
 	Time           uint32 `json:"time"`

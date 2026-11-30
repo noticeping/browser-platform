@@ -20,6 +20,7 @@ import (
 )
 
 const adminTOTPSetting = "admin_totp_json"
+const recoveryPassphraseConfiguredSetting = "recovery_passphrase_configured"
 
 type TOTPStatus struct {
 	Enabled       bool
@@ -252,6 +253,11 @@ func (s *Server) CenterCertStatus() CenterCertsView {
 	return CenterCertsView{NotAfter: cert.NotAfter, DaysLeft: days, Fingerprint: hex.EncodeToString(sum[:]), Alert: days <= 30}
 }
 
+func (s *Server) HasConfiguredRecoveryPassphrase() bool {
+	value, _ := s.store.GetSetting(recoveryPassphraseConfiguredSetting)
+	return value == "1"
+}
+
 func (s *Server) updateRecoveryPassphrase(passphrase string) error {
 	s.vaultMu.Lock()
 	defer s.vaultMu.Unlock()
@@ -289,7 +295,7 @@ func (s *Server) updateRecoveryPassphrase(passphrase string) error {
 		return err
 	}
 	s.vaultKey.PassSlot = slot
-	return nil
+	return s.store.SetSetting(recoveryPassphraseConfiguredSetting, "1")
 }
 
 func requestIP(remoteAddr string) string {

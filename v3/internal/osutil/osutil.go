@@ -10,6 +10,10 @@ type FileLock struct {
 	file *os.File
 }
 
+func RejectNetworkFS(path string) error {
+	return VerifyLocalFS(path)
+}
+
 func EnsurePrivateDir(path string) error {
 	if err := os.MkdirAll(path, 0o700); err != nil {
 		return err

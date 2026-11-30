@@ -115,6 +115,67 @@ func (s *S3Sink) Get(ctx context.Context, browserID string, stateSeq uint64, dst
 	return err
 }
 
+func (s *S3Sink) ListSeqs(ctx context.Context, scopeID string) ([]uint64, error) {
+	if _, err := s.objectKey(scopeID, 0); err != nil {
+		return nil, err
+	}
+	listPrefix := s.prefixKey(scopeID)
+	query := make(url.Values)
+	query.Set("list-type", "2")
+	query.Set("prefix", listPrefix)
+	var seqs []uint64
+	for {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.objectURL("", query).String(), nil)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := s.send(req, emptySHA256)
+		if err != nil {
+			return nil, err
+		}
+		var page struct {
+			IsTruncated           bool   `xml:"IsTruncated"`
+			NextContinuationToken string `xml:"NextContinuationToken"`
+			Contents              []struct {
+				Key string `xml:"Key"`
+			} `xml:"Contents"`
+		}
+		if err := checkResponse(resp); err != nil {
+			resp.Body.Close()
+			return nil, err
+		}
+		decodeErr := xml.NewDecoder(resp.Body).Decode(&page)
+		closeErr := resp.Body.Close()
+		if decodeErr != nil {
+			return nil, decodeErr
+		}
+		if closeErr != nil {
+			return nil, closeErr
+		}
+		for _, object := range page.Contents {
+			name := strings.TrimPrefix(object.Key, listPrefix)
+			if name == object.Key {
+				continue
+			}
+			if seq, ok := parseSeqName(name); ok {
+				seqs = append(seqs, seq)
+			}
+		}
+		if !page.IsTruncated {
+			break
+		}
+		if page.NextContinuationToken == "" {
+			return nil, errors.New("truncated S3 listing has no continuation token")
+		}
+		query.Set("continuation-token", page.NextContinuationToken)
+	}
+	sort.Slice(seqs, func(i, j int) bool { return seqs[i] < seqs[j] })
+	if seqs == nil {
+		seqs = []uint64{}
+	}
+	return seqs, nil
+}
+
 func (s *S3Sink) Prune(ctx context.Context, browserID string, keep int) error {
 	if keep < 0 {
 		return errors.New("keep must not be negative")

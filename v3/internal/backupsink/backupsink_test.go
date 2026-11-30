@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -46,6 +47,36 @@ func TestLocalSinkPutGetAndPrune(t *testing.T) {
 		if err := sink.Get(ctx, "browser-a", seq, io.Discard); err != nil {
 			t.Fatalf("kept sequence %d is unreadable: %v", seq, err)
 		}
+	}
+}
+
+func TestLocalSinkListSeqs(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	sink := NewLocalSink(root)
+	seqs, err := sink.ListSeqs(ctx, "missing")
+	if err != nil || len(seqs) != 0 {
+		t.Fatalf("missing scope sequences = %v, error = %v", seqs, err)
+	}
+	for _, seq := range []uint64{5, 1, 2} {
+		source := writeBundle(t, "bundle")
+		if err := sink.Put(ctx, "browser-a", seq, source, digest([]byte("bundle"))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := filepath.Join(root, "browser-a")
+	if err := os.WriteFile(filepath.Join(dir, "seq-00000000000000000003.txt"), []byte("ignored"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "seq-0000000000000000000x.bpbundle"), []byte("ignored"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seqs, err = sink.ListSeqs(ctx, "browser-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []uint64{1, 2, 5}; !reflect.DeepEqual(seqs, want) {
+		t.Fatalf("local sequences = %v, want %v", seqs, want)
 	}
 }
 
@@ -124,21 +155,30 @@ func TestS3SinkPutGetPruneAndSigV4(t *testing.T) {
 		}
 		http.Error(w, "unsupported", http.StatusMethodNotAllowed)
 	})
-	server := httptest.NewServer(handler)
-	defer server.Close()
 	sink, err := NewS3Sink(S3Config{
-		Endpoint: server.URL, Bucket: "test-bucket", Region: "us-east-1", AccessKey: accessKey,
-		SecretKey: secretKey, Prefix: "browser-backups", Client: server.Client(),
+		Endpoint: "http://s3.example.test", Bucket: "test-bucket", Region: "us-east-1", AccessKey: accessKey,
+		SecretKey: secretKey, Prefix: "browser-backups", Client: &http.Client{Transport: handlerTransport{handler: handler}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
+	seqs, err := sink.ListSeqs(ctx, "browser-a")
+	if err != nil || len(seqs) != 0 {
+		t.Fatalf("empty S3 scope sequences = %v, error = %v", seqs, err)
+	}
 	for seq, content := range map[uint64]string{1: "bundle-one", 2: "bundle-two", 3: "bundle-three"} {
 		source := writeBundle(t, content)
 		if err := sink.Put(ctx, "browser-a", seq, source, digest([]byte(content))); err != nil {
 			t.Fatal(err)
 		}
+	}
+	seqs, err = sink.ListSeqs(ctx, "browser-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []uint64{1, 2, 3}; !reflect.DeepEqual(seqs, want) {
+		t.Fatalf("S3 sequences = %v, want %v", seqs, want)
 	}
 	var downloaded bytes.Buffer
 	if err := sink.Get(ctx, "browser-a", 2, &downloaded); err != nil {
@@ -158,6 +198,19 @@ func TestS3SinkPutGetPruneAndSigV4(t *testing.T) {
 	if _, exists := objects["browser-backups/browser-a/seq-00000000000000000001.bpbundle"]; exists {
 		t.Fatal("S3 prune retained the oldest bundle")
 	}
+}
+
+type handlerTransport struct {
+	handler http.Handler
+}
+
+func (transport handlerTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request.Body == nil {
+		request.Body = http.NoBody
+	}
+	recorder := httptest.NewRecorder()
+	transport.handler.ServeHTTP(recorder, request)
+	return recorder.Result(), nil
 }
 
 func TestS3VirtualHostedAddressing(t *testing.T) {

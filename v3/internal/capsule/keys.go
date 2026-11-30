@@ -118,6 +118,24 @@ func RecoverPrivateKey(slot PassphraseSlot, encKeyID, passphrase string) ([]byte
 	return privateKey, nil
 }
 
+func UnwrapVaultKey(encKeyID string, slot *PassphraseSlot, passphrase string) ([]byte, error) {
+	if slot == nil {
+		return nil, errors.New("capsule has no passphrase recovery slot")
+	}
+	return RecoverPrivateKey(*slot, encKeyID, passphrase)
+}
+
+func ValidatePassphraseSlot(slot PassphraseSlot) error {
+	return validatePassphraseSlot(slot)
+}
+
+func WrapDEK(dek, recipientPublicKey []byte, meta SealMeta) (PublicKeySlot, error) {
+	if len(dek) != 32 || meta.EncKeyID == "" || meta.BrowserID == "" {
+		return PublicKeySlot{}, errors.New("invalid data encryption key wrapping input")
+	}
+	return wrapDEK(dek, recipientPublicKey, meta)
+}
+
 func UnwrapDEK(hdr PublicHeader, recipientPrivKey []byte) ([]byte, error) {
 	return unwrapDEK(hdr, hdr.PubSlot, recipientPrivKey)
 }

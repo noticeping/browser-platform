@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -14,8 +15,10 @@ import (
 	"syscall"
 	"time"
 
+	"browser-platform/v3/internal/backupsink"
 	"browser-platform/v3/internal/buildinfo"
 	"browser-platform/v3/internal/center"
+	"browser-platform/v3/internal/centerbackup"
 	"browser-platform/v3/internal/selfupdate"
 )
 
@@ -32,6 +35,9 @@ func run(args []string, stdout io.Writer) error {
 		}
 		_, err := fmt.Fprintf(stdout, "bp-center %s\n", buildinfo.Full())
 		return err
+	}
+	if len(args) > 0 && args[0] == "restore" {
+		return runRestore(args[1:], stdout)
 	}
 	if len(args) > 0 && args[0] == "serve" {
 		args = args[1:]
@@ -119,6 +125,118 @@ func run(args []string, stdout io.Writer) error {
 		}
 	}
 	return nil
+}
+
+func runRestore(args []string, stdout io.Writer) error {
+	flags := flag.NewFlagSet("bp-center restore", flag.ContinueOnError)
+	dir := flags.String("dir", "./bp-center-data", "center data directory")
+	file := flags.String("file", "", "path to an encrypted .bpcenter file")
+	localDir := flags.String("local-dir", "", "local backup archive directory")
+	endpoint := flags.String("s3-endpoint", "", "S3 endpoint URL")
+	region := flags.String("s3-region", "auto", "S3 signing region")
+	bucket := flags.String("s3-bucket", "", "S3 bucket")
+	prefix := flags.String("s3-prefix", "", "S3 object prefix")
+	accessKey := flags.String("s3-access-key", "", "S3 access key")
+	secretKey := flags.String("s3-secret-key", "", "S3 secret key (defaults to BP_S3_SECRET_KEY)")
+	seq := flags.Uint64("seq", 0, "archive sequence (0 selects the latest)")
+	passphrase := flags.String("passphrase", "", "recovery passphrase (defaults to BP_RECOVERY_PASSPHRASE)")
+	force := flags.Bool("force", false, "replace existing center state")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if flags.NArg() != 0 {
+		return fmt.Errorf("unexpected arguments: %s", strings.Join(flags.Args(), " "))
+	}
+	s3Source := false
+	flags.Visit(func(f *flag.Flag) {
+		if strings.HasPrefix(f.Name, "s3-") {
+			s3Source = true
+		}
+	})
+	sources := 0
+	if *file != "" {
+		sources++
+	}
+	if *localDir != "" {
+		sources++
+	}
+	if s3Source && *endpoint != "" && *bucket != "" {
+		sources++
+	}
+	if sources != 1 || (s3Source && (*endpoint == "" || *bucket == "")) {
+		return errors.New("specify exactly one backup source: --file, --local-dir, or --s3-endpoint with --s3-bucket")
+	}
+	password := cmp.Or(*passphrase, os.Getenv("BP_RECOVERY_PASSPHRASE"))
+	if password == "" {
+		return errors.New("recovery passphrase required via --passphrase or BP_RECOVERY_PASSPHRASE")
+	}
+	var archive *os.File
+	var err error
+	source := fmt.Sprintf("file %q", *file)
+	switch {
+	case *file != "":
+		archive, err = os.Open(*file)
+		if err != nil {
+			return err
+		}
+		defer archive.Close()
+	default:
+		var sink interface {
+			backupsink.Sink
+			backupsink.SeqLister
+		}
+		if *localDir != "" {
+			sink = backupsink.NewLocalSink(*localDir)
+		}
+		if s3Source {
+			s3, err := backupsink.NewS3Sink(backupsink.S3Config{
+				Endpoint: *endpoint, Region: *region, Bucket: *bucket, Prefix: *prefix, AccessKey: *accessKey,
+				SecretKey: cmp.Or(*secretKey, os.Getenv("BP_S3_SECRET_KEY")),
+			})
+			if err != nil {
+				return err
+			}
+			sink = s3
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		const scopeID = "_center"
+		selected := *seq
+		if selected == 0 {
+			seqs, err := sink.ListSeqs(ctx, scopeID)
+			if err != nil {
+				return err
+			}
+			if len(seqs) == 0 {
+				return errors.New("no center backups found")
+			}
+			for _, seq := range seqs {
+				selected = max(selected, seq)
+			}
+		}
+		archive, err = os.CreateTemp("", "bp-center-restore-*.bpcenter")
+		if err != nil {
+			return err
+		}
+		defer os.Remove(archive.Name())
+		defer archive.Close()
+		if err := sink.Get(ctx, scopeID, selected, archive); err != nil {
+			return err
+		}
+		if _, err := archive.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		source = fmt.Sprintf("seq %d", selected)
+	}
+	meta, err := centerbackup.Restore(archive, password, *dir, *force)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(stdout, "Restored %s (center version %s) to %s\n", source, meta.CenterVersion, *dir)
+	return err
 }
 
 func shutdownServersForRestart(servers []*http.Server) {

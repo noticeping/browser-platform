@@ -36,11 +36,13 @@
 
 ## 三、S3 / R2 异地备份与 mTLS 双阶段换证
 
-1. **S3 兼容异地云桶（`BackupSink`）**：配置 AWS S3 / Cloudflare R2 / MinIO 桶后，每次封存生成的 `.bpbundle` 除存本地与中心外，自动幂等分段上传至云桶（对象内仅含最小路由头与密文流）。当主机整盘损毁时，在新机器凭云桶 `.bpbundle` + 主口令/恢复码即可完整盲恢复。
+1. **S3 兼容异地云桶（`BackupSink`）与中心全量加密灾备**：
+   - **浏览器胶囊异地归档**：配置 AWS S3 / Cloudflare R2 / MinIO 桶后，每次封存生成的 `.bpbundle` 除存本地与中心外，自动幂等分段上传至云桶（对象内仅含最小路由头与密文流）。当节点整盘损毁时，在新机器凭云桶 `.bpbundle` + 主口令/恢复码即可完整盲恢复。
+   - **中心全量加密热备与一键恢复（`v3/internal/centerbackup` + `bp-center restore`）**：复用同一套 S3/R2/本地归档配置（独立命名空间 `_center`），将 `center.db`（`VACUUM INTO` 在线热备快照）、`ca.json`、`secret.key`、`vault_key.json` 打包为单一零信任加密 `.bpcenter` 归档（复用中心 `vaultKey` 公钥封装 + `Argon2id` 恢复主口令 `PassSlot` + CA `Ed25519` 签名）。后台支持按 `1 / 6 / 12 / 24` 小时自动热备并按 `1–30` 份滚动裁剪，亦支持手动触发上传与离线下载 `.bpcenter`（开启或导出前强制要求管理员显式配置恢复主口令，杜绝使用未保存随机口令导致无法解密）；新机执行 `bp-center restore`（支持 `--file`、`--local-dir` 或 `--s3-*`，省略 `--seq` 时通过 `ListSeqs` 自动拉取最新快照，非空目录默认拒绝覆盖须显式加 `--force`）即可原子还原全部 4 个 `0600` 文件。
 2. **mTLS 注册与双阶段安全换证**：
    - 节点首次接入使用中心签发的一次性 Enrollment Token 获取客户端证书并固定中心 CA Pin；未注册启动的 `bp-node serve` 每 2 秒轮询本地 SQLite 的 `enrollment_json`，执行 `bp-node enroll` 后自动同步中心金库公钥并建立 mTLS 反向通道与心跳，无需重启进程；
    - 证书在线续期采用**双阶段确认**：中心签发新证书后，必须收到节点落盘激活回执才吊销旧证书序号，消除网络抖动导致的断联死锁；
-   - **换新中心两条合规路径**：① 从中心备份恢复原 `center.db` 与原 CA 私钥，存量节点零操作自动重连；② 全新中心生成新 CA，在节点执行 `bp-node enroll --replace-center --token <token>` 显式换根后自动上报全量本地浏览器与最新胶囊。
+   - **换新中心两条合规路径**：① 在新机执行 `bp-center restore` 从 S3/R2 或离线 `.bpcenter` 加密包一键还原 `center.db`、`ca.json`、`secret.key`、`vault_key.json` 后启动 `bp-center serve`，原管理员密码立即可用且全部存量节点免重注册自动恢复 mTLS 连接；② 全新中心生成新 CA，在节点执行 `bp-node enroll --replace-center --token <token>` 显式换根后自动上报全量本地浏览器与最新胶囊。
 3. **版本注入、遥测与分层在线升级（`v3/internal/buildinfo` + `v3/internal/selfupdate`）**：
    - 发版构建（`.github/workflows/release.yml` 与 5 个 Dockerfile）统一通过 `-ldflags` 向全部二进制注入真实 `VERSION` 与短 `Commit`；`bp-center --version`、`bp-node --version`、控制台页脚与节点心跳均展示真实版本；
    - 运行时实测进程部署形态（`native` / `aio` / `docker`）与二进制目录实际可写性：原生可写部署支持在中心 `/settings?tab=system` 或 `/nodes` 发起一键升级（下载 `.tar.gz` → 强制校验 `SHA256SUMS.txt` 与 ELF 文件头 → 同盘原子替换 → 优雅停服并经 `execve` 原地平滑重启，兼容 `systemd` / `systemd --user` / `nohup`）；原生只读加固部署与 Docker / AIO 容器不进行进程内覆写，界面自动给出精准的一键复制宿主机/镜像升级命令（DooD 节点额外支持一键经 `docker.sock` 刷新 `bp-relay` / `bp-worker` 底座镜像）。

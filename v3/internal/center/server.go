@@ -29,6 +29,7 @@ type Config struct {
 	ListenPort              string
 	AdminPassword           string
 	RecoveryPassphrase      string
+	StateBackupTick         time.Duration
 	AllowLoopbackCertHeader bool
 	Now                     func() time.Time
 	CredBrokerURL           string
@@ -81,6 +82,10 @@ type Server struct {
 	backupMu          sync.Mutex
 	backupMu2         sync.RWMutex
 	remoteSink        backupsink.Sink
+	stopBg            chan struct{}
+	bgWG              sync.WaitGroup
+	stateBackupMu     sync.Mutex
+	stateBackupTick   time.Duration
 	tunnelMu          sync.Mutex
 	tunnelPools       map[string]*nodeTunnelPool
 	tunnelClients     map[string]*http.Client
@@ -105,6 +110,9 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
+	if cfg.StateBackupTick <= 0 {
+		cfg.StateBackupTick = time.Minute
+	}
 	origin, err := url.Parse(cfg.PanelOrigin)
 	if err != nil || origin.Scheme == "" || origin.Host == "" || origin.Path != "" || origin.RawQuery != "" || origin.Fragment != "" {
 		return nil, errors.New("invalid center panel origin")
@@ -124,7 +132,7 @@ func New(cfg Config) (*Server, error) {
 		store.Close()
 		return nil, err
 	}
-	vaultKey, encKeyID, err := loadVault(filepath.Join(cfg.Dir, "vault_key.json"), cfg.RecoveryPassphrase)
+	vaultKey, encKeyID, vaultCreated, err := loadVault(filepath.Join(cfg.Dir, "vault_key.json"), cfg.RecoveryPassphrase)
 	if err != nil {
 		store.Close()
 		return nil, err
@@ -143,6 +151,8 @@ func New(cfg Config) (*Server, error) {
 		tunnelClients: make(map[string]*http.Client), centerViews: make(map[string]map[string]context.CancelFunc),
 		pendingTOTPSetups: make(map[string]pendingTOTPSetup),
 		pendingLogins:     make(map[string]pendingLogin), loginFailures: make(map[string][]time.Time),
+		stopBg:          make(chan struct{}),
+		stateBackupTick: cfg.StateBackupTick,
 		oauthCodes:      make(map[string]oauthAuthorizationCode),
 		upstreamChecker: engines.NewUpstreamChecker(cfg.UpstreamAPIBase, 15*time.Minute),
 		releaseChecker:  selfupdate.NewChecker(cfg.ReleaseRepo, cfg.ReleaseAPIBase, 15*time.Minute),
@@ -150,6 +160,18 @@ func New(cfg Config) (*Server, error) {
 			Component: "center", Executable: cfg.SelfUpdateExecutable,
 			Containerized: cfg.SelfUpdateContainerized, RestartDelay: cfg.SelfUpdateRestartDelay, OnRestart: cfg.OnSelfRestart,
 		}),
+	}
+	if cfg.RecoveryPassphrase != "" && !s.HasConfiguredRecoveryPassphrase() {
+		if vaultCreated {
+			err = s.store.SetSetting(recoveryPassphraseConfiguredSetting, "1")
+		}
+		if !vaultCreated {
+			err = s.updateRecoveryPassphrase(cfg.RecoveryPassphrase)
+		}
+		if err != nil {
+			s.Close()
+			return nil, err
+		}
 	}
 	if err := s.loadOAuthSigningKey(); err != nil {
 		s.Close()
@@ -160,6 +182,8 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	s.credBroker = NewCredBrokerClient(CredBrokerConfig{URL: cfg.CredBrokerURL, Token: cfg.CredBrokerToken})
+	s.bgWG.Add(1)
+	go s.centerStateBackupLoop()
 	return s, nil
 }
 
@@ -228,6 +252,8 @@ func (s *Server) NodeTLSConfig() (*tls.Config, error) {
 }
 
 func (s *Server) Close() error {
+	close(s.stopBg)
+	s.bgWG.Wait()
 	s.tunnelMu.Lock()
 	pools := make([]*nodeTunnelPool, 0, len(s.tunnelPools))
 	for _, pool := range s.tunnelPools {

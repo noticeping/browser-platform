@@ -957,17 +957,18 @@ func (s *Server) renderCommands(w http.ResponseWriter, r *http.Request, csrf str
 
 func commandActionLabel(action string) string {
 	labels := map[string]string{
-		"create_browser": "新建浏览器",
-		"start_browser":  "启动浏览器",
-		"stop_browser":   "停止并封存",
-		"update_config":  "更新配置",
-		"delete_browser": "删除浏览器",
-		"live_move":      "跨节点搬家",
-		"failover":       "异地灾备接管",
-		"renew_cert":       "轮换节点证书",
-		"center_upgrade":   "升级管理中心",
-		"node_upgrade":     "远程升级节点",
-		"node_pull_images": "刷新节点基础镜像",
+		"create_browser":      "新建浏览器",
+		"start_browser":       "启动浏览器",
+		"stop_browser":        "停止并封存",
+		"update_config":       "更新配置",
+		"delete_browser":      "删除浏览器",
+		"live_move":           "跨节点搬家",
+		"failover":            "异地灾备接管",
+		"renew_cert":          "轮换节点证书",
+		"center_upgrade":      "升级管理中心",
+		"node_upgrade":        "远程升级节点",
+		"node_pull_images":    "刷新节点基础镜像",
+		"center_state_backup": "中心全量加密热备",
 	}
 	if label := labels[action]; label != "" {
 		return label
@@ -1594,49 +1595,63 @@ func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, sessionI
 	credAuditPage := settingsAuditPagination(credAuditTotal, requestedCredAuditPage)
 	systemCaps := s.CenterSelfCapabilities()
 	latestRelease := s.CachedPlatformRelease()
+	backup := s.GetCenterBackupConfig()
+	centerState := s.GetCenterStateBackupConfig()
+	lastBackupTime, lastBackupSize := "", ""
+	if centerState.LastBackupAt > 0 {
+		lastBackupTime = time.Unix(centerState.LastBackupAt, 0).UTC().Format("2006-01-02 15:04:05 UTC")
+	}
+	if centerState.LastSizeBytes > 0 {
+		lastBackupSize = fmt.Sprintf("%.2f MiB", float64(centerState.LastSizeBytes)/(1<<20))
+	}
 	view := CenterSettingsView{
-		CSRF:                   csrf,
-		SystemCaps:             systemCaps,
-		SystemUpgrade:          s.CenterUpgradeStatus(),
-		LatestRelease:          latestRelease,
-		CenterUpdateAvailable:  buildinfo.IsOutdated(systemCaps.Version, latestRelease.Tag),
-		CenterManualUpgradeCmd: buildManualUpgradeCommand("center", systemCaps.DeployMode, systemCaps.BinDir, systemCaps.GOARCH, latestRelease.Tag),
-		Palette:                settingOr(s.store, "palette", "ocean"),
-		Theme:                  settingOr(s.store, "theme", "light"),
-		SessionMinutes:         s.LoginSessionMinutes(),
-		TOTP:                   totpStatus,
-		TOTPEnabledText:        totpEnabledText,
-		TOTPPending:            pendingOK,
-		TOTPPendingSecret:      pendingSecret,
-		TOTPPendingFormatted:   pendingFormatted,
-		TOTPQRSVG:              qrSVG,
-		RecoveryCodes:          flash.RecoveryCodes,
-		RecoveryCodesJoined:    strings.Join(flash.RecoveryCodes, "\n"),
-		CenterCerts:            certs,
-		CenterCertNotAfterText: certs.NotAfter.UTC().Format("2006-01-02"),
-		CenterCertTone:         certTone,
-		CenterCertText:         certText,
-		AuditFilter:            auditFilter,
-		AuditLoginOK24h:        loginOK24h,
-		AuditDenied24h:         denied24h,
-		AuditTotal:             auditTotal,
-		AuditPage:              auditPage.Page,
-		AuditTotalPages:        auditPage.TotalPages,
-		AuditPrevPage:          auditPage.PrevPage,
-		AuditNextPage:          auditPage.NextPage,
-		AuditRows:              auditRows,
-		Backup:                 s.GetCenterBackupConfig(),
-		Nodes:                  nodeRows,
-		BrowserDefaults:        defaults,
-		CredBroker:             brokerStatus,
-		CredBrokerItems:        brokerItems,
-		CredBrokerAudits:       brokerAudits[credAuditPage.Start:credAuditPage.End],
-		CredAuditShowSync:      credAuditShowSync,
-		CredAuditTotal:         credAuditTotal,
-		CredAuditPage:          credAuditPage.Page,
-		CredAuditTotalPages:    credAuditPage.TotalPages,
-		CredAuditPrevPage:      credAuditPage.PrevPage,
-		CredAuditNextPage:      credAuditPage.NextPage,
+		CSRF:                    csrf,
+		SystemCaps:              systemCaps,
+		SystemUpgrade:           s.CenterUpgradeStatus(),
+		LatestRelease:           latestRelease,
+		CenterUpdateAvailable:   buildinfo.IsOutdated(systemCaps.Version, latestRelease.Tag),
+		CenterManualUpgradeCmd:  buildManualUpgradeCommand("center", systemCaps.DeployMode, systemCaps.BinDir, systemCaps.GOARCH, latestRelease.Tag),
+		Palette:                 settingOr(s.store, "palette", "ocean"),
+		Theme:                   settingOr(s.store, "theme", "light"),
+		SessionMinutes:          s.LoginSessionMinutes(),
+		TOTP:                    totpStatus,
+		TOTPEnabledText:         totpEnabledText,
+		TOTPPending:             pendingOK,
+		TOTPPendingSecret:       pendingSecret,
+		TOTPPendingFormatted:    pendingFormatted,
+		TOTPQRSVG:               qrSVG,
+		RecoveryCodes:           flash.RecoveryCodes,
+		RecoveryCodesJoined:     strings.Join(flash.RecoveryCodes, "\n"),
+		CenterCerts:             certs,
+		CenterCertNotAfterText:  certs.NotAfter.UTC().Format("2006-01-02"),
+		CenterCertTone:          certTone,
+		CenterCertText:          certText,
+		AuditFilter:             auditFilter,
+		AuditLoginOK24h:         loginOK24h,
+		AuditDenied24h:          denied24h,
+		AuditTotal:              auditTotal,
+		AuditPage:               auditPage.Page,
+		AuditTotalPages:         auditPage.TotalPages,
+		AuditPrevPage:           auditPage.PrevPage,
+		AuditNextPage:           auditPage.NextPage,
+		AuditRows:               auditRows,
+		Backup:                  backup,
+		CenterStateBackup:       centerState,
+		HasRecoveryPassphrase:   s.HasConfiguredRecoveryPassphrase(),
+		CenterStateLastTimeText: lastBackupTime,
+		CenterStateLastSizeText: lastBackupSize,
+		CenterRestoreCmd:        buildCenterRestoreCommand(backup),
+		Nodes:                   nodeRows,
+		BrowserDefaults:         defaults,
+		CredBroker:              brokerStatus,
+		CredBrokerItems:         brokerItems,
+		CredBrokerAudits:        brokerAudits[credAuditPage.Start:credAuditPage.End],
+		CredAuditShowSync:       credAuditShowSync,
+		CredAuditTotal:          credAuditTotal,
+		CredAuditPage:           credAuditPage.Page,
+		CredAuditTotalPages:     credAuditPage.TotalPages,
+		CredAuditPrevPage:       credAuditPage.PrevPage,
+		CredAuditNextPage:       credAuditPage.NextPage,
 	}
 	meta := s.pageMeta(csrf, "settings", "管理员设置", "配置界面外观、密码与主口令、浏览器全局策略、Vaultwarden 凭据服务、安全审计与云备份。", "/settings", flash, nil)
 	if err := RenderCenterSettingsPage(w, http.StatusOK, meta, view); err != nil {
@@ -1695,7 +1710,8 @@ func (s *Server) proxyChoices() ([]PresetChoice, error) {
 
 func (s *Server) handlePagePost(w http.ResponseWriter, r *http.Request, sessionID string) {
 	path := r.URL.Path
-	if strings.HasPrefix(path, "/settings/system/") || strings.Contains(path, "/upgrade") || strings.Contains(path, "/docker/pull-images") {
+	if strings.HasPrefix(path, "/settings/system/") || strings.HasPrefix(path, "/settings/backup/center-") ||
+		strings.Contains(path, "/upgrade") || strings.Contains(path, "/docker/pull-images") {
 		if !s.allowSystemUpdateOrigin(w, r) {
 			return
 		}
@@ -1753,6 +1769,15 @@ func (s *Server) handlePagePost(w http.ResponseWriter, r *http.Request, sessionI
 		return
 	case "/settings/backup/sqlite":
 		s.backupDatabase(w)
+		return
+	case "/settings/backup/center-config":
+		s.saveCenterStateBackupAction(w, r, sessionID)
+		return
+	case "/settings/backup/center-now":
+		s.runCenterStateBackupAction(w, r, sessionID)
+		return
+	case "/settings/backup/center-download":
+		s.downloadCenterStateBackup(w, r, sessionID)
 		return
 	case "/settings/policies":
 		s.saveBrowserDefaultsAction(w, r, sessionID)

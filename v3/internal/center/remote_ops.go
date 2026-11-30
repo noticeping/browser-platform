@@ -427,10 +427,14 @@ func fileSHA256(path string) (string, error) {
 	return hex.EncodeToString(sum.Sum(nil)), nil
 }
 
-func (s *Server) mirrorCapsule(browserID string, sequence uint64, path, digest string) {
+func (s *Server) currentRemoteSink() backupsink.Sink {
 	s.backupMu2.RLock()
-	sink := s.remoteSink
-	s.backupMu2.RUnlock()
+	defer s.backupMu2.RUnlock()
+	return s.remoteSink
+}
+
+func (s *Server) mirrorCapsule(browserID string, sequence uint64, path, digest string) {
+	sink := s.currentRemoteSink()
 	if sink == nil {
 		return
 	}

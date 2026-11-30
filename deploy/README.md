@@ -236,5 +236,15 @@ sleep 1 && "$BP_ROOT/bin/bp-node" enroll \
   - 节点默认监听 `127.0.0.1:17980`（每个节点只需 1 个端口 + 1 个域名，按 `/view/<browser_id>/*` 复用给该节点全部浏览器实例）。
   - 需要启用直连看屏时，在节点宿主机配置 HTTPS 反代指向 `127.0.0.1:17980`，并在中心 **节点管理 → 配置** 填写该直连域名保存；中心会立即经反向 mTLS 通道推送并持久化 `DirectOrigin`，**无需重启 `bp-node`，也不中断运行中浏览器**（离线节点重连心跳时自动补齐；清空域名即立即切回中心转发）。
   - 若确定永久只走中心转发且需零入站端口，可将节点启动参数设为 `--listen ""`（Docker 模式同步移除 `ports:`）。
+- **中心全量加密热备与新机一键恢复（免节点重注册）**：
+  - 管理中心的全部身份与状态仅由数据目录下的 4 个文件定义：`center.db`、`ca.json`、`secret.key`、`vault_key.json`。
+  - 在 **管理员设置 → 密码与主口令** 显式设置恢复主口令并在 **云备份与灾备 → 异地云存储** 配置 S3 / Cloudflare R2（或本地目录）后，切换至 **中心全量灾备** 即可开启每 `1 / 6 / 12 / 24` 小时自动零信任加密热备（保留最近 `1–30` 份）或随时手动触发上传 / 下载 `.bpcenter` 加密包。
+  - 新机整盘恢复时，执行页面预生成的单行恢复命令即可自动拉取云端最新快照、验签解密并原子落盘（重启 `bp-center serve` 后原管理员密码立即生效，全部存量节点自动恢复 mTLS 连接无需重注册）：
+    ```bash
+    BP_S3_SECRET_KEY="<SecretKey>" BP_RECOVERY_PASSPHRASE="<恢复主口令>" \
+      bp-center restore --dir /var/lib/bp-center \
+      --s3-endpoint "https://<endpoint>" --s3-region auto --s3-bucket "<bucket>" --s3-access-key "<AccessKey>"
+    ```
+    *(若从手动下载的离线包恢复，改为 `BP_RECOVERY_PASSPHRASE="<恢复主口令>" bp-center restore --dir /var/lib/bp-center --file ./bp-center-backup-*.bpcenter`；覆盖非空目录需显式加 `--force`。)*
 - **将存量节点换绑到新中心**：在新中心签发令牌后，于节点执行 `bp-node enroll --replace-center --dir <数据目录> --center <新中心> --mtls-url <新mTLS> --token <TOKEN>`。
 - **更多运维规格**：S3 / R2 异地备份、mTLS 双阶段证书轮换与 Vaultwarden `cred-broker` 接入详见 [docs/operations.md](../docs/operations.md)。

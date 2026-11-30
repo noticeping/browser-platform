@@ -172,46 +172,46 @@ func (ca *certificateAuthority) IssueServerCert(hosts []string, now time.Time) (
 	return tls.X509KeyPair(certificatePEM, privateKeyPEM)
 }
 
-func loadVault(path, passphrase string) (capsule.VaultKeyPair, string, error) {
+func loadVault(path, passphrase string) (capsule.VaultKeyPair, string, bool, error) {
 	data, err := os.ReadFile(path)
 	if err == nil {
 		if err := os.Chmod(path, 0o600); err != nil {
-			return capsule.VaultKeyPair{}, "", err
+			return capsule.VaultKeyPair{}, "", false, err
 		}
 		var stored storedVault
 		if err := json.Unmarshal(data, &stored); err != nil {
-			return capsule.VaultKeyPair{}, "", err
+			return capsule.VaultKeyPair{}, "", false, err
 		}
 		if len(stored.PrivateKey) != 32 || len(stored.PublicKey) != 32 || stored.EncKeyID == "" {
-			return capsule.VaultKeyPair{}, "", errors.New("invalid center vault key")
+			return capsule.VaultKeyPair{}, "", false, errors.New("invalid center vault key")
 		}
-		return capsule.VaultKeyPair{PublicKey: stored.PublicKey, PrivateKey: stored.PrivateKey, PassSlot: stored.PassSlot}, stored.EncKeyID, nil
+		return capsule.VaultKeyPair{PublicKey: stored.PublicKey, PrivateKey: stored.PrivateKey, PassSlot: stored.PassSlot}, stored.EncKeyID, false, nil
 	}
 	if !errors.Is(err, os.ErrNotExist) {
-		return capsule.VaultKeyPair{}, "", err
+		return capsule.VaultKeyPair{}, "", false, err
 	}
 	if passphrase == "" {
 		passphrase, err = randomToken(32)
 		if err != nil {
-			return capsule.VaultKeyPair{}, "", err
+			return capsule.VaultKeyPair{}, "", false, err
 		}
 	}
 	encKeyID, err := randomToken(16)
 	if err != nil {
-		return capsule.VaultKeyPair{}, "", err
+		return capsule.VaultKeyPair{}, "", false, err
 	}
 	vault, err := capsule.GenerateVaultKey(encKeyID, passphrase)
 	if err != nil {
-		return capsule.VaultKeyPair{}, "", err
+		return capsule.VaultKeyPair{}, "", false, err
 	}
 	encoded, err := json.Marshal(storedVault{EncKeyID: encKeyID, PublicKey: vault.PublicKey, PrivateKey: vault.PrivateKey, PassSlot: vault.PassSlot})
 	if err != nil {
-		return capsule.VaultKeyPair{}, "", err
+		return capsule.VaultKeyPair{}, "", false, err
 	}
 	if err := writePrivateFile(path, encoded); err != nil {
-		return capsule.VaultKeyPair{}, "", err
+		return capsule.VaultKeyPair{}, "", false, err
 	}
-	return vault, encKeyID, nil
+	return vault, encKeyID, true, nil
 }
 
 func writePrivateFile(path string, contents []byte) error {
