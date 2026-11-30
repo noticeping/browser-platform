@@ -35,6 +35,54 @@ func TestXvncArgsDisablesTCPListener(t *testing.T) {
 	}
 }
 
+func TestResolveBinary(t *testing.T) {
+	for _, binaries := range []struct {
+		primary  string
+		fallback string
+	}{
+		{primary: "Xvnc", fallback: "Xtigervnc"},
+		{primary: "vncconfig", fallback: "tigervncconfig"},
+	} {
+		t.Run(binaries.primary, func(t *testing.T) {
+			for _, test := range []struct {
+				name           string
+				includePrimary bool
+				includeBackup  bool
+				wantFallback   bool
+			}{
+				{name: "primary preferred", includePrimary: true, includeBackup: true},
+				{name: "fallback used", includeBackup: true, wantFallback: true},
+				{name: "primary name retained when missing", wantFallback: false},
+			} {
+				t.Run(test.name, func(t *testing.T) {
+					path := t.TempDir()
+					if test.includePrimary {
+						if err := os.WriteFile(filepath.Join(path, binaries.primary), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if test.includeBackup {
+						if err := os.WriteFile(filepath.Join(path, binaries.fallback), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+							t.Fatal(err)
+						}
+					}
+					t.Setenv("PATH", path)
+					want := binaries.primary
+					if test.includePrimary {
+						want = filepath.Join(path, binaries.primary)
+					}
+					if test.wantFallback {
+						want = filepath.Join(path, binaries.fallback)
+					}
+					if got := resolveBinary(binaries.primary, binaries.fallback); got != want {
+						t.Fatalf("resolveBinary(%q, %q) = %q, want %q", binaries.primary, binaries.fallback, got, want)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestApplyX11ScalingWritesDPIAndScaleFactor(t *testing.T) {
 	for _, test := range []struct {
 		percent    int

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -781,6 +782,15 @@ func (s *Server) callNodeState(ctx context.Context, nodeID, method, path string,
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(response.Body, 512))
+		message := strings.Join(strings.Fields(string(body)), " ")
+		runes := []rune(message)
+		if len(runes) > 200 {
+			message = string(runes[:197]) + "..."
+		}
+		if message != "" {
+			return ManagedBrowserState{}, fmt.Errorf("node tunnel returned HTTP %d: %s", response.StatusCode, message)
+		}
 		return ManagedBrowserState{}, fmt.Errorf("node tunnel returned HTTP %d", response.StatusCode)
 	}
 	var state ManagedBrowserState

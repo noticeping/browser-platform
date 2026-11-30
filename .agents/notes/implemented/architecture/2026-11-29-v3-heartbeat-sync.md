@@ -14,6 +14,8 @@ Status: implemented
 
 中心 API 与心跳待下发流程可能并发创建同一浏览器。节点将分发创建中的存在性检查、创建和配置写入串行化，避免重复创建冲突。
 
+未注册启动的 `bp-node serve` 不再在启动检查缺失 `enrollment_json` 后直接放弃同步，而是拉起单个受 `stopSync` / `syncWG` 管控的 2 秒轮询协程；一旦外部 `bp-node enroll` 写入有效注册元数据，节点立即调用 `applyEnrollmentVaultKey` 同步中心金库公钥，随即启动 mTLS 反向隧道池并进入 `centerSyncLoop()`，实现注册后免重启自动入网。
+
 ## Alternatives considered
 
 曾考虑仅移除中心操作后的即时同步通知以避开并发创建；这无法阻止中心 API 与心跳待下发同时创建同一浏览器，因此节点保留分发创建临界区互斥。

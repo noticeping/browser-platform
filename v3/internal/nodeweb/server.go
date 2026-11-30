@@ -324,6 +324,13 @@ func New(cfg Config) (*Server, error) {
 	server.mcp = mcp
 	server.initialPass = initialPassword
 	server.startCenterSync()
+	if dockerBackend, ok := backend.(*noderuntime.DockerBackend); ok {
+		server.syncWG.Add(1)
+		go func() {
+			defer server.syncWG.Done()
+			dockerBackend.PrepullImages(server.syncCtx)
+		}()
+	}
 	server.syncWG.Add(1)
 	go server.idleWatcher()
 	return server, nil

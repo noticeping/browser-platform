@@ -86,6 +86,32 @@ func (b *DockerBackend) AvailableDisplayDrivers() []string {
 	return drivers
 }
 
+type imageEnsurer interface {
+	EnsureImage(context.Context, string) error
+}
+
+func (b *DockerBackend) PrepullImages(ctx context.Context) {
+	ensurer, ok := b.config.ContainerEngine.(imageEnsurer)
+	if !ok {
+		return
+	}
+	images := []string{b.config.GuardRelayImage, b.config.WorkerImages["xvnc"], b.config.WorkerImages["selkies"]}
+	seen := make(map[string]struct{}, len(images))
+	for _, image := range images {
+		if image == "" {
+			continue
+		}
+		if _, ok := seen[image]; ok {
+			continue
+		}
+		seen[image] = struct{}{}
+		if ctx.Err() != nil {
+			return
+		}
+		_ = ensurer.EnsureImage(ctx, image)
+	}
+}
+
 func (b *DockerBackend) Start(ctx context.Context, spec BackendStartSpec) (InstanceHandle, error) {
 	workerImage := b.config.WorkerImages[spec.DisplayDriver]
 	if workerImage == "" {

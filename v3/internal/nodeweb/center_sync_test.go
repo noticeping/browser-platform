@@ -8,8 +8,10 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -25,7 +27,16 @@ import (
 	"browser-platform/v3/internal/sqlstore"
 )
 
-func TestCenterSyncReusesClientAndSendsChangedSnapshots(t *testing.T) {
+type centerSyncTestCertificates struct {
+	serverCertificate    tls.Certificate
+	rootPEM              []byte
+	clientCertificatePEM []byte
+	clientKeyPEM         []byte
+	clientCAs            *x509.CertPool
+}
+
+func newCenterSyncTestCertificates(t *testing.T) centerSyncTestCertificates {
+	t.Helper()
 	rootKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -43,7 +54,6 @@ func TestCenterSyncReusesClientAndSendsChangedSnapshots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rootPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rootDER})
 
 	serverKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -65,7 +75,6 @@ func TestCenterSyncReusesClientAndSendsChangedSnapshots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-
 	clientKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -83,12 +92,22 @@ func TestCenterSyncReusesClientAndSendsChangedSnapshots(t *testing.T) {
 	}
 	clientCertificatePEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: clientDER})
 	clientKeyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: clientKeyDER})
-	_, err = tls.X509KeyPair(clientCertificatePEM, clientKeyPEM)
-	if err != nil {
+	if _, err := tls.X509KeyPair(clientCertificatePEM, clientKeyPEM); err != nil {
 		t.Fatal(err)
 	}
 	clientCAs := x509.NewCertPool()
 	clientCAs.AddCert(rootCertificate)
+	return centerSyncTestCertificates{serverCertificate: serverCertificate, rootPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rootDER}),
+		clientCertificatePEM: clientCertificatePEM, clientKeyPEM: clientKeyPEM, clientCAs: clientCAs}
+}
+
+func TestCenterSyncReusesClientAndSendsChangedSnapshots(t *testing.T) {
+	certificates := newCenterSyncTestCertificates(t)
+	serverCertificate := certificates.serverCertificate
+	rootPEM := certificates.rootPEM
+	clientCertificatePEM := certificates.clientCertificatePEM
+	clientKeyPEM := certificates.clientKeyPEM
+	clientCAs := certificates.clientCAs
 
 	type observedSnapshot struct {
 		present bool
@@ -153,6 +172,9 @@ func TestCenterSyncReusesClientAndSendsChangedSnapshots(t *testing.T) {
 	if err := store.SetSetting("browser_defaults_json", `{"heartbeat_interval_seconds":75}`); err != nil {
 		t.Fatal(err)
 	}
+	previousPollInterval := enrollmentPollInterval
+	enrollmentPollInterval = time.Hour
+	t.Cleanup(func() { enrollmentPollInterval = previousPollInterval })
 	nodeServer, err := New(Config{Dir: nodeDir, PanelOrigin: "http://127.0.0.1", Backend: "native", Store: store,
 		AdminPassword: "sync-test-password", RecoveryPassphrase: "sync test recovery passphrase"})
 	if err != nil {
@@ -287,5 +309,110 @@ func TestCenterSyncReusesClientAndSendsChangedSnapshots(t *testing.T) {
 	}
 	if nodeServer.currentHeartbeatInterval() != 45*time.Second {
 		t.Fatalf("updated heartbeat response interval = %s", nodeServer.currentHeartbeatInterval())
+	}
+}
+
+func TestCenterSyncHotEnrollsWithoutRestart(t *testing.T) {
+	certificates := newCenterSyncTestCertificates(t)
+	serverCertificate := certificates.serverCertificate
+	rootPEM := certificates.rootPEM
+	clientCertificatePEM := certificates.clientCertificatePEM
+	clientKeyPEM := certificates.clientKeyPEM
+	clientCAs := certificates.clientCAs
+
+	heartbeatReceived := make(chan struct{}, 1)
+	tunnelReceived := make(chan struct{}, 1)
+	center := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if len(r.TLS.PeerCertificates) == 0 {
+			http.Error(w, "client certificate required", http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path == "/api/v3/nodes/hot-node/heartbeat" {
+			select {
+			case heartbeatReceived <- struct{}{}:
+			default:
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(centerHeartbeatResponse{})
+			return
+		}
+		if r.URL.Path != "/api/v3/nodes/hot-node/tunnel" {
+			http.NotFound(w, r)
+			return
+		}
+		hijacker, ok := w.(http.Hijacker)
+		if !ok {
+			http.Error(w, "tunnel upgrade unavailable", http.StatusInternalServerError)
+			return
+		}
+		connection, buffered, err := hijacker.Hijack()
+		if err != nil {
+			return
+		}
+		if _, err := buffered.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: bp-node-tunnel\r\nConnection: Upgrade\r\n\r\n"); err != nil {
+			connection.Close()
+			return
+		}
+		if err := buffered.Flush(); err != nil {
+			connection.Close()
+			return
+		}
+		select {
+		case tunnelReceived <- struct{}{}:
+		default:
+		}
+		_, _ = io.Copy(io.Discard, connection)
+		connection.Close()
+	}))
+	center.TLS = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{serverCertificate},
+		ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: clientCAs, NextProtos: []string{"http/1.1"}}
+	center.StartTLS()
+	defer center.Close()
+
+	nodeDir := filepath.Join(t.TempDir(), "node")
+	store, err := sqlstore.OpenNodeStore(nodeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previousPollInterval := enrollmentPollInterval
+	enrollmentPollInterval = 20 * time.Millisecond
+	t.Cleanup(func() { enrollmentPollInterval = previousPollInterval })
+	nodeServer, err := New(Config{Dir: nodeDir, PanelOrigin: "http://127.0.0.1", Backend: "native", Store: store,
+		AdminPassword: "hot-enroll-password", RecoveryPassphrase: "hot enroll recovery passphrase"})
+	if err != nil {
+		store.Close()
+		t.Fatal(err)
+	}
+	defer nodeServer.Close()
+
+	keyCipher, err := store.SealSecret(string(clientKeyPEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	enrollmentJSON, err := json.Marshal(centerEnrollment{NodeID: "hot-node", MTLSURL: center.URL, CertSerial: "hot-serial",
+		CertPEM: string(clientCertificatePEM), KeyCipher: keyCipher, CACertPEM: string(rootPEM),
+		CenterVaultPub: hex.EncodeToString(bytes.Repeat([]byte{0x42}, 32))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetSetting("enrollment_json", string(enrollmentJSON)); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.After(5 * time.Second)
+	heartbeatStarted := false
+	tunnelStarted := false
+	for !heartbeatStarted || !tunnelStarted {
+		select {
+		case <-heartbeatReceived:
+			heartbeatStarted = true
+		case <-tunnelReceived:
+			tunnelStarted = true
+		case <-deadline:
+			t.Fatal("hot enrollment did not start heartbeat and mTLS tunnel")
+		}
+	}
+	if err := nodeServer.Close(); err != nil {
+		t.Fatalf("close hot-enrolled node: %v", err)
 	}
 }

@@ -278,6 +278,176 @@ func TestNewDockerEngineDefaultSocket(t *testing.T) {
 	}
 }
 
+func TestDockerEngineRunPullsMissingImageOn404(t *testing.T) {
+	socketPath := filepath.Join(t.TempDir(), "docker.sock")
+	listener, err := net.Listen("unix", socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	createCount := 0
+	pullCount := 0
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == dockerAPIPrefix+"/containers/create":
+			mu.Lock()
+			createCount++
+			attempt := createCount
+			mu.Unlock()
+			if attempt == 1 {
+				http.Error(w, `{"message":"No such image"}`, http.StatusNotFound)
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+			io.WriteString(w, `{"Id":"container-id"}`)
+		case r.Method == http.MethodPost && r.URL.Path == dockerAPIPrefix+"/images/create":
+			mu.Lock()
+			pullCount++
+			mu.Unlock()
+			if r.URL.Query().Get("fromImage") != "team/worker:tag" {
+				t.Errorf("pull image query = %q", r.URL.Query().Get("fromImage"))
+			}
+			io.WriteString(w, `{"status":"Pulling fs layer"}`+"\n"+`{"status":"Downloaded"}`+"\n")
+		case r.Method == http.MethodPost && r.URL.Path == dockerAPIPrefix+"/containers/container-id/start":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.Error(w, `{"message":"unexpected request"}`, http.StatusNotFound)
+		}
+	})}
+	go server.Serve(listener)
+	t.Cleanup(func() {
+		server.Close()
+		listener.Close()
+	})
+
+	engine := NewDockerEngine(socketPath)
+	id, err := engine.Run(context.Background(), ContainerSpec{Name: "worker", Image: "team/worker:tag"})
+	if err != nil || id != "container-id" {
+		t.Fatalf("run container = %q, %v", id, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if createCount != 2 || pullCount != 1 {
+		t.Fatalf("container creates = %d, image pulls = %d", createCount, pullCount)
+	}
+}
+
+func TestDockerEngineEnsureImageAndPullStreamError(t *testing.T) {
+	socketPath := filepath.Join(t.TempDir(), "docker.sock")
+	listener, err := net.Listen("unix", socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checks := make(chan string, 8)
+	pullStarted := make(chan struct{}, 2)
+	releasePull := make(chan struct{}, 1)
+	var mu sync.Mutex
+	pulls := make(map[string]int)
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, dockerAPIPrefix+"/images/"):
+			escapedImage := strings.TrimSuffix(strings.TrimPrefix(r.URL.EscapedPath(), dockerAPIPrefix+"/images/"), "/json")
+			image, err := url.PathUnescape(escapedImage)
+			if err != nil {
+				t.Errorf("unescape image path %q: %v", escapedImage, err)
+			}
+			checks <- image
+			if image == "team/warm:tag" {
+				w.WriteHeader(http.StatusOK)
+				io.WriteString(w, `{}`)
+				return
+			}
+			http.Error(w, `{"message":"No such image"}`, http.StatusNotFound)
+		case r.Method == http.MethodPost && r.URL.Path == dockerAPIPrefix+"/images/create":
+			image := r.URL.Query().Get("fromImage")
+			mu.Lock()
+			pulls[image]++
+			mu.Unlock()
+			if image == "missing:tag" {
+				pullStarted <- struct{}{}
+				<-releasePull
+				io.WriteString(w, `{"status":"Downloaded"}`+"\n")
+				return
+			}
+			io.WriteString(w, `{"status":"Pulling"}`+"\n"+`{"errorDetail":{"message":"manifest unknown"}}`+"\n")
+		default:
+			http.Error(w, `{"message":"unexpected request"}`, http.StatusNotFound)
+		}
+	})}
+	go server.Serve(listener)
+	t.Cleanup(func() {
+		select {
+		case releasePull <- struct{}{}:
+		default:
+		}
+		server.Close()
+		listener.Close()
+	})
+	engine := NewDockerEngine(socketPath)
+	ctx := context.Background()
+	if err := engine.EnsureImage(ctx, "team/warm:tag"); err != nil {
+		t.Fatalf("ensure warm image = %v", err)
+	}
+	select {
+	case image := <-checks:
+		if image != "team/warm:tag" {
+			t.Fatalf("escaped image lookup = %q", image)
+		}
+	default:
+		t.Fatal("warm image lookup was not sent")
+	}
+	mu.Lock()
+	warmPulls := pulls["team/warm:tag"]
+	mu.Unlock()
+	if warmPulls != 0 {
+		t.Fatalf("warm image pull count = %d", warmPulls)
+	}
+
+	firstDone := make(chan error, 1)
+	go func() { firstDone <- engine.EnsureImage(ctx, "missing:tag") }()
+	select {
+	case image := <-checks:
+		if image != "missing:tag" {
+			t.Fatalf("first cold-image lookup = %q", image)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("first missing-image lookup was not sent")
+	}
+	select {
+	case <-pullStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("image pull did not start")
+	}
+	secondDone := make(chan error, 1)
+	go func() { secondDone <- engine.EnsureImage(ctx, "missing:tag") }()
+	select {
+	case image := <-checks:
+		if image != "missing:tag" {
+			t.Fatalf("second cold-image lookup = %q", image)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("second missing-image lookup was not sent")
+	}
+	time.Sleep(50 * time.Millisecond)
+	releasePull <- struct{}{}
+	if err := <-firstDone; err != nil {
+		t.Fatalf("first concurrent image ensure = %v", err)
+	}
+	if err := <-secondDone; err != nil {
+		t.Fatalf("second concurrent image ensure = %v", err)
+	}
+	mu.Lock()
+	missingPulls := pulls["missing:tag"]
+	mu.Unlock()
+	if missingPulls != 1 {
+		t.Fatalf("concurrent image pull count = %d", missingPulls)
+	}
+
+	if err := engine.EnsureImage(ctx, "error:tag"); err == nil || err.Error() != "manifest unknown" {
+		t.Fatalf("streamed pull error = %v", err)
+	}
+}
+
 func containsTestString(values []string, wanted string) bool {
 	for _, value := range values {
 		if value == wanted {

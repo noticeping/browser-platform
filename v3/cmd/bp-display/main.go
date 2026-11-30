@@ -955,6 +955,16 @@ func main() {
 	}
 }
 
+func resolveBinary(primary, fallback string) string {
+	if path, err := exec.LookPath(primary); err == nil {
+		return path
+	}
+	if path, err := exec.LookPath(fallback); err == nil {
+		return path
+	}
+	return primary
+}
+
 func run() error {
 	display := os.Getenv("DISPLAY")
 	if display == "" {
@@ -979,7 +989,7 @@ func run() error {
 	if err := os.WriteFile(rcPath, []byte(openboxRC), 0o600); err != nil {
 		return err
 	}
-	xvnc := exec.Command("Xvnc", xvncArgs(display, vncSock, geometry)...)
+	xvnc := exec.Command(resolveBinary("Xvnc", "Xtigervnc"), xvncArgs(display, vncSock, geometry)...)
 	xvnc.Stdout = os.Stderr
 	xvnc.Stderr = os.Stderr
 	if err := xvnc.Start(); err != nil {
@@ -1003,7 +1013,7 @@ func run() error {
 	wm.Env = append(os.Environ(), "DISPLAY="+display)
 	_ = wm.Start()
 	defer stopProcess(wm)
-	clipBridge := exec.Command("vncconfig", "-nowin")
+	clipBridge := exec.Command(resolveBinary("vncconfig", "tigervncconfig"), "-nowin")
 	clipBridge.Env = append(os.Environ(), "DISPLAY="+display, "LANG=C.UTF-8")
 	if err := clipBridge.Start(); err != nil && !errors.Is(err, exec.ErrNotFound) {
 		return err

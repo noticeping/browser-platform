@@ -85,24 +85,67 @@ type centerPendingCertificate struct {
 	KeyPEM  string `json:"key_pem"`
 }
 
+var enrollmentPollInterval = 2 * time.Second
+
 func (s *Server) startCenterSync() {
-	encoded, err := s.store.GetSetting("enrollment_json")
-	if err != nil {
+	enrollment, enrolled := s.loadValidEnrollment()
+	if !enrolled {
+		s.syncWG.Add(1)
+		go func() {
+			defer s.syncWG.Done()
+			s.waitEnrollmentAndSync()
+		}()
 		return
 	}
-	var enrollment centerEnrollment
-	if json.Unmarshal([]byte(encoded), &enrollment) != nil {
-		return
-	}
-	if enrollment.MTLSURL == "" || enrollment.CertPEM == "" || enrollment.CACertPEM == "" || len(enrollment.KeyCipher) == 0 {
-		return
-	}
+	s.applyEnrollmentVaultKey(enrollment)
 	s.startCenterTunnelPool()
 	s.syncWG.Add(1)
 	go func() {
 		defer s.syncWG.Done()
 		s.centerSyncLoop()
 	}()
+}
+
+func (s *Server) loadValidEnrollment() (centerEnrollment, bool) {
+	encoded, err := s.store.GetSetting("enrollment_json")
+	if err != nil {
+		return centerEnrollment{}, false
+	}
+	var enrollment centerEnrollment
+	if json.Unmarshal([]byte(encoded), &enrollment) != nil {
+		return centerEnrollment{}, false
+	}
+	if enrollment.MTLSURL == "" || enrollment.CertPEM == "" || enrollment.CACertPEM == "" || len(enrollment.KeyCipher) == 0 {
+		return centerEnrollment{}, false
+	}
+	return enrollment, true
+}
+
+func (s *Server) applyEnrollmentVaultKey(enrollment centerEnrollment) {
+	centerPub, err := hex.DecodeString(enrollment.CenterVaultPub)
+	if err == nil && len(centerPub) == 32 {
+		s.manager.SetCenterPublicKey(centerPub)
+	}
+}
+
+func (s *Server) waitEnrollmentAndSync() {
+	ticker := time.NewTicker(enrollmentPollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.stopSync:
+			return
+		case <-ticker.C:
+			enrollment, enrolled := s.loadValidEnrollment()
+			if !enrolled || s.syncCtx.Err() != nil {
+				continue
+			}
+			s.applyEnrollmentVaultKey(enrollment)
+			s.startCenterTunnelPool()
+			s.centerSyncLoop()
+			return
+		}
+	}
 }
 
 func (s *Server) centerSyncLoop() {

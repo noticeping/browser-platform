@@ -12,12 +12,21 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 )
 
 const dockerAPIPrefix = "/v1.41"
 
 type DockerEngine struct {
-	client *http.Client
+	client       *http.Client
+	pullMu       sync.Mutex
+	pullInFlight map[string]*imagePullCall
+}
+
+type imagePullCall struct {
+	done chan struct{}
+	err  error
 }
 
 func NewDockerEngine(socketPath string) *DockerEngine {
@@ -27,7 +36,83 @@ func NewDockerEngine(socketPath string) *DockerEngine {
 	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
 	}}
-	return &DockerEngine{client: &http.Client{Transport: transport}}
+	return &DockerEngine{client: &http.Client{Transport: transport}, pullInFlight: make(map[string]*imagePullCall)}
+}
+
+func (e *DockerEngine) EnsureImage(ctx context.Context, image string) error {
+	response, err := e.request(ctx, http.MethodGet, dockerAPIPrefix+"/images/"+url.PathEscape(image)+"/json", nil)
+	if err == nil {
+		response.Body.Close()
+		return nil
+	}
+	if response != nil && response.StatusCode == http.StatusNotFound {
+		return e.pullImage(ctx, image)
+	}
+	return err
+}
+
+func (e *DockerEngine) pullImage(ctx context.Context, image string) error {
+	e.pullMu.Lock()
+	call, ok := e.pullInFlight[image]
+	if ok {
+		e.pullMu.Unlock()
+		select {
+		case <-call.done:
+			return call.err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	call = &imagePullCall{done: make(chan struct{})}
+	e.pullInFlight[image] = call
+	e.pullMu.Unlock()
+	go func() {
+		defer func() {
+			e.pullMu.Lock()
+			delete(e.pullInFlight, image)
+			close(call.done)
+			e.pullMu.Unlock()
+		}()
+		pullCtx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+		defer cancel()
+		call.err = e.pullImageDirect(pullCtx, image)
+	}()
+	select {
+	case <-call.done:
+		return call.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (e *DockerEngine) pullImageDirect(ctx context.Context, image string) error {
+	query := url.Values{"fromImage": []string{image}}
+	response, err := e.request(ctx, http.MethodPost, dockerAPIPrefix+"/images/create?"+query.Encode(), nil)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	decoder := json.NewDecoder(response.Body)
+	for {
+		var frame struct {
+			Error       string `json:"error"`
+			ErrorDetail struct {
+				Message string `json:"message"`
+			} `json:"errorDetail"`
+		}
+		if err := decoder.Decode(&frame); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+		if frame.ErrorDetail.Message != "" {
+			return errors.New(frame.ErrorDetail.Message)
+		}
+		if frame.Error != "" {
+			return errors.New(frame.Error)
+		}
+	}
 }
 
 func (e *DockerEngine) CreateNetwork(ctx context.Context, name string, internal bool) error {
@@ -73,6 +158,12 @@ func (e *DockerEngine) Run(ctx context.Context, spec ContainerSpec) (string, err
 	}
 	query := url.Values{"name": []string{spec.Name}}
 	response, err := e.request(ctx, http.MethodPost, dockerAPIPrefix+"/containers/create?"+query.Encode(), config)
+	if err != nil && response != nil && response.StatusCode == http.StatusNotFound {
+		if pullErr := e.pullImage(ctx, spec.Image); pullErr != nil {
+			return "", pullErr
+		}
+		response, err = e.request(ctx, http.MethodPost, dockerAPIPrefix+"/containers/create?"+query.Encode(), config)
+	}
 	if err != nil {
 		return "", err
 	}

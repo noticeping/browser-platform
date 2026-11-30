@@ -172,8 +172,8 @@ sudo "${INSTALL_DIR}/bin/install-node.sh" --display "${DISPLAY_DRV}" --bin-dir "
 sudo install -m 644 bp-node.service /etc/systemd/system/bp-node.service
 sudo systemctl daemon-reload && sudo systemctl enable --now bp-node
 
-# 注册到中心
-sleep 1 && "${INSTALL_DIR}/bin/bp-node" enroll \
+# 注册到中心（注册后约 2 秒自动入网，无需重启服务）
+sleep 1 && sudo "${INSTALL_DIR}/bin/bp-node" enroll \
   --dir "${DATA_DIR}" --name "edge-native-01" \
   --center https://center.example.com \
   --mtls-url https://center.example.com:29900 \
@@ -182,7 +182,7 @@ sleep 1 && "${INSTALL_DIR}/bin/bp-node" enroll \
 
 ### 4. 宿主机原生（非 Root · 单目录收敛）
 
-无需 `sudo`，二进制、数据、日志与临时目录全部收敛于 `$BP_ROOT`：
+业务账号无需 `sudo`，二进制、数据、日志与临时目录全部收敛于 `$BP_ROOT`：
 
 ```bash
 export BP_ROOT="$HOME/bp-node"
@@ -203,7 +203,7 @@ sleep 1 && "$BP_ROOT/bin/bp-node" enroll \
   --token "<TOKEN>"
 ```
 
-> 非 Root 下若需退出 SSH 后保持 `systemd --user` 常驻，需开启 linger（`loginctl enable-linger "$USER"`）或使用 `nohup` / `tmux`。若宿主机未装 `Xvnc` / 共享库且无 `sudo`，可用 `apt download <pkg> && dpkg-deb -x *.deb "$BP_ROOT/sysroot"` 解压并附加 `PATH` 与 `LD_LIBRARY_PATH`（唯一系统要求为可写 `/tmp/.X11-unix`）。
+> 非 Root 下若需退出 SSH 后保持 `systemd --user` 常驻，需开启 linger（`loginctl enable-linger "$USER"`）或使用 `nohup` / `tmux`。该模式要求宿主机已由管理员安装显示运行时与浏览器共享库（如 `install-node.sh` 提供的 `Xvnc`/`openbox`/`/usr/share/novnc` 或 `/opt/selkies`，且 `/tmp/.X11-unix` 可写）；若目标机器既无 root 权限也未预装 X11/共享库，建议直接选用 **AIO 单容器**（Docker / Rootless Podman）。
 
 ---
 
@@ -227,7 +227,7 @@ sleep 1 && "$BP_ROOT/bin/bp-node" enroll \
   ```bash
   docker compose -f compose.center.yaml pull && docker compose -f compose.center.yaml up -d
   ```
-  *(DooD 节点升级 `bp-node` 容器时会自动热认领宿主机上仍在运行的浏览器容器，不中断会话。)*
+  *(DooD 节点启动时会自动检查并后台预拉缺失的 `bp-relay`/`bp-worker` 镜像，创建容器遇 `404` 也会自动补拉；升级 `bp-node` 容器时会自动热认领宿主机上仍在运行的浏览器容器不中断会话，若沿用浮动标签 `:v3` 需原地刷新底座镜像可按需补执行 `docker pull ghcr.io/noticeping/bp-relay:v3 ghcr.io/noticeping/bp-worker:v3-xvnc`。)*
 - **切换看屏模式（中心转发 / 节点直连）**：接入后无需重装或重新注册，随时在中心 **节点管理 → 配置** 中填写/清空节点独立直连域名并保存（开启直连时将节点的 `--origin` 改为该 HTTPS 域名并前置反代即可）。
 - **将存量节点换绑到新中心**：在新中心签发令牌后，于节点执行 `bp-node enroll --replace-center --dir <数据目录> --center <新中心> --mtls-url <新mTLS> --token <TOKEN>`。
 - **更多运维规格**：S3 / R2 异地备份、mTLS 双阶段证书轮换与 Vaultwarden `cred-broker` 接入详见 [docs/operations.md](../docs/operations.md)。

@@ -20,11 +20,11 @@
 
 1. **宿主机单二进制直跑（`native`）**：支持 root `systemd` 服务，也完整支持 **无 root / 仅特定可写目录权限** 部署。
    - **有 root 权限**：运行 `sudo ./scripts/install-node.sh --display xvnc|selkies --bin-dir <安装目录>/bin`（单机需并存体验时可选 `--display both`）安装系统依赖；其中正版 `selkies 2.2.1` 官方 `.deb` 经 SHA-256 校验安装至隔离目录 `/opt/selkies`，不污染宿主机 Python 环境；管理中心向导支持分别指定程序安装目录与数据目录，并直接生成可复制/下载的系统级 `bp-node.service`。
-   - **无 root / 仅自有目录权限**：`bp-node`、`bp-display`/`bp-selkies` 及浏览器引擎（默认带 `--no-sandbox`）均无需 root，可将二进制、数据目录 `--dir`、noVNC 静态目录及日志全部收敛在单一可写本地盘目录（如 `$HOME/bp-node`，不支持 NFS/SMB），通过 `BP_XVNC_LAUNCHER` / `BP_NOVNC_DIR` / `BP_SELKIES_LAUNCHER` / `BP_SELKIES_BIN` 指向该目录并以 `systemctl --user`（向导可直接生成下载用户级 `bp-node.service`）、`tmux` 或 `nohup` 常驻；若宿主机未装 `Xvnc` 或缺共享库且无 `sudo`，可用 `apt download <pkg> && dpkg-deb -x *.deb "$BP_ROOT/sysroot"` 解压到自有目录并在启动前附加 `PATH` 与 `LD_LIBRARY_PATH`（唯一系统前提为标准可写 `/tmp/.X11-unix`）。
+   - **无 root / 仅自有目录权限**：`bp-node`、`bp-display`/`bp-selkies` 及浏览器引擎（默认带 `--no-sandbox`）均无需 root，可将二进制、数据目录 `--dir`、日志及临时目录全部收敛在单一可写本地盘目录（如 `$HOME/bp-node`，不支持 NFS/SMB），并以 `systemctl --user`（向导可直接生成下载用户级 `bp-node.service`）、`tmux` 或 `nohup` 常驻。该模式要求宿主机已由管理员安装显示运行时与浏览器共享库（如 `install-node.sh` 安装的 `Xvnc`/`openbox`/`/usr/share/novnc` 或 `/opt/selkies`，且 `/tmp/.X11-unix` 可写）；`bp-display` 在缺少 `Xvnc`/`vncconfig` 软链时会自动回退调用 `Xtigervnc`/`tigervncconfig`。若目标机器既无 root 权限也未预装 X11/共享库，应直接选用 `aio` 单容器（Docker / Rootless Podman）。
    - 若本机运行 `cred-broker.service`（Vaultwarden 凭据代理），可在 `bp-center.service.d/cred-broker.conf` 中赋予 `SupplementaryGroups=cred-broker` 并放行 `/run/cred-broker` 读写路径，中心启动后自动免配接入 `/run/cred-broker/broker.sock`。
    - 若需离线代理出口国家核验，将 DB-IP / MaxMind `.mmdb` 放置于 `<center-dir>/geoip/country.mmdb` 或通过 `BP_GEOIP_MMDB` 指定路径即可零外部依赖启用。
 2. **Docker 兄弟容器（DooD，`v3/Dockerfile.node` + `v3/Dockerfile.relay` + `v3/Dockerfile.worker`）**：
-   - `bp-node:v3` 仅含纯 Go 静态二进制，挂载 `/var/run/docker.sock` 并配置 `BP_HOST_DATA_DIR`（宿主机真实数据目录）、`BP_DOCKER_RELAY_IMAGE=bp-relay:v3` 与 `BP_DOCKER_WORKER_IMAGE_XVNC` / `BP_DOCKER_WORKER_IMAGE_SELKIES`；管理中心「接入新节点向导」同步提供 `docker run` 命令与可直接下载的 `compose.yaml` 双 Tab 生成。
+   - `bp-node:v3` 仅含纯 Go 静态二进制，挂载 `/var/run/docker.sock` 并配置 `BP_HOST_DATA_DIR`（宿主机真实数据目录）、`BP_DOCKER_RELAY_IMAGE=bp-relay:v3` 与 `BP_DOCKER_WORKER_IMAGE_XVNC` / `BP_DOCKER_WORKER_IMAGE_SELKIES`；节点启动时会自动检查并在后台预拉本机缺失的 `bp-relay`/`bp-worker` 镜像，创建容器若遇 `404` 亦会通过按镜像去重的单飞逻辑自动拉取后重试；管理中心「接入新节点向导」同步提供 `docker run` 命令与可直接下载的 `compose.yaml` 双 Tab 生成。
    - 每个实例创建专属 `internal: true` 隔离网段：双归属 `bp-relay` 同时接入 `bridge` 与内部网段（别名 `profile-relay:1080`），`bp-worker` 仅接入内部网段（禁特权、`CapDrop: NET_ADMIN/NET_RAW`、`no-new-privileges:true`、只读挂载 `/engines`、共享 `/run/bp-display/view.sock`、绝不挂载 `docker.sock` 与含代理凭据的 `controlDir`），提供 **Tier 1 内核级网络防漏**及 `bp-node` 升级热认领能力。
 3. **Docker All-in-One 单容器（`v3/Dockerfile.node-aio`）**：免挂 `docker.sock`（建议 `--shm-size=1g`），按需选用 `v3-xvnc` 或 `v3-selkies`，适用于受限容器云、NAS 及个人 Mac / Windows（OrbStack / Docker Desktop / WSL2）一键启动。
 4. **看屏访问路径（默认中心转发 + 可选节点直连）**：默认全集群仅需为 `bp-center` 配置唯一 HTTPS 域名，边缘节点无需域名与公网 Web 端口即可经主动 `mTLS (:29900)` 反向通道由中心统一转发看屏；若跨洲远端节点需更低桌面延迟，可在中心「节点管理 → 看屏设置」选配该节点的独立 HTTPS 域名实现免密单次票据直连。
@@ -35,6 +35,6 @@
 
 1. **S3 兼容异地云桶（`BackupSink`）**：配置 AWS S3 / Cloudflare R2 / MinIO 桶后，每次封存生成的 `.bpbundle` 除存本地与中心外，自动幂等分段上传至云桶（对象内仅含最小路由头与密文流）。当主机整盘损毁时，在新机器凭云桶 `.bpbundle` + 主口令/恢复码即可完整盲恢复。
 2. **mTLS 注册与双阶段安全换证**：
-   - 节点首次接入使用中心签发的一次性 Enrollment Token 获取客户端证书并固定中心 CA Pin；
+   - 节点首次接入使用中心签发的一次性 Enrollment Token 获取客户端证书并固定中心 CA Pin；未注册启动的 `bp-node serve` 每 2 秒轮询本地 SQLite 的 `enrollment_json`，执行 `bp-node enroll` 后自动同步中心金库公钥并建立 mTLS 反向通道与心跳，无需重启进程；
    - 证书在线续期采用**双阶段确认**：中心签发新证书后，必须收到节点落盘激活回执才吊销旧证书序号，消除网络抖动导致的断联死锁；
    - **换新中心两条合规路径**：① 从中心备份恢复原 `center.db` 与原 CA 私钥，存量节点零操作自动重连；② 全新中心生成新 CA，在节点执行 `bp-node enroll --replace-center --token <token>` 显式换根后自动上报全量本地浏览器与最新胶囊。

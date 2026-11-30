@@ -601,11 +601,11 @@
             const envLines = display === 'selkies'
               ? [
                   `Environment=BP_SELKIES_LAUNCHER=${unitRoot}/bin/bp-selkies`,
-                  `Environment=BP_SELKIES_BIN=${unitRoot}/selkies/bin/selkies`
+                  'Environment=BP_SELKIES_BIN=/opt/selkies/bin/selkies'
                 ]
               : [
                   `Environment=BP_XVNC_LAUNCHER=${unitRoot}/bin/bp-display`,
-                  `Environment=BP_NOVNC_DIR=${unitRoot}/novnc`
+                  'Environment=BP_NOVNC_DIR=/usr/share/novnc'
                 ];
             const serviceText = [
               '[Unit]',
@@ -647,15 +647,15 @@
             const launcherEnvLines = display === 'selkies'
               ? [
                   'BP_SELKIES_LAUNCHER="$BP_ROOT/bin/bp-selkies" \\',
-                  'BP_SELKIES_BIN="${BP_SELKIES_BIN:-$BP_ROOT/selkies/bin/selkies}" \\'
+                  'BP_SELKIES_BIN="${BP_SELKIES_BIN:-/opt/selkies/bin/selkies}" \\'
                 ]
               : [
                   'BP_XVNC_LAUNCHER="$BP_ROOT/bin/bp-display" \\',
-                  'BP_NOVNC_DIR="${BP_NOVNC_DIR:-$BP_ROOT/novnc}" \\'
+                  'BP_NOVNC_DIR="${BP_NOVNC_DIR:-/usr/share/novnc}" \\'
                 ];
             const prepHint = display === 'selkies'
-              ? '# 若系统未装 /opt/selkies，需将 selkies 目录放至 $BP_ROOT/selkies（或改指现有路径）'
-              : '# 若宿主机已有 /usr/share/novnc 可直接复用，或将 noVNC 静态文件放进 $BP_ROOT/novnc';
+              ? '# 前提：宿主机已预装 /opt/selkies、Xvfb 与浏览器依赖库（可用 BP_SELKIES_BIN 改指自定义路径）'
+              : '# 前提：宿主机已预装 Xvnc / openbox 与 /usr/share/novnc（可用 BP_NOVNC_DIR 改指自定义目录）';
             outEl.textContent = [
               `export BP_ROOT="${rootDir}"`,
               'mkdir -p "$BP_ROOT"/{bin,data,novnc,logs,tmp}',
@@ -682,9 +682,9 @@
           if (noteEl) {
             noteEl.hidden = false;
             noteEl.innerHTML = '<div><strong>非 Root / 单目录部署要点：</strong>'
-              + '① <code>bp-node</code> 与浏览器引擎（默认 <code>--no-sandbox</code>）均无需 root，所有状态收敛在 <code>$BP_ROOT/data</code>（需本地盘，不支持 NFS/SMB）；'
-              + '② 若宿主机未预装 <code>Xvnc</code> / <code>openbox</code> 或缺共享库且无 <code>sudo</code>，可用 <code>apt download &lt;pkg&gt; &amp;&amp; dpkg-deb -x *.deb "$BP_ROOT/sysroot"</code> 解压到自有目录，启动前附加 <code>PATH</code> 与 <code>LD_LIBRARY_PATH</code>；'
-              + '③ 使用 <code>systemd --user</code> 时，如需退出 SSH 后持续运行，需开启用户 linger（<code>loginctl enable-linger "$USER"</code>）或改用 <code>nohup</code> / <code>tmux</code>（唯一系统前提为可写 <code>/tmp/.X11-unix</code>）。</div>';
+              + '① <code>bp-node</code> 与浏览器引擎（默认 <code>--no-sandbox</code>）均无需 root，全部状态收敛在 <code>$BP_ROOT/data</code>（需本地盘，不支持 NFS/SMB），执行 <code>enroll</code> 后约 2 秒自动入网无需重启；'
+              + '② 该模式要求宿主机已由管理员安装显示运行时与浏览器共享库（如 <code>install-node.sh</code> 安装的 <code>Xvnc</code> / <code>openbox</code> / <code>/opt/selkies</code>），业务账号本身零 <code>sudo</code>；若目标机既无 root 也未装 X11，建议改用 <strong>AIO 单容器</strong>（Docker / Rootless Podman）；'
+              + '③ 使用 <code>systemd --user</code> 时，如需退出 SSH 后持续运行，需开启用户 linger（<code>loginctl enable-linger "$USER"</code>）或改用 <code>nohup</code> / <code>tmux</code>（前提为可写 <code>/tmp/.X11-unix</code>）。</div>';
           }
           return;
         }
@@ -732,8 +732,8 @@
               'sudo install -m 644 bp-node.service /etc/systemd/system/bp-node.service',
               'sudo systemctl daemon-reload && sudo systemctl enable --now bp-node',
               '',
-              '# 等待 1 秒后执行一次性注册',
-              `sleep 1 && "${binDir}/bp-node" enroll --dir "${dataDir}" --name "${nodeName}" \\`,
+              '# 等待 1 秒后执行一次性注册（注册后约 2 秒自动入网，无需重启）',
+              `sleep 1 && sudo "${binDir}/bp-node" enroll --dir "${dataDir}" --name "${nodeName}" \\`,
               `  ${enrollTail}`
             ].join('\n');
           }
@@ -747,9 +747,8 @@
           `sudo install -d -m 755 "${binDir}" "${dataDir}"`,
           `curl -fsSL "${RELEASE_BASE}/bp-node-linux-\${ARCH}.tar.gz" | sudo tar -xz -C "${binDir}"`,
           `sudo "${binDir}/install-node.sh" --display ${display} --bin-dir "${binDir}"`,
-          `${launcherEnv} BP_WAIT_DISPLAY_SOCKET=1 \\`,
-          `  nohup "${binDir}/bp-node" serve --dir "${dataDir}" --listen 127.0.0.1:17980 --origin ${nodeOrigin} --backend native > "${dataDir}/bp-node.log" 2>&1 &`,
-          `sleep 1 && "${binDir}/bp-node" enroll --dir "${dataDir}" --name "${nodeName}" \\`,
+          `sudo sh -c '${launcherEnv} BP_WAIT_DISPLAY_SOCKET=1 nohup "${binDir}/bp-node" serve --dir "${dataDir}" --listen 127.0.0.1:17980 --origin ${nodeOrigin} --backend native > "${dataDir}/bp-node.log" 2>&1 &'`,
+          `sleep 1 && sudo "${binDir}/bp-node" enroll --dir "${dataDir}" --name "${nodeName}" \\`,
           `  ${enrollTail}`
         ].join('\n');
         return;
