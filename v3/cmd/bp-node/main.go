@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -24,6 +25,8 @@ import (
 	"browser-platform/v3/internal/osutil"
 	"browser-platform/v3/internal/sqlstore"
 )
+
+const defaultListen = "127.0.0.1:17980"
 
 type identityFile struct {
 	ID         string `json:"id"`
@@ -56,7 +59,9 @@ func main() {
 	}
 	var err error
 	if command == "serve" {
-		err = serve(args)
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		err = serve(ctx, args)
+		stop()
 	}
 	if command == "enroll" {
 		err = enroll(args)
@@ -70,13 +75,12 @@ func main() {
 	}
 }
 
-func serve(args []string) error {
+func serve(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("bp-node serve", flag.ContinueOnError)
 	dir := flags.String("dir", "./bp-node-data", "node data directory")
-	listen := flags.String("listen", "127.0.0.1:17980", "HTTP listen address")
-	origin := flags.String("origin", "", "allowed panel origin")
+	listen := flags.String("listen", defaultListen, "direct viewer HTTP listen address (empty disables HTTP)")
+	origin := flags.String("origin", "", "allowed direct viewer origin")
 	backend := flags.String("backend", "native", "runtime backend: native or docker")
-	adminPassword := flags.String("admin-password", "", "node administrator password")
 	passphrase := flags.String("passphrase", "", "capsule recovery passphrase")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -84,33 +88,21 @@ func serve(args []string) error {
 	if flags.NArg() != 0 {
 		return errors.New("unexpected positional arguments")
 	}
-	if *backend != "native" && *backend != "docker" {
-		return errors.New("backend must be native or docker")
-	}
-	if *origin == "" {
-		*origin = "http://" + *listen
-	}
-	port := ""
-	parsed, err := url.Parse(*origin)
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		return errors.New("origin must be an absolute HTTP or HTTPS origin")
-	}
-	port = parsed.Port()
-	if port == "" {
-		port = "17980"
-	}
-	server, err := nodeweb.New(nodeweb.Config{Dir: *dir, PanelOrigin: *origin, ListenPort: port, Backend: *backend,
-		AdminPassword: *adminPassword, RecoveryPassphrase: *passphrase})
+	viewerOrigin, err := resolveOrigin(*origin, *listen)
 	if err != nil {
 		return err
 	}
-	defer server.Close()
-	if password := server.InitialPassword(); password != "" {
-		fmt.Fprintln(os.Stderr, "Initial node administrator password:", password)
+	server, err := nodeweb.New(nodeweb.Config{Dir: *dir, PanelOrigin: viewerOrigin, Backend: *backend,
+		RecoveryPassphrase: *passphrase})
+	if err != nil {
+		return err
 	}
+	if *listen == "" {
+		<-ctx.Done()
+		return server.Close()
+	}
+	defer server.Close()
 	httpServer := &http.Server{Addr: *listen, Handler: server, ReadHeaderTimeout: 10 * time.Second}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpServer.ListenAndServe() }()
 	select {
@@ -127,6 +119,23 @@ func serve(args []string) error {
 		}
 		return nil
 	}
+}
+
+func resolveOrigin(origin, listen string) (string, error) {
+	if origin != "" {
+		return origin, nil
+	}
+	if listen == "" {
+		return "http://" + defaultListen, nil
+	}
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil || port == "" {
+		return "", fmt.Errorf("invalid HTTP listen address %q", listen)
+	}
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port), nil
 }
 
 func enroll(args []string) error {

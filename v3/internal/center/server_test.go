@@ -284,7 +284,7 @@ func TestNodeMTLSHeartbeatAndCapsuleSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	node, err := nodeweb.New(nodeweb.Config{Dir: nodeDir, PanelOrigin: "http://127.0.0.1:17980", Backend: "native",
-		Store: store, AdminPassword: "node-test-password", RecoveryPassphrase: "node test recovery passphrase"})
+		Store: store, RecoveryPassphrase: "node test recovery passphrase"})
 	if err != nil {
 		store.Close()
 		t.Fatal(err)
@@ -693,7 +693,7 @@ func startCenterTunnelNode(t *testing.T, panelURL, mtlsURL string, enrollment en
 		t.Fatal(err)
 	}
 	initializer, err := nodeweb.New(nodeweb.Config{Dir: dir, PanelOrigin: "http://127.0.0.1:17980", Backend: "native", EngineRoot: engineRoot, Store: store,
-		AdminPassword: "node-e2e-password", RecoveryPassphrase: "node e2e recovery passphrase", RuntimeBackend: backend})
+		RecoveryPassphrase: "node e2e recovery passphrase", RuntimeBackend: backend})
 	if err != nil {
 		store.Close()
 		t.Fatal(err)
@@ -730,7 +730,7 @@ func startCenterTunnelNode(t *testing.T, panelURL, mtlsURL string, enrollment en
 		t.Fatal(err)
 	}
 	node, err := nodeweb.New(nodeweb.Config{Dir: dir, PanelOrigin: "http://127.0.0.1:17980", Backend: "native", EngineRoot: engineRoot, Store: store,
-		AdminPassword: "node-e2e-password", RecoveryPassphrase: "node e2e recovery passphrase", RuntimeBackend: backend})
+		RecoveryPassphrase: "node e2e recovery passphrase", RuntimeBackend: backend})
 	if err != nil {
 		store.Close()
 		t.Fatal(err)
@@ -841,7 +841,7 @@ func TestManagedTunnelViewMoveAndPendingDispatchEndToEnd(t *testing.T) {
 	enrollmentA := test.enroll(t, "node-a", "")
 	enrollmentB := test.enroll(t, "node-b", "")
 	enrollmentC := test.enroll(t, "node-c", "")
-	nodeA, storeA, httpA, _ := startCenterTunnelNode(t, panel.URL, mtls.URL, enrollmentA, true)
+	nodeA, storeA, _, _ := startCenterTunnelNode(t, panel.URL, mtls.URL, enrollmentA, true)
 	if !waitForNodeTunnels(t, service, "node-a") {
 		t.Fatal("source node did not establish its mTLS tunnel")
 	}
@@ -931,8 +931,8 @@ func TestManagedTunnelViewMoveAndPendingDispatchEndToEnd(t *testing.T) {
 	}
 	websocket.Close()
 
-	settings := NodeDirectSettings{DirectOrigin: "https://node.example", PreferDirect: true}
-	if err := service.SaveNodeDirectConfig("node-a", settings.DirectOrigin, settings.PreferDirect); err != nil {
+	settings := NodeDirectSettings{DirectOrigin: "https://direct.example", PreferDirect: true}
+	if err := service.SaveNodeSettings("node-a", settings.DirectOrigin, settings.PreferDirect, 0); err != nil {
 		t.Fatal(err)
 	}
 	if actual, err := service.NodeDirectConfig("node-a"); err != nil || actual != settings {
@@ -946,17 +946,26 @@ func TestManagedTunnelViewMoveAndPendingDispatchEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	directClient := &http.Client{Jar: directJar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	directHTTPS := httptest.NewTLSServer(nodeA)
+	defer directHTTPS.Close()
+	directClient := directHTTPS.Client()
+	directClient.Jar = directJar
+	directClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	form := url.Values{"ticket": {ticket}}
-	directHandoff, err := directClient.PostForm(httpA.URL+"/view/center-handoff", form)
+	directHandoff, err := directClient.PostForm(directHTTPS.URL+"/view/center-handoff", form)
 	if err != nil {
 		t.Fatal(err)
+	}
+	handoffCookies := directHandoff.Cookies()
+	if len(handoffCookies) != 1 || !handoffCookies[0].Secure {
+		directHandoff.Body.Close()
+		t.Fatalf("direct viewer cookie = %#v", handoffCookies)
 	}
 	directHandoff.Body.Close()
 	if directHandoff.StatusCode != http.StatusSeeOther || directHandoff.Header.Get("Location") != "/view/browser-managed/" {
 		t.Fatalf("direct handoff returned %d %q", directHandoff.StatusCode, directHandoff.Header.Get("Location"))
 	}
-	replayed, err := directClient.PostForm(httpA.URL+"/view/center-handoff", form)
+	replayed, err := directClient.PostForm(directHTTPS.URL+"/view/center-handoff", form)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -964,12 +973,13 @@ func TestManagedTunnelViewMoveAndPendingDispatchEndToEnd(t *testing.T) {
 	if replayed.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("direct ticket replay returned %d", replayed.StatusCode)
 	}
-	directRootRequest, err := http.NewRequest(http.MethodGet, httpA.URL+"/view/browser-managed/", nil)
+	directRootRequest, err := http.NewRequest(http.MethodGet, directHTTPS.URL+"/view/browser-managed/", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	directRootRequest.Header.Set("If-None-Match", `"view-root"`)
 	directRootRequest.Header.Set("If-Modified-Since", "Wed, 21 Oct 2015 07:28:00 GMT")
+	directRootRequest.Header.Set("Origin", settings.DirectOrigin)
 	directRoot, err := directClient.Do(directRootRequest)
 	if err != nil {
 		t.Fatal(err)
@@ -980,7 +990,7 @@ func TestManagedTunnelViewMoveAndPendingDispatchEndToEnd(t *testing.T) {
 		!strings.Contains(string(directRootBody), `./_bp/collab.js`) || !strings.Contains(string(directRootBody), `./_bp/cred_widget.js`) {
 		t.Fatalf("direct root view = %d, cache %q, body %q, %v", directRoot.StatusCode, directRoot.Header.Get("Cache-Control"), directRootBody, err)
 	}
-	directView, err := directClient.Get(httpA.URL + "/view/browser-managed/asset")
+	directView, err := directClient.Get(directHTTPS.URL + "/view/browser-managed/asset")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -988,6 +998,34 @@ func TestManagedTunnelViewMoveAndPendingDispatchEndToEnd(t *testing.T) {
 	directView.Body.Close()
 	if err != nil || directView.StatusCode != http.StatusOK || string(directBody) != "view:/asset" {
 		t.Fatalf("direct node view = %d %q, %v", directView.StatusCode, directBody, err)
+	}
+	widgetRequest, err := http.NewRequest(http.MethodPost, directHTTPS.URL+"/view/browser-managed/_bp/collab", strings.NewReader(`{"action":"end_operation"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	widgetRequest.Header.Set("Content-Type", "application/json")
+	widgetRequest.Header.Set("Origin", settings.DirectOrigin)
+	widgetResponse, err := directClient.Do(widgetRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	widgetResponse.Body.Close()
+	if widgetResponse.StatusCode != http.StatusOK {
+		t.Fatalf("direct _bp endpoint returned %d", widgetResponse.StatusCode)
+	}
+	widgetRequest, err = http.NewRequest(http.MethodPost, directHTTPS.URL+"/view/browser-managed/_bp/collab", strings.NewReader(`{"action":"end_operation"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	widgetRequest.Header.Set("Content-Type", "application/json")
+	widgetRequest.Header.Set("Origin", panel.URL)
+	widgetResponse, err = directClient.Do(widgetRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	widgetResponse.Body.Close()
+	if widgetResponse.StatusCode != http.StatusForbidden {
+		t.Fatalf("old panel origin was accepted by direct _bp endpoint: %d", widgetResponse.StatusCode)
 	}
 
 	client, csrf = test.login(t)

@@ -1,12 +1,6 @@
 package sqlstore
 
-import (
-	"crypto/sha256"
-	"database/sql"
-	"encoding/hex"
-	"errors"
-	"time"
-)
+import "time"
 
 type LocalToken struct {
 	ID     string
@@ -38,21 +32,6 @@ type NodeBrowser struct {
 	Config     BrowserConfig
 }
 
-type LocalTemplateRecord struct {
-	ID         string
-	Name       string
-	ConfigJSON string
-	UpdatedAt  int64
-}
-
-type LocalProxyRecord struct {
-	ID        string
-	Name      string
-	Server    string
-	Username  string
-	UpdatedAt int64
-}
-
 type EngineRecord struct {
 	Engine        string `json:"engine"`
 	Version       string `json:"version"`
@@ -78,12 +57,6 @@ type PinnedSnapshotRecord struct {
 	StateSeq  uint64 `json:"state_seq"`
 	Note      string `json:"note"`
 	CreatedAt int64  `json:"created_at"`
-}
-
-type LocalTokenRecord struct {
-	TokenHash string
-	Scopes    string
-	RevokedAt sql.NullInt64
 }
 
 type OutboxRecord struct {
@@ -456,88 +429,6 @@ func (s *NodeStore) UpdateBrowserConfig(browserID string, mutate func(*BrowserCo
 	return tx.Commit()
 }
 
-func (s *NodeStore) SaveLocalProxy(proxyID, name, server, username, password string) error {
-	sealed, err := s.SealSecret(password)
-	if err != nil {
-		return err
-	}
-	_, err = s.db.Exec(`INSERT INTO local_proxies(proxy_id, name, server, username, password_cipher, updated_at)
-		VALUES(?, ?, ?, ?, ?, ?) ON CONFLICT(proxy_id) DO UPDATE SET name=excluded.name, server=excluded.server,
-		username=excluded.username, password_cipher=excluded.password_cipher, updated_at=excluded.updated_at`,
-		proxyID, name, server, username, sealed, nowUnix())
-	return err
-}
-
-func (s *NodeStore) ListLocalTemplates() ([]LocalTemplateRecord, error) {
-	rows, err := s.db.Query("SELECT template_id, name, config_json, updated_at FROM local_templates ORDER BY updated_at DESC, template_id")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var records []LocalTemplateRecord
-	for rows.Next() {
-		var record LocalTemplateRecord
-		if err := rows.Scan(&record.ID, &record.Name, &record.ConfigJSON, &record.UpdatedAt); err != nil {
-			return nil, err
-		}
-		records = append(records, record)
-	}
-	return records, rows.Err()
-}
-
-func (s *NodeStore) SaveLocalTemplate(id, name, configJSON string) error {
-	_, err := s.db.Exec(`INSERT INTO local_templates(template_id, name, config_json, updated_at) VALUES(?, ?, ?, ?)
-		ON CONFLICT(template_id) DO UPDATE SET name=excluded.name, config_json=excluded.config_json, updated_at=excluded.updated_at`, id, name, configJSON, nowUnix())
-	return err
-}
-
-func (s *NodeStore) GetLocalTemplate(id string) (LocalTemplateRecord, error) {
-	var record LocalTemplateRecord
-	err := s.db.QueryRow("SELECT template_id, name, config_json, updated_at FROM local_templates WHERE template_id=?", id).Scan(&record.ID, &record.Name, &record.ConfigJSON, &record.UpdatedAt)
-	return record, err
-}
-
-func (s *NodeStore) DeleteLocalTemplate(id string) error {
-	_, err := s.db.Exec("DELETE FROM local_templates WHERE template_id=?", id)
-	return err
-}
-
-func (s *NodeStore) ListLocalProxies() ([]LocalProxyRecord, error) {
-	rows, err := s.db.Query("SELECT proxy_id, name, server, username, updated_at FROM local_proxies ORDER BY updated_at DESC, proxy_id")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var records []LocalProxyRecord
-	for rows.Next() {
-		var record LocalProxyRecord
-		if err := rows.Scan(&record.ID, &record.Name, &record.Server, &record.Username, &record.UpdatedAt); err != nil {
-			return nil, err
-		}
-		records = append(records, record)
-	}
-	return records, rows.Err()
-}
-
-func (s *NodeStore) GetLocalProxy(id string) (LocalProxyRecord, string, error) {
-	var record LocalProxyRecord
-	var sealed []byte
-	err := s.db.QueryRow("SELECT proxy_id, name, server, username, password_cipher, updated_at FROM local_proxies WHERE proxy_id=?", id).Scan(&record.ID, &record.Name, &record.Server, &record.Username, &sealed, &record.UpdatedAt)
-	if err != nil {
-		return LocalProxyRecord{}, "", err
-	}
-	password, err := s.OpenSecret(sealed)
-	if err != nil {
-		return LocalProxyRecord{}, "", err
-	}
-	return record, password, nil
-}
-
-func (s *NodeStore) DeleteLocalProxy(id string) error {
-	_, err := s.db.Exec("DELETE FROM local_proxies WHERE proxy_id=?", id)
-	return err
-}
-
 func (s *NodeStore) SaveEngine(record EngineRecord) error {
 	_, err := s.db.Exec(`INSERT INTO engines(engine, version, goos, goarch, archive_sha256, install_dir, installed_at)
 		VALUES(?, ?, ?, ?, ?, ?, ?) ON CONFLICT(engine, version, goos, goarch) DO UPDATE SET archive_sha256=excluded.archive_sha256,
@@ -596,33 +487,6 @@ func (s *NodeStore) AddImportedCapsule(record CapsuleRecord) error {
 	return err
 }
 
-func (s *NodeStore) ListLocalTokens() ([]LocalTokenRecord, error) {
-	rows, err := s.db.Query("SELECT token_hash, scopes_json, revoked_at FROM local_tokens ORDER BY token_hash")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var records []LocalTokenRecord
-	for rows.Next() {
-		var record LocalTokenRecord
-		if err := rows.Scan(&record.TokenHash, &record.Scopes, &record.RevokedAt); err != nil {
-			return nil, err
-		}
-		records = append(records, record)
-	}
-	return records, rows.Err()
-}
-
-func (s *NodeStore) RevokeLocalTokenByPrefix(prefix string, revokedAt int64) (string, error) {
-	var tokenHash string
-	err := s.db.QueryRow("SELECT token_hash FROM local_tokens WHERE token_hash LIKE ? ORDER BY token_hash LIMIT 1", prefix+"%").Scan(&tokenHash)
-	if err != nil {
-		return "", err
-	}
-	_, err = s.db.Exec("UPDATE local_tokens SET revoked_at=? WHERE token_hash=?", revokedAt, tokenHash)
-	return tokenHash, err
-}
-
 func (s *NodeStore) SetSetting(key, value string) error {
 	_, err := s.db.Exec(`INSERT INTO kv_settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
 	return err
@@ -639,54 +503,6 @@ func boolInt(value bool) int {
 		return 1
 	}
 	return 0
-}
-
-func (s *NodeStore) LoadLocalProxy(proxyID string) (string, error) {
-	var sealed []byte
-	if err := s.db.QueryRow("SELECT password_cipher FROM local_proxies WHERE proxy_id=?", proxyID).Scan(&sealed); err != nil {
-		return "", err
-	}
-	return s.OpenSecret(sealed)
-}
-
-func (s *NodeStore) SaveLocalToken(token, scopesJSON string) error {
-	const prefix = "bpnode1."
-	if len(token) <= len(prefix) || token[:len(prefix)] != prefix {
-		return errors.New("token must use the bpnode1. prefix")
-	}
-	hash := sha256.Sum256([]byte(token))
-	_, err := s.db.Exec("INSERT INTO local_tokens(token_hash, scopes_json) VALUES(?, ?)", hex.EncodeToString(hash[:]), scopesJSON)
-	return err
-}
-
-func (s *NodeStore) RevokeLocalToken(token string, revokedAt int64) error {
-	hash := sha256.Sum256([]byte(token))
-	result, err := s.db.Exec("UPDATE local_tokens SET revoked_at=? WHERE token_hash=?", revokedAt, hex.EncodeToString(hash[:]))
-	if err != nil {
-		return err
-	}
-	changed, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if changed == 0 {
-		return sql.ErrNoRows
-	}
-	return nil
-}
-
-func (s *NodeStore) ValidateLocalToken(token string) (LocalToken, error) {
-	hash := sha256.Sum256([]byte(token))
-	id := hex.EncodeToString(hash[:])
-	var scopes string
-	var revoked sql.NullInt64
-	if err := s.db.QueryRow("SELECT scopes_json, revoked_at FROM local_tokens WHERE token_hash=?", id).Scan(&scopes, &revoked); err != nil {
-		return LocalToken{}, err
-	}
-	if revoked.Valid {
-		return LocalToken{}, errors.New("token revoked")
-	}
-	return LocalToken{ID: id, Scopes: scopes}, nil
 }
 
 func (s *NodeStore) AcquireAutomationLease(browserID, holder, tokenID string, ttl time.Duration) error {

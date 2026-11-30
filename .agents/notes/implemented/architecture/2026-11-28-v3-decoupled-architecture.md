@@ -19,7 +19,7 @@ Status: implemented
    - 解包使用 Go 标准库 `os.OpenRoot` 防符号链接穿越，并强制校验默认 `2 GiB` / `50,000` 文件硬限额与末块防截断标记。
 2. **零竞态秒停封存与异步归档（`v3/internal/noderuntime` + `v3/internal/backupsink`）**：
    - 浏览器优雅关窗确认进程与实例锁归零后，在 `node.db`（纯 Go `modernc.org/sqlite` WAL，启动经本地文件系统检查拦截 NFS/SMB 网络盘）原子预留 `next_state_seq`，经短暂 `sealing_local` 将不可变密文写入本地 `capsules/` 后立即转为 `stopped`（消除停机后立刻重开读写 `profile/` 的并发竞态，且零网络等待）；
-   - 中心金库同步与 S3/R2（AWS SigV4 流式 `Put`/`Get`）归档由后台 `uploadLoop` 读取不可变密文文件异步执行，支持节点面板在线热更新 `BackupSink`。
+   - 中心金库同步与 S3/R2（AWS SigV4 流式 `Put`/`Get`）归档由后台 `uploadLoop` 读取不可变密文文件异步执行，支持中心经反向 `mTLS` 在线热更新节点 `BackupSink`。
 3. **单写者归属（`owner_epoch`）与双档分区租约（`v3/internal/sqlstore` + `v3/internal/center` + `v3/internal/localrelay`）**：
    - 受控在线搬家执行四阶段状态机，以 `bp-center` 单事务递增 `owner_epoch` 为唯一线性化点；
    - 断网保护提供按实例可选的 `strict_lease`（数据面 `localrelay` 按单调时钟到期 1 秒内主动切断全部存量 TCP 隧道并拒新流，中心在超过 `210s` 即 `180s TTL + 30s 安全边际` 后放行异地复活）与 `offline_autonomous`（自治优先，强行异地接管须人工确认源机已下线）；旧节点重连观测到更高 `owner_epoch` 时立即断流停机并置为 `fenced`，若上报更高 `state_seq` 则进入争议裁决队列。
@@ -54,6 +54,7 @@ Status: implemented
 
 - **安全与运维结果**：反向 mTLS 通道承载节点引擎、备份、恢复口令及主动上报控制；心跳遥测、来源 IP 与证书到期信息记录于中心；审计和命令历史由有界 SQLite 表保存；密码或 TOTP 登录失败按来源 IP 计数，过期会话在服务端拒绝。
 - **收益与实测验证**：
+  - 后续演进中已移除节点侧独立管理面板、外部 `/mcp` 与 `node.db` 本地冗余池表，并落地直连域名免重启热同步与 `--listen ""` 纯零端口模式，详见 [无头执行节点收敛与直连域名免重启热同步](../simplification/2026-11-30-headless-node-direct-origin-sync.md)；
   - `bp-node` 与 `bp-center` 编译为无 CGO 外部依赖的单文件静态二进制（`linux/amd64` 分别为 `15.01 MiB` 与 `13.90 MiB`，同时直接交叉产出 `darwin/arm64`、`darwin/amd64`、`windows/amd64` 共 8 个产物）；
   - 全套 14 个 Go 包单测、双进程隔离联调及最新双内核真机 X11 渲染验证全部跑通（`./scripts/ci-check.sh`），实测驱动官方预编译 `Chromix v157.0.8103.78` 与 `Camoufox v159.0-beta.43` 经 `localrelay` 远程 DNS 准确生效跨系统指纹、默认亮色外观与停机胶囊封存，并在中心与源节点整盘 `rmtree` 清空后仅凭 Loopback S3 上的 `.bpbundle + 恢复主口令` 在全新节点完整恢复实例配置与 `profile/` 数据。
 - **代价与运维边界**：

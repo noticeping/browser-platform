@@ -90,7 +90,19 @@ func TestHandoffWebSocketRevocationAndScaling(t *testing.T) {
 		t.Fatalf("forged origin returned %d", forbiddenResponse.StatusCode)
 	}
 	forbidden.Close()
-	client := request("https://panel.example")
+	if err := service.SetAllowedOrigin("https://direct.example"); err != nil {
+		t.Fatal(err)
+	}
+	oldOrigin := request("https://panel.example")
+	oldOriginResponse, err := http.ReadResponse(bufio.NewReader(oldOrigin), &http.Request{Method: http.MethodGet})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if oldOriginResponse.StatusCode != http.StatusForbidden {
+		t.Fatalf("previous origin returned %d", oldOriginResponse.StatusCode)
+	}
+	oldOrigin.Close()
+	client := request("https://direct.example")
 	reader := bufio.NewReader(client)
 	response, err := http.ReadResponse(reader, &http.Request{Method: http.MethodGet})
 	if err != nil {
@@ -157,6 +169,49 @@ func TestScalingDefaultAndBrowserRevocation(t *testing.T) {
 	}
 	if len(code) != 64 {
 		t.Fatalf("handoff code length is %d", len(code))
+	}
+}
+
+func TestSetAllowedOriginUpdatesOriginChecksAndCookieSecurity(t *testing.T) {
+	service, err := New(Config{AllowedOrigin: "http://panel.example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstCode := service.IssueHandoff("browser", "viewer", time.Minute)
+	firstSession, err := service.ExchangeHandoff(firstCode)
+	if err != nil || firstSession.Cookie.Secure {
+		t.Fatalf("initial handoff cookie = %#v, %v", firstSession.Cookie, err)
+	}
+
+	if err := service.SetAllowedOrigin("https://direct.example"); err != nil {
+		t.Fatal(err)
+	}
+	if service.AllowedOrigin() != "https://direct.example" {
+		t.Fatalf("updated origin = %q", service.AllowedOrigin())
+	}
+	handoff := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/view/handoff?code="+service.IssueHandoff("browser", "viewer", time.Minute), nil)
+	request.Header.Set("Origin", "https://direct.example")
+	service.HandoffHandler().ServeHTTP(handoff, request)
+	if handoff.Code != http.StatusNoContent {
+		t.Fatalf("new origin handoff returned %d", handoff.Code)
+	}
+	cookies := handoff.Result().Cookies()
+	if len(cookies) != 1 || !cookies[0].Secure {
+		t.Fatalf("updated handoff cookies = %#v", cookies)
+	}
+	request = httptest.NewRequest(http.MethodPost, "/view/handoff?code="+service.IssueHandoff("browser", "viewer", time.Minute), nil)
+	request.Header.Set("Origin", "http://panel.example")
+	rejected := httptest.NewRecorder()
+	service.HandoffHandler().ServeHTTP(rejected, request)
+	if rejected.Code != http.StatusForbidden {
+		t.Fatalf("old origin handoff returned %d", rejected.Code)
+	}
+	if err := service.SetAllowedOrigin("ftp://direct.example"); err == nil {
+		t.Fatal("non-HTTP origin was accepted")
+	}
+	if service.AllowedOrigin() != "https://direct.example" {
+		t.Fatalf("invalid update changed origin to %q", service.AllowedOrigin())
 	}
 }
 

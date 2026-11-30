@@ -106,10 +106,11 @@ func TestHeartbeatSettingsSyncAndLeaseWindow(t *testing.T) {
 		nodeID        string
 		serial        string
 		browserID     string
+		directOrigin  string
 		interval      int
 		offlineWindow int64
 	}{
-		{nodeID: enrollmentA.NodeID, serial: enrollmentA.CertSerial, browserID: "heartbeat-browser-a", interval: 35, offlineWindow: 180},
+		{nodeID: enrollmentA.NodeID, serial: enrollmentA.CertSerial, browserID: "heartbeat-browser-a", directOrigin: "https://node-a.example", interval: 35, offlineWindow: 180},
 		{nodeID: enrollmentB.NodeID, serial: enrollmentB.CertSerial, browserID: "heartbeat-browser-b", interval: 120, offlineWindow: 360},
 	} {
 		requestBody, err := json.Marshal(heartbeatRequest{CertSerial: testCase.serial, Capabilities: json.RawMessage(`{}`), Browsers: []browserReport{{
@@ -126,8 +127,9 @@ func TestHeartbeatSettingsSyncAndLeaseWindow(t *testing.T) {
 			t.Fatal(err)
 		}
 		response.Body.Close()
-		if response.StatusCode != http.StatusOK || body.HeartbeatIntervalSeconds != testCase.interval {
-			t.Fatalf("node %s heartbeat status/interval = %d/%d", testCase.nodeID, response.StatusCode, body.HeartbeatIntervalSeconds)
+		if response.StatusCode != http.StatusOK || body.HeartbeatIntervalSeconds != testCase.interval ||
+			body.DirectOrigin == nil || *body.DirectOrigin != testCase.directOrigin {
+			t.Fatalf("node %s heartbeat status/settings = %d/%d/%v", testCase.nodeID, response.StatusCode, body.HeartbeatIntervalSeconds, body.DirectOrigin)
 		}
 		browser, err := test.server.store.GetBrowser(testCase.browserID)
 		if err != nil {

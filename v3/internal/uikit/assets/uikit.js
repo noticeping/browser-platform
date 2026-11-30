@@ -497,18 +497,29 @@
       const installDir = trimSlash(installDirInput?.value) || '/opt/bp-v3';
       const replaceFlag = replaceChk?.checked ? ' --replace-center' : '';
       const mtlsFlag = mtlsURL ? ` --mtls-url ${mtlsURL}` : '';
-      const nodeOrigin = ingress === 'direct' ? domain : 'http://127.0.0.1:17980';
-      const portBind = ingress === 'direct' ? '17980:17980' : '127.0.0.1:17980:17980';
-      if (domainInput) domainInput.disabled = ingress !== 'direct';
+      const isHeadless = ingress === 'headless';
+      const isDirect = ingress === 'direct';
+      const portBind = '127.0.0.1:17980:17980';
+      const dockerPortsYaml = isHeadless ? [] : ['    ports:', `      - "${portBind}"`];
+      const dockerListenYaml = isHeadless ? ['      - --listen', '      - ""'] : ['      - --listen', '      - 0.0.0.0:17980'];
+      const dockerOriginYaml = isDirect ? ['      - --origin', `      - ${domain}`] : [];
+      const dockerServeFlags = isHeadless
+        ? '--listen ""'
+        : (isDirect ? `--listen 0.0.0.0:17980 --origin ${domain}` : '--listen 0.0.0.0:17980');
+      const nativeServeFlags = isHeadless
+        ? '--listen ""'
+        : (isDirect ? `--listen 127.0.0.1:17980 --origin ${domain}` : '--listen 127.0.0.1:17980');
+      if (domainInput) domainInput.disabled = !isDirect;
 
       if (advSummary) {
         const flags = [];
-        if (ingress === 'direct') flags.push(`预配直连 (${domain})`);
+        if (isDirect) flags.push(`预配直连 (${domain})`);
+        if (isHeadless) flags.push('纯出站零端口 (--listen="")');
         if (mtlsURL && mtlsURL !== defaultMTLS) flags.push(`mTLS: ${mtlsURL}`);
         if (replaceChk?.checked) flags.push('换绑旧中心');
         advSummary.textContent = flags.length
           ? `已修改：${flags.join(' · ')}`
-          : '默认通过中心转发看屏（免节点域名与公网端口，接入后随时可在「节点管理」修改）';
+          : '默认通过中心转发看屏（本机仅回环监听 17980，后续在「节点管理」填直连域名即可免重启热切直连）';
       }
 
       const labels = mode === 'native'
@@ -554,18 +565,15 @@
             `    container_name: ${containerName}`,
             '    restart: unless-stopped',
             '    shm_size: 1gb',
-            '    ports:',
-            `      - "${portBind}"`,
+            ...dockerPortsYaml,
             '    volumes:',
             `      - ${dataDir}:/data`,
             '    command:',
             '      - serve',
             '      - --dir',
             '      - /data',
-            '      - --listen',
-            '      - 0.0.0.0:17980',
-            '      - --origin',
-            `      - ${nodeOrigin}`,
+            ...dockerListenYaml,
+            ...dockerOriginYaml,
             '      - --backend',
             '      - native'
           ].join('\n');
@@ -582,11 +590,12 @@
           }
           return;
         }
+        const aioBind = isHeadless ? '' : `-p ${portBind} `;
         outEl.textContent = [
           `docker run -d --name ${containerName} --restart unless-stopped --shm-size=1g \\`,
-          `  -p ${portBind} -v ${dataDir}:/data \\`,
+          `  ${aioBind}-v ${dataDir}:/data \\`,
           `  ${image} \\`,
-          `  serve --dir /data --listen 0.0.0.0:17980 --origin ${nodeOrigin} --backend native`,
+          `  serve --dir /data ${dockerServeFlags} --backend native`,
           `docker exec ${containerName} bp-node enroll --dir /data --name "${nodeName}" \\`,
           `  ${enrollTail}`
         ].join('\n');
@@ -617,7 +626,7 @@
               `Environment=TMPDIR=${unitRoot}/tmp`,
               ...envLines,
               'Environment=BP_WAIT_DISPLAY_SOCKET=1',
-              `ExecStart=${unitRoot}/bin/bp-node serve --dir ${unitRoot}/data --listen 127.0.0.1:17980 --origin ${nodeOrigin} --backend native`,
+              `ExecStart=${unitRoot}/bin/bp-node serve --dir ${unitRoot}/data ${nativeServeFlags} --backend native`,
               'Restart=on-failure',
               'RestartSec=3',
               '',
@@ -656,6 +665,9 @@
             const prepHint = display === 'selkies'
               ? '# 前提：宿主机已预装 /opt/selkies、Xvfb 与浏览器依赖库（可用 BP_SELKIES_BIN 改指自定义路径）'
               : '# 前提：宿主机已预装 Xvnc / openbox 与 /usr/share/novnc（可用 BP_NOVNC_DIR 改指自定义目录）';
+            const nativeFlagLines = isHeadless
+              ? ['  --listen "" \\']
+              : (isDirect ? ['  --listen 127.0.0.1:17980 \\', `  --origin ${domain} \\`] : ['  --listen 127.0.0.1:17980 \\']);
             outEl.textContent = [
               `export BP_ROOT="${rootDir}"`,
               'mkdir -p "$BP_ROOT"/{bin,data,novnc,logs,tmp}',
@@ -670,8 +682,7 @@
               'BP_WAIT_DISPLAY_SOCKET=1 \\',
               'nohup "$BP_ROOT/bin/bp-node" serve \\',
               '  --dir "$BP_ROOT/data" \\',
-              '  --listen 127.0.0.1:17980 \\',
-              `  --origin ${nodeOrigin} \\`,
+              ...nativeFlagLines,
               '  --backend native > "$BP_ROOT/logs/bp-node.log" 2>&1 &',
               '',
               '# 等待 1 秒后执行一次性注册',
@@ -711,7 +722,7 @@
             'Type=simple',
             ...envLines,
             'Environment=BP_WAIT_DISPLAY_SOCKET=1',
-            `ExecStart=${binDir}/bp-node serve --dir ${dataDir} --listen 127.0.0.1:17980 --origin ${nodeOrigin} --backend native`,
+            `ExecStart=${binDir}/bp-node serve --dir ${dataDir} ${nativeServeFlags} --backend native`,
             'Restart=on-failure',
             'RestartSec=3',
             'LimitNOFILE=65536',
@@ -747,7 +758,7 @@
           `sudo install -d -m 755 "${binDir}" "${dataDir}"`,
           `curl -fsSL "${RELEASE_BASE}/bp-node-linux-\${ARCH}.tar.gz" | sudo tar -xz -C "${binDir}"`,
           `sudo "${binDir}/install-node.sh" --display ${display} --bin-dir "${binDir}"`,
-          `sudo sh -c '${launcherEnv} BP_WAIT_DISPLAY_SOCKET=1 nohup "${binDir}/bp-node" serve --dir "${dataDir}" --listen 127.0.0.1:17980 --origin ${nodeOrigin} --backend native > "${dataDir}/bp-node.log" 2>&1 &'`,
+          `sudo sh -c '${launcherEnv} BP_WAIT_DISPLAY_SOCKET=1 nohup "${binDir}/bp-node" serve --dir "${dataDir}" ${nativeServeFlags} --backend native > "${dataDir}/bp-node.log" 2>&1 &'`,
           `sleep 1 && sudo "${binDir}/bp-node" enroll --dir "${dataDir}" --name "${nodeName}" \\`,
           `  ${enrollTail}`
         ].join('\n');
@@ -766,8 +777,7 @@
           `    image: ${IMAGE_PREFIX}/bp-node:v3`,
           `    container_name: ${containerName}`,
           '    restart: unless-stopped',
-          '    ports:',
-          `      - "${portBind}"`,
+          ...dockerPortsYaml,
           '    volumes:',
           `      - ${dataDir}:/data`,
           '      - /var/run/docker.sock:/var/run/docker.sock',
@@ -780,10 +790,8 @@
           '      - serve',
           '      - --dir',
           '      - /data',
-          '      - --listen',
-          '      - 0.0.0.0:17980',
-          '      - --origin',
-          `      - ${nodeOrigin}`,
+          ...dockerListenYaml,
+          ...dockerOriginYaml,
           '      - --backend',
           '      - docker'
         ].join('\n');
@@ -800,9 +808,10 @@
         }
         return;
       }
+      const doodPortLine = isHeadless ? [] : [`  -p ${portBind} \\`];
       outEl.textContent = [
         `docker run -d --name ${containerName} --restart unless-stopped \\`,
-        `  -p ${portBind} \\`,
+        ...doodPortLine,
         `  -v ${dataDir}:/data \\`,
         '  -v /var/run/docker.sock:/var/run/docker.sock \\',
         `  -e BP_HOST_DATA_DIR=${dataDir} \\`,
@@ -810,7 +819,7 @@
         `  -e ${workerKey}=${workerImg} \\`,
         '  -e BP_WAIT_DISPLAY_SOCKET=1 \\',
         `  ${IMAGE_PREFIX}/bp-node:v3 \\`,
-        `  serve --dir /data --listen 0.0.0.0:17980 --origin ${nodeOrigin} --backend docker`,
+        `  serve --dir /data ${dockerServeFlags} --backend docker`,
         `docker exec ${containerName} bp-node enroll --dir /data --name "${nodeName}" \\`,
         `  ${enrollTail}`
       ].join('\n');

@@ -27,7 +27,10 @@
    - `bp-node:v3` 仅含纯 Go 静态二进制，挂载 `/var/run/docker.sock` 并配置 `BP_HOST_DATA_DIR`（宿主机真实数据目录）、`BP_DOCKER_RELAY_IMAGE=bp-relay:v3` 与 `BP_DOCKER_WORKER_IMAGE_XVNC` / `BP_DOCKER_WORKER_IMAGE_SELKIES`；节点启动时会自动检查并在后台预拉本机缺失的 `bp-relay`/`bp-worker` 镜像，创建容器若遇 `404` 亦会通过按镜像去重的单飞逻辑自动拉取后重试；管理中心「接入新节点向导」同步提供 `docker run` 命令与可直接下载的 `compose.yaml` 双 Tab 生成。
    - 每个实例创建专属 `internal: true` 隔离网段：双归属 `bp-relay` 同时接入 `bridge` 与内部网段（别名 `profile-relay:1080`），`bp-worker` 仅接入内部网段（禁特权、`CapDrop: NET_ADMIN/NET_RAW`、`no-new-privileges:true`、只读挂载 `/engines`、共享 `/run/bp-display/view.sock`、绝不挂载 `docker.sock` 与含代理凭据的 `controlDir`），提供 **Tier 1 内核级网络防漏**及 `bp-node` 升级热认领能力。
 3. **Docker All-in-One 单容器（`v3/Dockerfile.node-aio`）**：免挂 `docker.sock`（建议 `--shm-size=1g`），按需选用 `v3-xvnc` 或 `v3-selkies`，适用于受限容器云、NAS 及个人 Mac / Windows（OrbStack / Docker Desktop / WSL2）一键启动。
-4. **看屏访问路径（默认中心转发 + 可选节点直连）**：默认全集群仅需为 `bp-center` 配置唯一 HTTPS 域名，边缘节点无需域名与公网 Web 端口即可经主动 `mTLS (:29900)` 反向通道由中心统一转发看屏；若跨洲远端节点需更低桌面延迟，可在中心「节点管理 → 看屏设置」选配该节点的独立 HTTPS 域名实现免密单次票据直连。
+4. **单机与多机统一拓扑及看屏路径（默认中心转发 + 免重启节点直连）**：
+   - 无论单机还是多机集群，均按统一架构分别运行 `bp-center`（唯一控制台）与 `bp-node`（无头执行节点）；单机部署（Docker / 原生 Root / 原生非 Root）直接在同机运行两者并经回环端口接入（如 `127.0.0.1:29900`）。
+   - 全集群默认仅需为 `bp-center` 配置唯一 HTTPS 域名，边缘节点无需域名与公网 Web 端口即可经主动 `mTLS (:29900)` 反向通道由中心统一转发看屏；`bp-node serve` 默认仅绑定本机回环 `127.0.0.1:17980`（仅处理 `/view/center-handoff` 与 `/view/<id>/*`，单节点单端口单域名复用给全部浏览器实例），也支持 `--listen ""` 彻底关闭入站监听。
+   - 若跨洲远端节点需更低桌面延迟，在宿主机配置 HTTPS 反代指向 `127.0.0.1:17980` 并在中心「节点管理 → 配置」保存该直连域名即可：中心经反向 `mTLS` 实时推送 `DirectOrigin` 并由心跳兜底收敛，**无需重启 `bp-node` 也不中断运行中浏览器**（清空域名即立即热回退至中心转发）。
 
 ---
 

@@ -468,23 +468,6 @@ func (s *CenterStore) ValidateMCPToken(token string) (LocalToken, error) {
 	return LocalToken{ID: id, Scopes: scopes}, nil
 }
 
-func (s *CenterStore) ListMCPTokens() ([]LocalTokenRecord, error) {
-	rows, err := s.db.Query("SELECT token_hash, scopes_json, revoked_at FROM mcp_tokens ORDER BY token_hash")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var records []LocalTokenRecord
-	for rows.Next() {
-		var record LocalTokenRecord
-		if err := rows.Scan(&record.TokenHash, &record.Scopes, &record.RevokedAt); err != nil {
-			return nil, err
-		}
-		records = append(records, record)
-	}
-	return records, rows.Err()
-}
-
 func (s *CenterStore) RevokeMCPTokenByPrefix(prefix string, revokedAt int64) error {
 	result, err := s.db.Exec("UPDATE mcp_tokens SET revoked_at=? WHERE token_hash LIKE ?", revokedAt, prefix+"%")
 	if err != nil {

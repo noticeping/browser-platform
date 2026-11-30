@@ -234,27 +234,6 @@ func TestHostOriginAndConcurrentAutomationLease(t *testing.T) {
 	}
 }
 
-func TestNodeTokenValidatorScopesAndRevocation(t *testing.T) {
-	store, err := sqlstore.OpenNodeStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	if err := store.SaveLocalToken("bpnode1.local-token", `{"browser_ids":["browser-a"]}`); err != nil {
-		t.Fatal(err)
-	}
-	claims, err := (NodeTokenValidator{Store: store}).ValidateBearer("bpnode1.local-token")
-	if err != nil || claims.ID == "" || !scopeAllows(claims.Scopes, "browser-a") {
-		t.Fatalf("node token did not validate: %#v %v", claims, err)
-	}
-	if err := store.RevokeLocalToken("bpnode1.local-token", time.Now().Unix()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := (NodeTokenValidator{Store: store}).ValidateBearer("bpnode1.local-token"); err == nil {
-		t.Fatal("revoked node token was accepted")
-	}
-}
-
 func newTestServer(t *testing.T, target *testTarget) (*httptest.Server, *Server, *sqlstore.NodeStore) {
 	t.Helper()
 	store, err := sqlstore.OpenNodeStore(t.TempDir())

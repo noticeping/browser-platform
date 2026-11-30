@@ -125,6 +125,15 @@ func TestCenterSyncReusesClientAndSendsChangedSnapshots(t *testing.T) {
 			http.Error(w, "bad heartbeat", http.StatusBadRequest)
 			return
 		}
+		var capabilities map[string]json.RawMessage
+		if err := json.Unmarshal(request["capabilities"], &capabilities); err != nil {
+			http.Error(w, "bad capabilities", http.StatusBadRequest)
+			return
+		}
+		if _, exists := capabilities["panel_origin"]; exists {
+			http.Error(w, "node panel origin should not be announced", http.StatusBadRequest)
+			return
+		}
 		var browserReports []map[string]json.RawMessage
 		if err := json.Unmarshal(request["browsers"], &browserReports); err != nil {
 			http.Error(w, "bad browser reports", http.StatusBadRequest)
@@ -176,7 +185,7 @@ func TestCenterSyncReusesClientAndSendsChangedSnapshots(t *testing.T) {
 	enrollmentPollInterval = time.Hour
 	t.Cleanup(func() { enrollmentPollInterval = previousPollInterval })
 	nodeServer, err := New(Config{Dir: nodeDir, PanelOrigin: "http://127.0.0.1", Backend: "native", Store: store,
-		AdminPassword: "sync-test-password", RecoveryPassphrase: "sync test recovery passphrase"})
+		RecoveryPassphrase: "sync test recovery passphrase"})
 	if err != nil {
 		store.Close()
 		t.Fatal(err)
@@ -322,6 +331,8 @@ func TestCenterSyncHotEnrollsWithoutRestart(t *testing.T) {
 
 	heartbeatReceived := make(chan struct{}, 1)
 	tunnelReceived := make(chan struct{}, 1)
+	directOriginMu := sync.Mutex{}
+	directOrigin := "https://direct.example"
 	center := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if len(r.TLS.PeerCertificates) == 0 {
 			http.Error(w, "client certificate required", http.StatusUnauthorized)
@@ -333,7 +344,10 @@ func TestCenterSyncHotEnrollsWithoutRestart(t *testing.T) {
 			default:
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(centerHeartbeatResponse{})
+			directOriginMu.Lock()
+			heartbeatOrigin := directOrigin
+			directOriginMu.Unlock()
+			_ = json.NewEncoder(w).Encode(centerHeartbeatResponse{DirectOrigin: &heartbeatOrigin})
 			return
 		}
 		if r.URL.Path != "/api/v3/nodes/hot-node/tunnel" {
@@ -378,7 +392,7 @@ func TestCenterSyncHotEnrollsWithoutRestart(t *testing.T) {
 	enrollmentPollInterval = 20 * time.Millisecond
 	t.Cleanup(func() { enrollmentPollInterval = previousPollInterval })
 	nodeServer, err := New(Config{Dir: nodeDir, PanelOrigin: "http://127.0.0.1", Backend: "native", Store: store,
-		AdminPassword: "hot-enroll-password", RecoveryPassphrase: "hot enroll recovery passphrase"})
+		RecoveryPassphrase: "hot enroll recovery passphrase"})
 	if err != nil {
 		store.Close()
 		t.Fatal(err)
@@ -412,7 +426,67 @@ func TestCenterSyncHotEnrollsWithoutRestart(t *testing.T) {
 			t.Fatal("hot enrollment did not start heartbeat and mTLS tunnel")
 		}
 	}
+	waitForDirectOrigin := func(server *Server, persisted, effective string) bool {
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			stored, err := server.store.GetSetting("direct_origin")
+			if err == nil && stored == persisted && server.display.AllowedOrigin() == effective {
+				return true
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		return false
+	}
+	if !waitForDirectOrigin(nodeServer, "https://direct.example", "https://direct.example") {
+		t.Fatal("hot enrollment did not apply the center direct origin")
+	}
 	if err := nodeServer.Close(); err != nil {
 		t.Fatalf("close hot-enrolled node: %v", err)
+	}
+
+	directOriginMu.Lock()
+	directOrigin = "https://offline-change.example"
+	directOriginMu.Unlock()
+	store, err = sqlstore.OpenNodeStore(nodeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodeServer, err = New(Config{Dir: nodeDir, PanelOrigin: "http://127.0.0.1", Backend: "native", Store: store,
+		RecoveryPassphrase: "hot enroll recovery passphrase"})
+	if err != nil {
+		store.Close()
+		t.Fatal(err)
+	}
+	defer nodeServer.Close()
+	if !waitForDirectOrigin(nodeServer, "https://offline-change.example", "https://offline-change.example") {
+		t.Fatal("node reconnect did not persist the center's offline direct-origin change")
+	}
+	if err := nodeServer.Close(); err != nil {
+		t.Fatalf("close node after direct-origin synchronization: %v", err)
+	}
+	store, err = sqlstore.OpenNodeStore(nodeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodeServer, err = New(Config{Dir: nodeDir, PanelOrigin: "http://127.0.0.1", Backend: "native", Store: store,
+		RecoveryPassphrase: "hot enroll recovery passphrase"})
+	if err != nil {
+		store.Close()
+		t.Fatal(err)
+	}
+	defer nodeServer.Close()
+	if persistedOrigin, err := store.GetSetting("direct_origin"); err != nil || persistedOrigin != "https://offline-change.example" ||
+		nodeServer.display.AllowedOrigin() != "https://offline-change.example" {
+		t.Fatalf("restarted direct origin = %q, %q, %v", persistedOrigin, nodeServer.display.AllowedOrigin(), err)
+	}
+
+	directOriginMu.Lock()
+	directOrigin = ""
+	directOriginMu.Unlock()
+	if err := nodeServer.syncCenterOnce(); err != nil {
+		t.Fatal(err)
+	}
+	if !waitForDirectOrigin(nodeServer, "", "http://127.0.0.1") {
+		t.Fatal("empty center direct origin did not clear node state and restore its default")
 	}
 }

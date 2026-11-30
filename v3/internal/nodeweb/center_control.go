@@ -97,6 +97,24 @@ func (s *Server) internalTunnelHandler() http.Handler {
 		case "/_center/policies/defaults":
 			s.centerBrowserDefaults(w, r)
 			return
+		case "/_center/direct-origin":
+			if r.Method != http.MethodPost {
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			var request struct {
+				DirectOrigin *string `json:"direct_origin"`
+			}
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&request); err != nil || request.DirectOrigin == nil {
+				http.Error(w, "invalid direct origin request", http.StatusBadRequest)
+				return
+			}
+			if err := s.applyDirectOrigin(*request.DirectOrigin); err != nil {
+				http.Error(w, "invalid direct origin", http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
 		}
 		if r.URL.Path == "/_center/proxies/test" && r.Method == http.MethodPost {
 			s.centerTestProxy(w, r)
@@ -174,6 +192,22 @@ func (s *Server) internalTunnelHandler() http.Handler {
 			http.NotFound(w, r)
 		}
 	})
+}
+
+func (s *Server) applyDirectOrigin(raw string) error {
+	s.directOriginMu.Lock()
+	defer s.directOriginMu.Unlock()
+	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
+	if raw == "" {
+		if err := s.store.SetSetting("direct_origin", ""); err != nil {
+			return err
+		}
+		return s.display.SetAllowedOrigin(s.defaultOrigin)
+	}
+	if err := s.display.SetAllowedOrigin(raw); err != nil {
+		return err
+	}
+	return s.store.SetSetting("direct_origin", raw)
 }
 
 func (s *Server) centerStartEngineInstall(w http.ResponseWriter, r *http.Request) {

@@ -1,9 +1,7 @@
 package sqlstore
 
 import (
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -28,19 +26,16 @@ func TestNodeSealStateMachineAndSecrets(t *testing.T) {
 	if err := store.CreateBrowser("browser-a", 3); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SaveLocalProxy("proxy-a", "proxy", "http://127.0.0.1:8000", "user", "proxy-password"); err != nil {
-		t.Fatal(err)
-	}
-	var encrypted []byte
-	if err := store.db.QueryRow("SELECT password_cipher FROM local_proxies WHERE proxy_id='proxy-a'").Scan(&encrypted); err != nil {
+	encrypted, err := store.SealSecret("proxy-password")
+	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(encrypted), "proxy-password") {
-		t.Fatal("proxy password was stored in plaintext")
+		t.Fatal("sealed secret contains plaintext")
 	}
-	password, err := store.LoadLocalProxy("proxy-a")
+	password, err := store.OpenSecret(encrypted)
 	if err != nil || password != "proxy-password" {
-		t.Fatalf("decrypted proxy password = %q, %v", password, err)
+		t.Fatalf("opened secret = %q, %v", password, err)
 	}
 	if err := store.SaveS3SecretKey("s3-secret"); err != nil {
 		t.Fatal(err)
@@ -51,6 +46,10 @@ func TestNodeSealStateMachineAndSecrets(t *testing.T) {
 	}
 	if strings.Contains(string(encryptedS3), "s3-secret") {
 		t.Fatal("S3 secret was stored in plaintext")
+	}
+	secret, err := store.LoadS3SecretKey()
+	if err != nil || secret != "s3-secret" {
+		t.Fatalf("loaded S3 secret = %q, %v", secret, err)
 	}
 	if err := store.MarkStart("browser-a"); err != nil {
 		t.Fatal(err)
@@ -101,16 +100,13 @@ func TestNodeSealStateMachineAndSecrets(t *testing.T) {
 	}); !errors.Is(err, ErrFenced) {
 		t.Fatalf("fenced config update error = %v", err)
 	}
-	if err := store.SaveLocalToken("bpnode1.token-value", `{"browser":"read"}`); err != nil {
+	var localTables int
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM sqlite_schema
+		WHERE type='table' AND name IN ('local_templates', 'local_proxies', 'local_tokens')`).Scan(&localTables); err != nil {
 		t.Fatal(err)
 	}
-	var tokenHash, scopes string
-	if err := store.db.QueryRow("SELECT token_hash, scopes_json FROM local_tokens").Scan(&tokenHash, &scopes); err != nil {
-		t.Fatal(err)
-	}
-	wantHash := sha256.Sum256([]byte("bpnode1.token-value"))
-	if tokenHash != hex.EncodeToString(wantHash[:]) || scopes != `{"browser":"read"}` {
-		t.Fatalf("stored token metadata = %q, %q", tokenHash, scopes)
+	if localTables != 0 {
+		t.Fatalf("removed table count = %d, want 0", localTables)
 	}
 }
 

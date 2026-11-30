@@ -11,7 +11,7 @@ import (
 func TestShellLoginHandoffAndAssets(t *testing.T) {
 	rec := httptest.NewRecorder()
 	err := RenderShell(rec, http.StatusOK, Shell{
-		RoleTitle: "自治节点工作台",
+		RoleTitle: "多节点管理中心",
 		Palette:   "emerald",
 		Theme:     "dark",
 		ActiveNav: "browsers",
@@ -20,14 +20,14 @@ func TestShellLoginHandoffAndAssets(t *testing.T) {
 			Title: "工作空间",
 			Items: []NavItem{{Key: "browsers", Label: "浏览器管理", Href: "/", Icon: "browser"}},
 		}},
-		Stats:    []StatCard{{Label: "实例数", Value: "3", Sub: "本地管理", Icon: "browser"}},
+		Stats:    []StatCard{{Label: "实例数", Value: "3", Sub: "跨节点受管环境", Icon: "browser"}},
 		BodyHTML: template.HTML(`<section class="panel"><div class="panel-body">ready</div></section>`),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	body := rec.Body.String()
-	if !strings.Contains(body, `data-palette="emerald"`) || !strings.Contains(body, `data-theme="dark"`) || !strings.Contains(body, "自治节点工作台") {
+	if !strings.Contains(body, `data-palette="emerald"`) || !strings.Contains(body, `data-theme="dark"`) || !strings.Contains(body, "多节点管理中心") {
 		t.Fatalf("unexpected shell output: %s", body)
 	}
 
@@ -41,7 +41,7 @@ func TestShellLoginHandoffAndAssets(t *testing.T) {
 
 	loginRec := httptest.NewRecorder()
 	if err := RenderLogin(loginRec, http.StatusOK, LoginView{
-		RoleTitle: "自治节点工作台",
+		RoleTitle: "多节点管理中心",
 		PageTitle: "欢迎登录",
 		Subtitle:  "请输入管理员密码",
 		Palette:   "claude",

@@ -454,7 +454,6 @@ func (s *Server) nodeSummary(node sqlstore.CenterNodeRecord, browserCount int) N
 	var capabilities struct {
 		Backend          string   `json:"backend"`
 		Tier             string   `json:"tier"`
-		PanelOrigin      string   `json:"panel_origin"`
 		GOOS             string   `json:"goos"`
 		GOARCH           string   `json:"goarch"`
 		RemoteIP         string   `json:"remote_ip"`
@@ -540,9 +539,6 @@ func (s *Server) nodeSummary(node sqlstore.CenterNodeRecord, browserCount int) N
 		"最近心跳：" + freshness,
 		"看屏策略：" + viewModeLabel,
 		fmt.Sprintf("心跳：%ds（%s）", effectiveHeartbeatSeconds, heartbeatSource),
-	}
-	if capabilities.PanelOrigin != "" {
-		contactLines = append(contactLines, "节点面板："+capabilities.PanelOrigin)
 	}
 	capsMeta, _ := json.Marshal(struct {
 		Engines []NodeEnginePill `json:"engines"`

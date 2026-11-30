@@ -1,15 +1,14 @@
 # Browser Platform v3.0 — 单容器一体包节点 (AIO · Tier 2 · 免 docker.sock)
 #
-# 快速启动：
+# 本节点为纯执行 Agent（无独立管理面板），统一由 bp-center 纳管；
+# 默认仅在本机回环映射 17980 端口（供后续免重启热切节点直连看屏；如纯中心转发且需零监听，可删 ports 并将 --listen 设为 ""）。
+#
+# 启动与接入管理中心：
 #   # Xvnc（默认）
 #   docker compose -f compose.node-aio.yaml up -d
 #   # Selkies（WebCodecs 高清 + 音频）
-#   BP_DISPLAY=selkies docker compose -f compose.node-aio.yaml up -d
+#   # BP_DISPLAY=selkies docker compose -f compose.node-aio.yaml up -d
 #
-# 单机自治模式查看首次初始密码：
-#   docker compose -f compose.node-aio.yaml logs bp-node | grep -i "Initial node administrator password"
-#
-# 如需接入管理中心：
 #   docker compose -f compose.node-aio.yaml exec bp-node bp-node enroll \
 #     --dir /data --name edge-aio-01 \
 #     --center https://center.example.com \
@@ -31,8 +30,6 @@ services:
       - --dir
       - /data
       - --listen
-      - 0.0.0.0:17980
-      - --origin
-      - ${BP_NODE_ORIGIN:-http://127.0.0.1:17980}
+      - ${BP_NODE_LISTEN:-0.0.0.0:17980}
       - --backend
       - native

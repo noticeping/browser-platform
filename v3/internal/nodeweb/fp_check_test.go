@@ -132,8 +132,7 @@ func TestRunFingerprintProbeFallsBackToObserveHeaders(t *testing.T) {
 }
 
 func TestFingerprintCheckEndpointCachesDeterministicReport(t *testing.T) {
-	node, _ := startTestNode(t, t.TempDir())
-	defer node.Close()
+	node := startTestNode(t)
 	if err := node.store.CreateBrowser("browser-fp5", 1); err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +158,7 @@ func TestFingerprintCheckEndpointCachesDeterministicReport(t *testing.T) {
 	}{Observed: &observed})
 	request := httptest.NewRequest(http.MethodPost, "/_center/browsers/browser-fp5/fingerprint-check", strings.NewReader(string(body)))
 	recorder := httptest.NewRecorder()
-	node.server.centerFingerprintCheck(recorder, request, "browser-fp5")
+	node.centerFingerprintCheck(recorder, request, "browser-fp5")
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("fingerprint check returned %d: %s", recorder.Code, recorder.Body.String())
 	}
@@ -171,7 +170,7 @@ func TestFingerprintCheckEndpointCachesDeterministicReport(t *testing.T) {
 		t.Fatalf("expanded fingerprint report = %#v", report)
 	}
 	getRecorder := httptest.NewRecorder()
-	node.server.centerFingerprintCheck(getRecorder, httptest.NewRequest(http.MethodGet, "/_center/browsers/browser-fp5/fingerprint-check", nil), "browser-fp5")
+	node.centerFingerprintCheck(getRecorder, httptest.NewRequest(http.MethodGet, "/_center/browsers/browser-fp5/fingerprint-check", nil), "browser-fp5")
 	if getRecorder.Code != http.StatusOK || !strings.Contains(getRecorder.Body.String(), `"fingerprint_config"`) ||
 		!strings.Contains(getRecorder.Body.String(), `"browser_id":"browser-fp5"`) {
 		t.Fatalf("cached fingerprint GET = %d: %s", getRecorder.Code, getRecorder.Body.String())

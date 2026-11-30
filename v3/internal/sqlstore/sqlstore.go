@@ -306,11 +306,6 @@ CREATE TABLE IF NOT EXISTS pinned_snapshots (
 	browser_id TEXT, state_seq INTEGER, note TEXT, created_at INTEGER,
 	PRIMARY KEY(browser_id, state_seq)
 );
-CREATE TABLE IF NOT EXISTS local_templates (template_id TEXT PRIMARY KEY, name TEXT, config_json TEXT, updated_at INTEGER);
-CREATE TABLE IF NOT EXISTS local_proxies (
-	proxy_id TEXT PRIMARY KEY, name TEXT, server TEXT, username TEXT, password_cipher BLOB, updated_at INTEGER
-);
-CREATE TABLE IF NOT EXISTS local_tokens (token_hash TEXT PRIMARY KEY, scopes_json TEXT, revoked_at INTEGER);
 CREATE TABLE IF NOT EXISTS automation_leases (browser_id TEXT PRIMARY KEY, holder TEXT, token_id TEXT, expires_at INTEGER);
 CREATE TABLE IF NOT EXISTS cred_tickets (
 	ticket_id TEXT PRIMARY KEY, session_id TEXT, browser_id TEXT, origin_domain TEXT, expires_at INTEGER, consumed INTEGER DEFAULT 0

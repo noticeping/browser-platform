@@ -80,6 +80,7 @@ type heartbeatResponse struct {
 	PendingBrowsers          []centerDispatchedBrowser `json:"pending_browsers"`
 	PendingCert              *pendingCertificate       `json:"pending_cert"`
 	CenterVaultPub           string                    `json:"center_vault_pub_hex,omitempty"`
+	DirectOrigin             *string                   `json:"direct_origin,omitempty"`
 	HeartbeatIntervalSeconds int                       `json:"heartbeat_interval_seconds,omitempty"`
 	NeedSnapshots            []string                  `json:"need_snapshots,omitempty"`
 }
@@ -213,7 +214,14 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request, nodeID 
 			return
 		}
 	}
+	settings, err := s.NodeDirectConfig(nodeID)
+	if err != nil {
+		http.Error(w, "node settings unavailable", http.StatusInternalServerError)
+		return
+	}
+	directOrigin := settings.DirectOrigin
 	response := heartbeatResponse{FencedBrowsers: fencedBrowsers, CenterVaultPub: hex.EncodeToString(s.vaultKey.PublicKey),
+		DirectOrigin:             &directOrigin,
 		HeartbeatIntervalSeconds: effectiveInterval, NeedSnapshots: needSnapshots}
 	reports := make(map[string]bool, len(request.Browsers))
 	for _, report := range request.Browsers {

@@ -840,7 +840,10 @@ func (s *Server) SaveNodeSettings(nodeID, directOrigin string, preferDirect bool
 	}
 	if directOrigin != "" {
 		parsed, err := url.Parse(directOrigin)
-		if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		if err != nil || (!strings.EqualFold(parsed.Scheme, "http") && !strings.EqualFold(parsed.Scheme, "https")) ||
+			parsed.Host == "" || parsed.Hostname() == "" || parsed.User != nil || parsed.Opaque != "" ||
+			parsed.Path != "" || parsed.RawPath != "" || parsed.RawQuery != "" || parsed.ForceQuery ||
+			parsed.Fragment != "" || strings.Contains(directOrigin, "#") {
 			return errors.New("invalid direct origin")
 		}
 	}
@@ -871,6 +874,20 @@ func (s *Server) SaveNodeSettings(nodeID, directOrigin string, preferDirect bool
 	response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return errors.New("node browser defaults sync failed")
+	}
+	directOriginJSON, err := json.Marshal(struct {
+		DirectOrigin string `json:"direct_origin"`
+	}{DirectOrigin: directOrigin})
+	if err != nil {
+		return err
+	}
+	response, err = s.nodeTunnelRequest(context.Background(), nodeID, http.MethodPost, "/_center/direct-origin", bytes.NewReader(directOriginJSON), jsonHeader())
+	if err != nil {
+		return err
+	}
+	response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return errors.New("node direct origin sync failed")
 	}
 	return nil
 }

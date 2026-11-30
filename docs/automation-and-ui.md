@@ -1,15 +1,15 @@
 # 统一控制台信息架构、双模式看屏鉴权与 MCP 自动化
 
-## 一、共享 `uikit` 与中心/节点分工
+## 一、统一中心控制台与 `uikit` 视觉规范
 
-中心面板（`center`）与节点面板（`nodeweb`）共用 `v3/internal/uikit` 设计令牌（`ocean` / `claude` / `emerald` / `twilight` 四套色板 × 浅色/深色模式、服务端零闪烁注入、`⌘K` 快速跳转及桌面/窄屏自适应）：
+系统收敛为「`bp-center` 唯一 Web 控制台 + `bp-node` 无头执行节点」架构；管理界面基于 `v3/internal/uikit` 设计令牌（`ocean` / `claude` / `emerald` / `twilight` 四套色板 × 浅色/深色模式、服务端零闪烁注入、`⌘K` 快速跳转及桌面/窄屏自适应）：
 
-1. **多节点管理中心（`bp-center`，日常唯一主入口）**：
-   - **工作空间**：`浏览器管理`（`/`，展示节点归属、运行态、人机协同徽章、引擎/会话模式、地区/OS/分辨率、代理与内存磁盘占用；支持多选批量启停/清缓存/调标签/换网、行内一键 **`[打开]`**、`?clone=<id>` 克隆与 `⋯` 悬浮菜单；详情页 `/browsers/<id>` 设有「实例概览」「编辑配置」「已登录账号」「指纹与自检」「人机协同」「运行策略」「快照与回滚」「跨机搬家与灾备」8 个标签页） · `节点管理`（`/nodes`，查看实时 `mTLS` 通道、宿主机内存/磁盘/IP/证书到期、实际可用显示驱动、引擎管理 `/nodes/<id>/engines` 含「在线一键安装（4 阶段实时进度、SHA-256 校验与自定义下载源/代理）/ 手动登记本地目录」双子 Tab、默认中心转发或可选节点直连域名及独立接入向导 `/nodes/enroll`：3 形态卡片 × 2 驱动分段、宿主机原生显式区分非 Root 单目录与原生 Root 自定义安装/数据目录、支持一键下载 `compose.yaml` 与 `bp-node.service`，低频直连与换绑项折叠收纳）；
+1. **多节点管理中心（`bp-center`，唯一管理入口）**：
+   - **工作空间**：`浏览器管理`（`/`，展示节点归属、运行态、人机协同徽章、引擎/会话模式、地区/OS/分辨率、代理与内存磁盘占用；支持多选批量启停/清缓存/调标签/换网、行内一键 **`[打开]`**、`?clone=<id>` 克隆与 `⋯` 悬浮菜单；详情页 `/browsers/<id>` 设有「实例概览」「编辑配置」「已登录账号」「指纹与自检」「人机协同」「运行策略」「快照与回滚」「跨机搬家与灾备」8 个标签页） · `节点管理`（`/nodes`，查看实时 `mTLS` 通道、宿主机内存/磁盘/IP/证书到期、实际可用显示驱动、引擎管理 `/nodes/<id>/engines` 含「在线一键安装（4 阶段实时进度、SHA-256 校验与自定义下载源/代理）/ 手动登记本地目录」双子 Tab、默认中心转发或免重启热同步节点直连域名及独立接入向导 `/nodes/enroll`：3 形态卡片 × 2 驱动分段、宿主机原生显式区分非 Root 单目录与原生 Root 自定义安装/数据目录、支持一键下载 `compose.yaml` 与 `bp-node.service`，高级网络项支持默认中心转发回环监听 / `--listen ""` 纯零端口 / 预配直连三档切换）；
    - **配置与安全**：`指纹模板`（`/fingerprints`，自定义全局模板、自定义地区、自定义屏幕 3 标签） · `指纹健康总览`（`/fingerprints/health`，跨节点引擎版本对齐、GeoIP 地区漂移与批量 FP5 体检） · `网络代理`（`/proxies`，结构化 `AES-256-GCM` 代理池、Resin 粘性账号模式、多节点实测巡检、纯 Go 离线 GeoIP MMDB 核验与引用浏览器展示） · `令牌管理`（`/tokens`，统一管理手动 `bpai1.*` 令牌与 OAuth 2.0 PKCE `bpoa1.*` 授权，支持全部/单实例/多选/标签 4 种作用域、到期日与 `allow_credential_fill` 权限开关） · `MCP 调用审计`（`/audit/mcp`，KPI 统计、P95 耗时与失败过滤）；
    - **运维与管理**：`环境迁移`（`/migrations`） · `操作记录`（`/commands`） · `管理员设置`（`/settings`，分设「界面外观」「登录与安全（含 TOTP 2FA 与审计）」「修改密码」「数据备份与胶囊恢复」「浏览器策略」「凭据服务（Vaultwarden `cred-broker`）」6 个标签）。
-2. **自治节点工作台（`bp-node`，单机免中心部署 / 中心离线应急兜底）**：
-   - 日常接入中心后无需登录节点面板；单机独立部署或中心维护断网时，仍可直连节点工作台完成启停看屏、拖入 `.bpbundle` 主口令盲恢复、引擎登记与 S3 备份配置。
+2. **无头执行节点（`bp-node`）**：
+   - 不提供独立 Web 管理面板、登录口令与外部 `/mcp`；其 HTTP 监听端口（默认 `127.0.0.1:17980`，可设 `--listen ""` 关闭）仅暴露 `/view/center-handoff` 与 `/view/<browser_id>/*` 两条看屏路由，其余路径一律返回 `404`。单机部署与异地盲恢复均通过同机或新装 `bp-center` 控制台统一完成。
 
 ---
 
@@ -21,17 +21,17 @@
    - 每个运行实例挂载独立 `0700` 运行目录与 `0600` `view.sock`；两种驱动完全正交于 `native` / `aio` / `docker` 运行形态，节点心跳按实际配置动态上报 `display_drivers`，中心创建/编辑弹窗按所选节点自动过滤引擎与显示驱动，跨节点迁移前自动校验目标引擎并在目标节点驱动不同时自动适配显示驱动。
 2. **双看屏路径 + 统一双悬浮窗注入（`v3/internal/viewwidget`）**：
    - **默认中心转发（`/view/<id>/`）**：`bp-center` 校验管理员会话与同源 `Origin`，经反向 `mTLS` 通道直通节点看屏，根 HTML 剥离 `If-None-Match`/`If-Modified-Since` 并强制 `Cache-Control: no-store`，确保切换显示驱动后立即加载新前端且每次注入统一双悬浮窗；登出或停机/迁移即时掐断活跃连接。
-   - **可选节点直连（`/view/center-handoff`）**：中心 CA `Ed25519` 私钥签发一次性 45s 票据（内嵌 30 分钟作用域限定 `bpcred1.*` 凭据令牌与 `center_origin`），节点验签换取 `bp_viewer` Cookie 后直连看屏，同样注入完全一致的双悬浮窗。
+   - **可选节点直连（`/view/center-handoff`，单端口单域名复用 + 免重启热同步）**：单台节点仅需 1 个本地监听端口（默认 `127.0.0.1:17980`）与 1 个前置 HTTPS 域名，按路径 `/view/<browser_id>/*` 复用给该节点全部运行实例；管理员在中心保存或清空节点 `direct_origin` 时，中心立即经反向 `mTLS` 推送 `POST /_center/direct-origin`（离线节点由心跳补齐），节点原子热更新 `displayauth.AllowedOrigin`、`Cookie.Secure` 并持久化至 `node.db:kv_settings`，**全程无需重启 `bp-node` 也不中断运行中浏览器**；打开看屏时中心 CA `Ed25519` 私钥签发一次性 45s 票据（内嵌 30 分钟作用域限定 `bpcred1.*` 凭据令牌与 `center_origin`），节点验签换取 `bp_viewer` Cookie 后直连看屏，同样注入完全一致的双悬浮窗。
    - **双悬浮窗（Shadow DOM 隔离，VNC 与 Selkies 像素级一致）**：① 右上角可拖拽、默认最小化为纯图标胶囊的「人机协同 / 轮次控制悬浮条」（展开为单行紧凑形态，AI 请求接管时自动展开，按需显隐接管/交回 AI/中止 AI 与只读观察护盾，`account_round` 快捷切轮/收轮）；② 右下角可拖拽纯图标圆形「账号凭据 / 2FA 快捷悬浮按钮」（点开卡片后一键复制绑定账号、实时解析 Vaultwarden 密码与动态 TOTP，节点零明文落盘）。
 
 ---
 
-## 三、双入口 `/mcp`（26 工具）、OAuth 2.0 PKCE 与 `cred-broker`
+## 三、统一中心 `/mcp`（26 工具）、OAuth 2.0 PKCE 与 `cred-broker`
 
-1. **标准 Streamable HTTP `/mcp`（节点 22 工具 + 中心 4 编排工具 = 26 工具）**：
-   - **中心全局路由（推荐）**：`https://<center-domain>/mcp`，同时支持手动 `bpai1.*` 令牌与标准 OAuth 2.0 PKCE S256（`/.well-known/oauth-protected-resource/mcp` + `/.well-known/oauth-authorization-server` + `/oauth/authorize` + `/oauth/token`）签发的 `bpoa1.*` 访问令牌；
+1. **标准 Streamable HTTP `/mcp`（中心 4 编排工具 + 转发节点 22 执行工具 = 26 工具）**：
+   - **唯一对外入口**：`https://<center-domain>/mcp`，同时支持手动 `bpai1.*` 令牌与标准 OAuth 2.0 PKCE S256（`/.well-known/oauth-protected-resource/mcp` + `/.well-known/oauth-authorization-server` + `/oauth/authorize` + `/oauth/token`）签发的 `bpoa1.*` 访问令牌；节点不暴露外部 `/mcp`，仅经反向 `mTLS` 隧道内部端点 `/_center/mcp`（校验每隧道随机 `tunnelToken`）执行中心鉴权通过后的工具调用；
    - **完整工具集**：覆盖实例生命周期（`browser_list/start/stop/status`）、代理轮次（`proxy_round_switch`）、原生 Linux X11 视觉键鼠操控（`screenshot/click/double_click/move/drag/type_text/press_key/scroll/navigate/wait_stable/clipboard_get/clipboard_set/batch_actions`）、人机协同交接（`request_human_handoff/wait_for_human/end_operation`，人工接管态自动阻断 AI 视觉输入并抑制空闲自停）及中心编排工具（`open_account_round/close_account_round/list_browser_accounts/fill_credential`）；
-   - **防 DNS Rebinding 与安全审计**：强制校验有效 `Bearer` 令牌与规范化 `Host` 白名单，所有工具调用耗时与成败记入 `/audit/mcp`，两路入口在节点汇聚于同一 SQLite 实例级操作互斥锁（吊销即时中断）。
+   - **防 DNS Rebinding 与安全审计**：强制校验有效 `Bearer` 令牌与规范化 `Host` 白名单，所有工具调用耗时与成败记入 `/audit/mcp`，并在节点侧通过 `node.db:automation_leases` 保持实例级操作互斥（令牌吊销即时生效）。
 2. **`cred-broker.service` 实时集成与零明文 AI 填表**：
    - `bp-center` 通过本机 Unix Socket（`/run/cred-broker/broker.sock`）直连 `cred-broker.service` 同步与解析 Vaultwarden 凭据，边缘 `bp-node` 永不保存 Vaultwarden 主密钥或服务 Token；
    - AI 调用 `fill_credential` 必须持有显式开启 `allow_credential_fill` 的令牌且目标条目已绑定至该浏览器或其 `account_pool_folder`；中心解析密文后经 `mTLS` 隧道直发节点 `/_center/browsers/<id>/type-secret` 键入目标焦点并清零内存，**仅向 AI 返回 `"credential filled"`，严禁返回任何密码或 2FA 明文**。

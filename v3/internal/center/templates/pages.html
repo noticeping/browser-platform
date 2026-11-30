@@ -1240,7 +1240,7 @@
                   <label>可选节点独立直连域名（留空则仅使用中心转发）
                     <input type="url" name="direct_origin" value="{{.DirectOrigin}}" placeholder="例如：https://node01.example.com">
                   </label>
-                  <p class="field-help">填写后，中心签发 45 秒一次性 Ed25519 免密票据直连该节点看屏，全程无需登录节点面板。</p>
+                  <p class="field-help">保存后立即经反向 mTLS 通道热同步至在线节点（免重启 <code>bp-node</code>，不中断运行中浏览器；离线节点重连心跳自动补齐）。宿主机反代指向本机 <code>17980</code> 端口后，中心签发 45 秒一次性 Ed25519 票据免密直连看屏。</p>
                   <label class="check-label">
                     <input type="checkbox" name="prefer_direct" value="1" {{if .PreferDirect}}checked{{end}}>
                     <span>点击主列表「打开」时默认优先走此节点直连域名（不勾选则默认走中心转发，「更多 ⋯」菜单中仍可随时切换）</span>
@@ -1675,17 +1675,18 @@
     <details class="wiz-advanced" data-wiz-advanced>
       <summary>
         <span>高级与可选配置</span>
-        <span class="wiz-advanced-summary" data-wiz-advanced-summary>默认通过中心转发看屏（免节点域名与公网端口，接入后随时可在「节点管理」修改）</span>
+        <span class="wiz-advanced-summary" data-wiz-advanced-summary>默认通过中心转发看屏（本机仅回环监听 17980，后续在「节点管理」填直连域名即可免重启热切直连）</span>
       </summary>
       <div class="wiz-advanced-body stack-form">
         <div class="form-two-col">
           <label>中心 mTLS 接入地址
             <input type="url" class="mono" data-wiz-mtls placeholder="https://mybrowser.example.com:29900">
           </label>
-          <label>看屏访问模式（可在接入后随时切换）
+          <label>看屏监听模式（默认推荐即可）
             <select data-wiz-ingress>
-              <option value="tunnel">默认中心转发（推荐 · 免节点域名、免公网端口）</option>
-              <option value="direct">预配节点直连（节点已有独立 HTTPS 域名时启用）</option>
+              <option value="tunnel">默认中心转发（推荐 · 仅回环监听 17980，后续可免重启热切直连）</option>
+              <option value="headless">纯出站零端口（--listen="" · 完全不监听本地端口，仅中心转发）</option>
+              <option value="direct">预配节点直连（节点已有独立 HTTPS 域名时预填 --origin）</option>
             </select>
           </label>
         </div>

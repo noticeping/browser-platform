@@ -1,5 +1,8 @@
 # Browser Platform v3.0 — Docker 兄弟容器节点 (DooD · Tier 1 内核级防漏隔离)
 #
+# 本节点为纯执行 Agent（无独立管理面板），统一由 bp-center 纳管；
+# 默认仅在本机回环映射 17980 端口（供后续免重启热切节点直连看屏；如纯中心转发且需零监听，可删 ports 并将 --listen 设为 ""）。
+#
 # 快速启动（默认 Xvnc；可改为 Selkies 或同时启用双驱动）：
 #   # Xvnc（默认）
 #   BP_HOST_DATA_DIR=/var/lib/bp-node docker compose -f compose.node-dood.yaml up -d
@@ -36,8 +39,6 @@ services:
       - --dir
       - /data
       - --listen
-      - 0.0.0.0:17980
-      - --origin
-      - ${BP_NODE_ORIGIN:-http://127.0.0.1:17980}
+      - ${BP_NODE_LISTEN:-0.0.0.0:17980}
       - --backend
       - docker

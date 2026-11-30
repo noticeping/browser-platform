@@ -2,42 +2,23 @@
 
 本目录提供开箱即用的 Docker Compose 模板与全形态部署说明。
 
+`bp-center` 是唯一的 Web 管理控制台与统一 `/mcp` 入口；`bp-node` 是无头执行节点（不提供独立管理面板，默认仅在回环地址 `127.0.0.1:17980` 提供看屏通道，也支持 `--listen ""` 完全关闭入站监听）。无论单机还是多机集群，均按统一架构部署 `bp-center` 与 `bp-node`（单机场景直接在同机运行两者并通过回环地址接入即可）。
+
 ## 文件清单
 
 | 文件 | 用途 | 默认隔离等级 |
 | :--- | :--- | :--- |
 | [compose.center.yaml](compose.center.yaml) | 部署统一管理中心 `bp-center` | — |
 | [compose.node-dood.yaml](compose.node-dood.yaml) | 部署 Docker 兄弟容器节点（DooD） | **Tier 1 · 内核级防漏** |
-| [compose.node-aio.yaml](compose.node-aio.yaml) | 部署单容器一体包节点（单机自治 / 接入中心通用） | Tier 2 · 应用层代理沙箱 |
+| [compose.node-aio.yaml](compose.node-aio.yaml) | 部署无头单容器一体包节点（免 `docker.sock`） | Tier 2 · 应用层代理沙箱 |
 
 > **前提条件**：数据目录（`--dir` / 挂载到 `/data` 的宿主机目录）必须位于**本地磁盘文件系统**（ext4 / xfs / btrfs / apfs 等），启动时会自动拒绝 NFS / SMB / CIFS 网络盘以保障 SQLite WAL 安全。
 
 ---
 
-## 一、单机最快体验（免部署中心 · AIO 单容器）
+## 一、部署统一管理中心（`bp-center`）
 
-无需部署管理中心，一条命令即可在 Linux / macOS（OrbStack / Docker Desktop）/ Windows（WSL2）启动完整自治节点：
-
-```bash
-curl -fsSLO https://raw.githubusercontent.com/noticeping/browser-platform/main/deploy/compose.node-aio.yaml
-
-# 启动 Xvnc 轻量版（默认）
-docker compose -f compose.node-aio.yaml up -d
-
-# 如需 Selkies 2.2.1（WebCodecs 高清串流 + 隔离音频），改用：
-# BP_DISPLAY=selkies docker compose -f compose.node-aio.yaml up -d
-
-# 查看首次生成的初始管理员密码
-docker compose -f compose.node-aio.yaml logs bp-node | grep -i "Initial node administrator password"
-```
-
-浏览器访问 `http://127.0.0.1:17980` 登录节点工作台。
-
----
-
-## 二、部署统一管理中心（`bp-center`）
-
-全集群默认仅需为管理中心配置 **1 个 HTTPS 域名**（例如 `https://center.example.com`），并开放节点反向建链用的 TCP **`29900`** 端口；所有边缘节点均可无域名、无公网入站端口直接接入。
+全集群默认仅需为管理中心配置 **1 个 HTTPS 域名**（例如 `https://center.example.com`；纯本机体验也可直接使用 `http://127.0.0.1:17990`），并开放节点反向建链用的 TCP **`29900`** 端口；所有边缘节点均可无域名、无公网入站端口直接接入。
 
 ### 方式 1：Docker Compose（推荐）
 
@@ -62,9 +43,11 @@ docker compose -f compose.center.yaml logs bp-center | grep -i "Initial center a
 | `BP_CENTER_DATA_DIR` | `./bp-center-data` | 中心数据目录（保存 `center.db`、CA、金库胶囊） |
 | `BP_CENTER_HTTP_BIND` | `127.0.0.1:17990:17990` | 面板 HTTP 映射（前置反代时保持仅监听 `127.0.0.1`） |
 | `BP_CENTER_MTLS_PORT` | `29900` | 节点双向 mTLS 接入端口 |
-| `BP_TAG` | `v3` | 镜像标签（可固定为具体版本如 `v3.0.0`） |
+| `BP_TAG` | `v3` | 镜像标签（可固定为具体版本如 `v3.0.1`） |
 
-### 方式 2：Linux 静态二进制
+### 方式 2：Linux 静态二进制（支持 Root 与非 Root）
+
+**Root 部署（系统服务）**：
 
 ```bash
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
@@ -77,6 +60,21 @@ curl -fsSL "https://github.com/noticeping/browser-platform/releases/latest/downl
   --listen 127.0.0.1:17990 \
   --mtls-listen 0.0.0.0:29900 \
   --origin https://center.example.com
+```
+
+**非 Root 部署（单目录收敛）**：无需 `sudo`，直接将二进制与数据放于 `$HOME/bp-center`：
+
+```bash
+ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
+mkdir -p "$HOME/bp-center"/{bin,data}
+curl -fsSL "https://github.com/noticeping/browser-platform/releases/latest/download/bp-center-linux-${ARCH}.tar.gz" \
+  | tar -xz -C "$HOME/bp-center/bin"
+
+"$HOME/bp-center/bin/bp-center" serve \
+  --dir "$HOME/bp-center/data" \
+  --listen 127.0.0.1:17990 \
+  --mtls-listen 0.0.0.0:29900 \
+  --origin http://127.0.0.1:17990
 ```
 
 ### 前置 HTTPS 反向代理示例（需支持 WebSocket）
@@ -104,9 +102,11 @@ curl -fsSL "https://github.com/noticeping/browser-platform/releases/latest/downl
 
 ---
 
-## 三、接入节点到管理中心
+## 二、接入无头执行节点（`bp-node`）
 
-> **推荐做法**：登录管理中心后直接打开 **节点管理 → 接入新节点（`/nodes/enroll`）**，签发一次性注册令牌后选择形态与驱动，向导会自动填入你的中心地址、目录和令牌，并提供可一键下载的定制 `compose.yaml` 或 `bp-node.service`。
+> **推荐做法**：登录管理中心后直接打开 **节点管理 → 接入新节点（`/nodes/enroll`）**，签发一次性注册令牌后选择形态、显示驱动与看屏网络模式（默认中心转发 / 纯零监听 `--listen ""` / 预配直连），向导会自动填入中心地址、目录与令牌，并提供可一键下载的定制 `compose.yaml` 或 `bp-node.service`。
+>
+> **单机同机部署说明**：若 `bp-center` 与 `bp-node` 部署在同一台宿主机上，原生节点直接将 `--center` / `--mtls-url` 指向 `http://127.0.0.1:17990` 与 `https://127.0.0.1:29900`（Docker 容器节点可使用中心域名、宿主机局域网 IP 或 `host.docker.internal`），全流程与多机完全一致。
 
 以下为 4 种接入方式的手动 Compose / 命令参考（先在中心 `/nodes/enroll` 签发一次性 `<TOKEN>`）：
 
@@ -116,7 +116,7 @@ curl -fsSL "https://github.com/noticeping/browser-platform/releases/latest/downl
 curl -fsSLO https://raw.githubusercontent.com/noticeping/browser-platform/main/deploy/compose.node-dood.yaml
 sudo mkdir -p /var/lib/bp-node
 
-# 默认启动 Xvnc 驱动：
+# 默认启动 Xvnc 驱动（仅回环映射 127.0.0.1:17980，无独立管理面板）：
 BP_HOST_DATA_DIR=/var/lib/bp-node \
   docker compose -f compose.node-dood.yaml up -d
 
@@ -130,7 +130,7 @@ BP_HOST_DATA_DIR=/var/lib/bp-node \
 #   BP_DOCKER_WORKER_IMAGE_SELKIES=ghcr.io/noticeping/bp-worker:v3-selkies \
 #   docker compose -f compose.node-dood.yaml up -d
 
-# 执行一次性 mTLS 注册
+# 执行一次性 mTLS 注册（注册后约 2 秒自动入网，无需重启容器）
 docker compose -f compose.node-dood.yaml exec bp-node bp-node enroll \
   --dir /data --name "edge-node-01" \
   --center https://center.example.com \
@@ -207,7 +207,7 @@ sleep 1 && "$BP_ROOT/bin/bp-node" enroll \
 
 ---
 
-## 四、安装与登记浏览器内核
+## 三、安装与登记浏览器内核
 
 节点入网后，进入管理中心 **节点管理 → 引擎（`/nodes/<id>/engines`）** 提供两种独立方式（双子 Tab）：
 
@@ -221,13 +221,16 @@ sleep 1 && "$BP_ROOT/bin/bp-node" enroll \
 
 ---
 
-## 五、常用运维操作
+## 四、常用运维操作
 
 - **在线升级镜像**：
   ```bash
   docker compose -f compose.center.yaml pull && docker compose -f compose.center.yaml up -d
   ```
   *(DooD 节点启动时会自动检查并后台预拉缺失的 `bp-relay`/`bp-worker` 镜像，创建容器遇 `404` 也会自动补拉；升级 `bp-node` 容器时会自动热认领宿主机上仍在运行的浏览器容器不中断会话，若沿用浮动标签 `:v3` 需原地刷新底座镜像可按需补执行 `docker pull ghcr.io/noticeping/bp-relay:v3 ghcr.io/noticeping/bp-worker:v3-xvnc`。)*
-- **切换看屏模式（中心转发 / 节点直连）**：接入后无需重装或重新注册，随时在中心 **节点管理 → 配置** 中填写/清空节点独立直连域名并保存（开启直连时将节点的 `--origin` 改为该 HTTPS 域名并前置反代即可）。
+- **免重启切换看屏模式（中心转发 / 节点直连）**：
+  - 节点默认监听 `127.0.0.1:17980`（每个节点只需 1 个端口 + 1 个域名，按 `/view/<browser_id>/*` 复用给该节点全部浏览器实例）。
+  - 需要启用直连看屏时，在节点宿主机配置 HTTPS 反代指向 `127.0.0.1:17980`，并在中心 **节点管理 → 配置** 填写该直连域名保存；中心会立即经反向 mTLS 通道推送并持久化 `DirectOrigin`，**无需重启 `bp-node`，也不中断运行中浏览器**（离线节点重连心跳时自动补齐；清空域名即立即切回中心转发）。
+  - 若确定永久只走中心转发且需零入站端口，可将节点启动参数设为 `--listen ""`（Docker 模式同步移除 `ports:`）。
 - **将存量节点换绑到新中心**：在新中心签发令牌后，于节点执行 `bp-node enroll --replace-center --dir <数据目录> --center <新中心> --mtls-url <新mTLS> --token <TOKEN>`。
 - **更多运维规格**：S3 / R2 异地备份、mTLS 双阶段证书轮换与 Vaultwarden `cred-broker` 接入详见 [docs/operations.md](../docs/operations.md)。

@@ -74,9 +74,9 @@ type Service struct {
 }
 
 func New(config Config) (*Service, error) {
-	parsed, err := url.Parse(config.AllowedOrigin)
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return nil, errors.New("invalid allowed panel origin")
+	parsed, err := parseOrigin(config.AllowedOrigin)
+	if err != nil {
+		return nil, err
 	}
 	if config.CookieName == "" {
 		config.CookieName = "bp_viewer"
@@ -99,6 +99,36 @@ func New(config Config) (*Service, error) {
 		wsCount:        make(map[string]int),
 		lastDisconnect: make(map[string]time.Time),
 	}, nil
+}
+
+func parseOrigin(origin string) (*url.URL, error) {
+	parsed, err := url.Parse(origin)
+	if err != nil || (!strings.EqualFold(parsed.Scheme, "http") && !strings.EqualFold(parsed.Scheme, "https")) ||
+		parsed.Host == "" || parsed.Hostname() == "" || parsed.User != nil || parsed.Opaque != "" ||
+		parsed.Path != "" || parsed.RawPath != "" || parsed.RawQuery != "" || parsed.ForceQuery ||
+		parsed.Fragment != "" || strings.Contains(origin, "#") {
+		return nil, errors.New("invalid allowed panel origin")
+	}
+	return parsed, nil
+}
+
+func (s *Service) AllowedOrigin() string {
+	s.mu.Lock()
+	origin := s.config.AllowedOrigin
+	s.mu.Unlock()
+	return origin
+}
+
+func (s *Service) SetAllowedOrigin(origin string) error {
+	parsed, err := parseOrigin(origin)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.config.AllowedOrigin = origin
+	s.secureCookie = strings.EqualFold(parsed.Scheme, "https")
+	s.mu.Unlock()
+	return nil
 }
 
 func (s *Service) SetBackend(browserID string, backend Backend) {
@@ -148,10 +178,13 @@ func (s *Service) ExchangeHandoff(code string) (HandoffSession, error) {
 		return HandoffSession{}, ErrHandoffInvalid
 	}
 	sessionID := randomHex(32)
-	expiresAt := time.Now().Add(s.config.CookieTTL)
+	cookieTTL := s.config.CookieTTL
+	cookieName := s.config.CookieName
+	secureCookie := s.secureCookie
+	expiresAt := time.Now().Add(cookieTTL)
 	s.sessions[sessionID] = session{browserID: entry.browserID, viewerID: entry.viewerID, expiresAt: expiresAt}
 	s.mu.Unlock()
-	cookie := &http.Cookie{Name: s.config.CookieName, Value: sessionID, Path: "/", HttpOnly: true, Secure: s.secureCookie, SameSite: http.SameSiteLaxMode, Expires: expiresAt}
+	cookie := &http.Cookie{Name: cookieName, Value: sessionID, Path: "/", HttpOnly: true, Secure: secureCookie, SameSite: http.SameSiteLaxMode, Expires: expiresAt}
 	return HandoffSession{SessionID: sessionID, BrowserID: entry.browserID, ViewerID: entry.viewerID, Cookie: cookie}, nil
 }
 
@@ -162,7 +195,7 @@ func (s *Service) HandoffHandler() http.Handler {
 			return
 		}
 		origins := r.Header.Values("Origin")
-		if len(origins) != 1 || origins[0] != s.config.AllowedOrigin {
+		if len(origins) != 1 || origins[0] != s.AllowedOrigin() {
 			http.Error(w, "origin forbidden", http.StatusForbidden)
 			return
 		}
@@ -219,7 +252,7 @@ func (s *Service) ProxyHandler(browserID string) http.Handler {
 		}
 		if isWebSocket(r) {
 			origins := r.Header.Values("Origin")
-			if len(origins) != 1 || origins[0] != s.config.AllowedOrigin {
+			if len(origins) != 1 || origins[0] != s.AllowedOrigin() {
 				http.Error(w, "origin forbidden", http.StatusForbidden)
 				return
 			}

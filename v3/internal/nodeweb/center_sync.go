@@ -42,7 +42,6 @@ type centerHeartbeatRequest struct {
 
 type centerNodeCapabilities struct {
 	Backend          string                   `json:"backend"`
-	PanelOrigin      string                   `json:"panel_origin"`
 	GOOS             string                   `json:"goos"`
 	GOARCH           string                   `json:"goarch"`
 	DisplayDrivers   []string                 `json:"display_drivers"`
@@ -75,6 +74,7 @@ type centerHeartbeatResponse struct {
 	PendingBrowsers          []dispatchedBrowser       `json:"pending_browsers"`
 	PendingCert              *centerPendingCertificate `json:"pending_cert"`
 	CenterVaultPub           string                    `json:"center_vault_pub_hex"`
+	DirectOrigin             *string                   `json:"direct_origin,omitempty"`
 	HeartbeatIntervalSeconds int                       `json:"heartbeat_interval_seconds,omitempty"`
 	NeedSnapshots            []string                  `json:"need_snapshots,omitempty"`
 }
@@ -248,7 +248,7 @@ func (s *Server) syncCenterOnce() error {
 	requestData := centerHeartbeatRequest{
 		CertSerial: enrollment.CertSerial,
 		Capabilities: centerNodeCapabilities{
-			Backend: s.cfg.Backend, PanelOrigin: s.cfg.PanelOrigin, GOOS: runtime.GOOS, GOARCH: runtime.GOARCH,
+			Backend: s.cfg.Backend, GOOS: runtime.GOOS, GOARCH: runtime.GOARCH,
 			DisplayDrivers: s.availableDisplayDrivers(), InstalledEngines: make([]InstalledEngineSummary, 0, len(engines)),
 			MemTotalMiB: stats.MemTotalMiB, MemUsedMiB: stats.MemUsedMiB, DiskTotalMiB: stats.DiskTotalMiB, DiskUsedMiB: stats.DiskUsedMiB,
 		},
@@ -311,6 +311,21 @@ func (s *Server) syncCenterOnce() error {
 	response.Body.Close()
 	if err != nil {
 		return err
+	}
+	if heartbeat.DirectOrigin != nil {
+		currentOrigin, settingErr := s.store.GetSetting("direct_origin")
+		if errors.Is(settingErr, sql.ErrNoRows) {
+			currentOrigin = ""
+		}
+		if settingErr != nil && !errors.Is(settingErr, sql.ErrNoRows) {
+			return settingErr
+		}
+		desiredOrigin := strings.TrimRight(strings.TrimSpace(*heartbeat.DirectOrigin), "/")
+		if desiredOrigin != currentOrigin {
+			if err := s.applyDirectOrigin(*heartbeat.DirectOrigin); err != nil {
+				return err
+			}
+		}
 	}
 	for _, browserID := range heartbeat.NeedSnapshots {
 		delete(s.lastSentSnapshots, browserID)

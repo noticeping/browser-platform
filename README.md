@@ -9,8 +9,8 @@
 
 系统采用纯 Go（`CGO_ENABLED=0`）无外部运行时依赖的双守护进程解耦架构：
 
-- **自治节点（`bp-node`）**：自带完整 Web 控制台、本地 SQLite WAL、代理转发、看屏网关与 22 工具 `/mcp` 端点，**可 100% 脱离中心独立运行**。
-- **管理中心（`bp-center`）**：可选多节点统一控制面，通过节点主动发起的**反向 `mTLS (:29900)` 通道**统一管理集群，边缘节点**无需独立域名与公网 Web 端口**即可实现新建、看屏转发、跨节点在线搬家、单写防双开租约与全局 26 工具 `/mcp` 路由。
+- **管理中心（`bp-center`）**：唯一的 Web 管理控制台与统一 `/mcp`（26 工具）入口，通过节点主动发起的**反向 `mTLS (:29900)` 通道**管理全部节点，边缘节点**无需独立域名与公网 Web 端口**即可实现新建、看屏转发、跨节点在线搬家、单写防双开租约与直连域名免重启热同步。
+- **无头执行节点（`bp-node`）**：轻量无面板执行 Agent，持有本地 SQLite WAL、代理转发、看屏网关与 22 项底层执行能力（默认仅回环监听 `127.0.0.1:17980` 供免重启热切直连看屏，亦支持 `--listen ""` 纯零端口模式）；单机与多机集群均按统一方式部署中心与节点。
 
 ---
 
@@ -66,20 +66,15 @@
 
 ## 快速部署
 
-> 完整部署步骤（含单机 AIO、中心反代配置、DooD / AIO / 宿主机原生 Root 与非 Root 接入、浏览器内核登记及排障）请直接阅读 **[部署指南（deploy/README.md）](deploy/README.md)**。
+> 完整部署步骤（含中心反代配置、单机与多机 DooD / AIO / 宿主机原生 Root 与非 Root 接入、浏览器内核登记、直连看屏免重启切换及排障）请直接阅读 **[部署指南（deploy/README.md）](deploy/README.md)**。
 
-- **单机快速体验（AIO 单容器，无需中心）**：
-  ```bash
-  curl -fsSLO https://raw.githubusercontent.com/noticeping/browser-platform/main/deploy/compose.node-aio.yaml
-  docker compose -f compose.node-aio.yaml up -d
-  ```
-- **部署统一管理中心（`bp-center`）**：
+- **步骤 1 · 部署统一管理中心（`bp-center`）**：
   ```bash
   curl -fsSLO https://raw.githubusercontent.com/noticeping/browser-platform/main/deploy/compose.center.yaml
   mkdir -p ./bp-center-data && sudo chown 65532:65532 ./bp-center-data
   BP_CENTER_ORIGIN=https://center.example.com docker compose -f compose.center.yaml up -d
   ```
-- **接入边缘节点**：打开中心 **节点管理 → 接入新节点（`/nodes/enroll`）**，签发一次性令牌后可直接复制命令或一键下载定制 `compose.yaml` / `bp-node.service`。
+- **步骤 2 · 接入执行节点（`bp-node`）**：登录中心打开 **节点管理 → 接入新节点（`/nodes/enroll`）**，签发一次性令牌后即可复制命令或一键下载定制 `compose.yaml` / `bp-node.service`（单机部署直接在同一台机器上接入回环地址即可）。
 
 ---
 
@@ -110,10 +105,10 @@
 
 | 文档 | 内容 |
 | :--- | :--- |
-| [deploy/README.md](deploy/README.md) | **部署指南**（单机 AIO、中心反代、DooD / AIO / 原生 Root 与非 Root 接入、内核登记与升级） |
+| [deploy/README.md](deploy/README.md) | **部署指南**（中心反代、DooD / AIO / 原生 Root 与非 Root 接入、内核登记与直连免重启切换） |
 | [docs/README.md](docs/README.md) | 常青技术文档总入口 |
 | [docs/architecture.md](docs/architecture.md) | 解耦拓扑、`.bpbundle v1` 密码学规格、`owner_epoch` 租约状态机与 `v3.1` 预留接缝 |
 | [docs/engines.md](docs/engines.md) | `Chromix` / `Camoufox` 内核契约、模板库、FP5 指纹体检、Resin 轮次与两级网络防漏 |
-| [docs/automation-and-ui.md](docs/automation-and-ui.md) | 共享 `uikit` 双面板、看屏鉴权与双悬浮窗、26 工具 `/mcp` 与 `cred-broker` 凭据注入 |
+| [docs/automation-and-ui.md](docs/automation-and-ui.md) | 统一控制台与 `uikit` 规范、双模式看屏与双悬浮窗、中心 26 工具 `/mcp` 与 `cred-broker` 凭据注入 |
 | [docs/operations.md](docs/operations.md) | `--dir` 单目录规则、`3 × 2` 部署矩阵、S3/R2 异地备份与 mTLS 双阶段换证 |
 | [docs/roadmap.md](docs/roadmap.md) | `v3.0`（纯 Linux 生产底座）交付基线与 `v3.1`（免自编译 Mac/Win 原生扩展）规划 |
