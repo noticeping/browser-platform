@@ -755,7 +755,7 @@
             followupOut.textContent = [
               'ARCH=$(uname -m | sed \'s/x86_64/amd64/;s/aarch64/arm64/\')',
               `sudo install -d -m 755 "${binDir}" "${dataDir}"`,
-              `curl -fsSL "${RELEASE_BASE}/bp-node-linux-\${ARCH}.tar.gz" | sudo tar -xz -C "${binDir}"`,
+              `curl -fsSL "${RELEASE_BASE}/bp-node-linux-\${ARCH}.tar.gz" | sudo tar -xz --no-same-owner -C "${binDir}"`,
               `sudo "${binDir}/install-node.sh" --display ${display} --bin-dir "${binDir}"`,
               'sudo install -m 644 bp-node.service /etc/systemd/system/bp-node.service',
               'sudo systemctl daemon-reload && sudo systemctl enable --now bp-node',
@@ -773,7 +773,7 @@
         outEl.textContent = [
           'ARCH=$(uname -m | sed \'s/x86_64/amd64/;s/aarch64/arm64/\')',
           `sudo install -d -m 755 "${binDir}" "${dataDir}"`,
-          `curl -fsSL "${RELEASE_BASE}/bp-node-linux-\${ARCH}.tar.gz" | sudo tar -xz -C "${binDir}"`,
+          `curl -fsSL "${RELEASE_BASE}/bp-node-linux-\${ARCH}.tar.gz" | sudo tar -xz --no-same-owner -C "${binDir}"`,
           `sudo "${binDir}/install-node.sh" --display ${display} --bin-dir "${binDir}"`,
           `sudo sh -c '${launcherEnv} BP_WAIT_DISPLAY_SOCKET=1 nohup "${binDir}/bp-node" serve --dir "${dataDir}" ${nativeServeFlags} --backend native > "${dataDir}/bp-node.log" 2>&1 &'`,
           `sleep 1 && sudo "${binDir}/bp-node" enroll --dir "${dataDir}" --name "${nodeName}" \\`,

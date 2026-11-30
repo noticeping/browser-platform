@@ -218,7 +218,7 @@ func TestBuildManualUpgradeCommand(t *testing.T) {
 		}
 	}
 	command := buildManualUpgradeCommand("node", "native", "/opt/custom bin", "arm64", "v3.2.0")
-	for _, part := range []string{"bp-node-linux-arm64.tar.gz", `sudo tar -xz -C "/opt/custom bin"`, "sudo systemctl restart bp-node"} {
+	for _, part := range []string{"bp-node-linux-arm64.tar.gz", `sudo tar -xz --no-same-owner -C "/opt/custom bin"`, "sudo systemctl restart bp-node"} {
 		if !strings.Contains(command, part) {
 			t.Errorf("native upgrade command %q is missing %q", command, part)
 		}

@@ -306,6 +306,6 @@ func buildManualUpgradeCommand(component, deployMode, binDir, goarch, tag string
 	asset := "bp-" + component + "-linux-" + cmp.Or(goarch, "amd64") + ".tar.gz"
 	archiveURL := "https://github.com/noticeping/browser-platform/releases/" + releasePath + url.PathEscape(asset)
 	escape := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`, "`", "\\`")
-	return fmt.Sprintf("curl -fsSL \"%s\" | sudo tar -xz -C \"%s\" &&\nsudo systemctl restart bp-%s",
+	return fmt.Sprintf("curl -fsSL \"%s\" | sudo tar -xz --no-same-owner -C \"%s\" &&\nsudo systemctl restart bp-%s",
 		escape.Replace(archiveURL), escape.Replace(cmp.Or(binDir, "/opt/bp-v3/bin")), component)
 }

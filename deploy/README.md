@@ -53,7 +53,7 @@ docker compose -f compose.center.yaml logs bp-center | grep -i "Initial center a
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 sudo install -d -m 755 /opt/bp-v3/bin /var/lib/bp-center
 curl -fsSL "https://github.com/noticeping/browser-platform/releases/latest/download/bp-center-linux-${ARCH}.tar.gz" \
-  | sudo tar -xz -C /opt/bp-v3/bin
+  | sudo tar -xz --no-same-owner -C /opt/bp-v3/bin
 
 /opt/bp-v3/bin/bp-center serve \
   --dir /var/lib/bp-center \
@@ -165,7 +165,7 @@ DISPLAY_DRV=xvnc   # 可选 xvnc / selkies / both
 
 sudo install -d -m 755 "${INSTALL_DIR}/bin" "${DATA_DIR}"
 curl -fsSL "https://github.com/noticeping/browser-platform/releases/latest/download/bp-node-linux-${ARCH}.tar.gz" \
-  | sudo tar -xz -C "${INSTALL_DIR}/bin"
+  | sudo tar -xz --no-same-owner -C "${INSTALL_DIR}/bin"
 sudo "${INSTALL_DIR}/bin/install-node.sh" --display "${DISPLAY_DRV}" --bin-dir "${INSTALL_DIR}/bin"
 
 # 将中心向导生成的 bp-node.service 安装为系统服务并启动：

@@ -83,9 +83,9 @@ jobs:
             )
             cp scripts/install-node.sh "${STAGE}/install-node.sh"
             chmod 755 "${STAGE}"/*
-            tar -C "${STAGE}" -czf "dist/bp-node-linux-${ARCH}.tar.gz" bp-node bp-display bp-selkies install-node.sh
-            tar -C "${STAGE}" -czf "dist/bp-center-linux-${ARCH}.tar.gz" bp-center
-            tar -C "${STAGE}" -czf "dist/bp-docker-bins-linux-${ARCH}.tar.gz" bp-relay bp-worker
+            tar --owner=0 --group=0 -C "${STAGE}" -czf "dist/bp-node-linux-${ARCH}.tar.gz" bp-node bp-display bp-selkies install-node.sh
+            tar --owner=0 --group=0 -C "${STAGE}" -czf "dist/bp-center-linux-${ARCH}.tar.gz" bp-center
+            tar --owner=0 --group=0 -C "${STAGE}" -czf "dist/bp-docker-bins-linux-${ARCH}.tar.gz" bp-relay bp-worker
             rm -rf "${STAGE}"
           done
           (cd dist && sha256sum *.tar.gz > SHA256SUMS.txt)
