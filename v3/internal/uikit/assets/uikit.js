@@ -194,8 +194,20 @@
       });
     };
     buttons.forEach(btn => btn.addEventListener('click', () => activate(btn.dataset.tabTarget)));
-    if (queryTab && buttons.some(btn => btn.dataset.tabTarget === queryTab)) {
-      activate(queryTab);
+    const ownerPane = bar.closest('[data-tab-pane]');
+    if (ownerPane && ownerPane.hidden) return;
+    let initial = queryTab;
+    if (!initial && bar.dataset.tabAutoParams) {
+      for (const rule of bar.dataset.tabAutoParams.split(';')) {
+        const [paneName, keys] = rule.split(':');
+        if (paneName && keys && keys.split(',').some(k => queryParams.has(k.trim()))) {
+          initial = paneName.trim();
+          break;
+        }
+      }
+    }
+    if (initial && buttons.some(btn => btn.dataset.tabTarget === initial)) {
+      activate(initial);
     }
   });
 

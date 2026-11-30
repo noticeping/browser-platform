@@ -92,6 +92,7 @@ html[data-palette="claude"][data-theme="light"] {
   --sidebar-active-bg: rgba(217, 119, 87, 0.15);
   --sidebar-active-text: #1f1d16;
   --sidebar-active-bar: #d97757;
+  --sidebar-avatar-fg: #a64829;
   --text-primary: #1f1e1b;
   --text-secondary: #454238;
   --text-muted: #706b5c;
@@ -249,6 +250,7 @@ html[data-palette="claude"][data-theme="dark"] {
   --auth-glass-bar-strong: rgba(224, 214, 198, 0.22);
   --auth-orbit-stroke: rgba(224, 134, 104, 0.22);
   --focus-ring: 0 0 0 3px rgba(224, 134, 104, 0.24);
+  --sidebar-active-bg: rgba(224, 134, 104, 0.16);
   --sidebar-active-bar: #e08668;
 }
 
@@ -279,6 +281,7 @@ html[data-palette="emerald"][data-theme="dark"] {
   --auth-glass-stroke: rgba(110, 231, 183, 0.18);
   --auth-orbit-stroke: rgba(52, 211, 153, 0.22);
   --focus-ring: 0 0 0 3px rgba(52, 211, 153, 0.24);
+  --sidebar-active-bg: rgba(52, 211, 153, 0.16);
   --sidebar-active-bar: #34d399;
 }
 
@@ -309,6 +312,7 @@ html[data-palette="twilight"][data-theme="dark"] {
   --auth-glass-stroke: rgba(165, 180, 252, 0.2);
   --auth-orbit-stroke: rgba(129, 140, 248, 0.23);
   --focus-ring: 0 0 0 3px rgba(129, 140, 248, 0.24);
+  --sidebar-active-bg: rgba(129, 140, 248, 0.18);
   --sidebar-active-bar: #818cf8;
 }
 
@@ -397,8 +401,10 @@ code, pre, .mono { font-family: var(--font-mono); }
 }
 .sidebar-user { display: flex; align-items: center; gap: 10px; }
 .user-avatar {
-  width: 32px; height: 32px; border-radius: 9px;
-  background: rgba(56, 189, 248, 0.2); color: #7dd3fc;
+  width: 32px; height: 32px; border-radius: 9px; flex-shrink: 0;
+  background: var(--sidebar-active-bg);
+  color: var(--sidebar-avatar-fg, var(--sidebar-active-bar));
+  border: 1px solid color-mix(in srgb, var(--sidebar-active-bar) 32%, transparent);
   display: inline-flex; align-items: center; justify-content: center;
   font-size: 12px; font-weight: 700;
 }
@@ -873,7 +879,7 @@ progress.res-progress.danger::-moz-progress-bar { background: #dc2626; }
 .policy-zone-head strong { font-size: 13.5px; color: var(--text-primary); }
 .policy-footer-bar {
   display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
-  padding: 14px 20px;
+  padding: 14px 20px; border-top: 1px solid var(--border-subtle); background: var(--bg-surface-subtle);
 }
 
 /* Drag & Drop .bpbundle Zone */

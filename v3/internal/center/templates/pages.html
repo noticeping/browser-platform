@@ -3064,8 +3064,16 @@
   </div>
 </section>
 
-<div class="tab-pane stack-form" data-tab-pane="admin-settings" data-pane-name="password" hidden>
-  <section class="panel">
+<section class="panel tab-pane" data-tab-pane="admin-settings" data-pane-name="password" hidden>
+  <div class="panel-tabs">
+    <div class="panel-tab-list" data-tab-group="admin-password-tabs" data-tab-param="subtab" role="tablist">
+      <button type="button" class="panel-tab active" data-tab-target="admin" role="tab" aria-selected="true">{{icon "token"}}管理员密码</button>
+      <button type="button" class="panel-tab" data-tab-target="recovery" role="tab" aria-selected="false">{{icon "shield"}}恢复主口令</button>
+    </div>
+    <span class="badge {{if .HasRecoveryPassphrase}}success{{else}}warning{{end}}">{{if .HasRecoveryPassphrase}}已配置恢复主口令{{else}}尚未设置恢复主口令{{end}}</span>
+  </div>
+
+  <div class="tab-pane" data-tab-pane="admin-password-tabs" data-pane-name="admin">
     <div class="panel-heading">
       <div>
         <h2>修改中心管理员登录密码</h2>
@@ -3080,13 +3088,13 @@
         <div class="form-actions"><button type="submit" class="btn-primary">更新管理员密码</button></div>
       </form>
     </div>
-  </section>
+  </div>
 
-  <section class="panel">
+  <div class="tab-pane" data-tab-pane="admin-password-tabs" data-pane-name="recovery" hidden>
     <div class="panel-heading">
       <div>
         <h2>修改加密胶囊恢复主口令 (Recovery Passphrase)</h2>
-        <p>用于离线盲恢复 <code>.bpbundle</code> 加密胶囊的 <code>Argon2id</code> 主口令槽；修改后会原子重写 <code>vault_key.json</code>，并可选同步更新全部在线节点，不影响既有浏览器运行。</p>
+        <p>用于离线盲恢复 <code>.bpbundle</code> 加密胶囊与 <code>.bpcenter</code> 中心灾备包的 <code>Argon2id</code> 主口令槽；修改后会原子重写 <code>vault_key.json</code>，并可选同步更新全部在线节点，不影响既有浏览器运行。</p>
       </div>
     </div>
     <div class="panel-body">
@@ -3102,27 +3110,19 @@
         <div class="form-actions"><button type="submit" class="btn-primary">{{icon "shield"}}更新恢复主口令</button></div>
       </form>
     </div>
-  </section>
-</div>
+  </div>
+</section>
 
-<div class="tab-pane stack-form" data-tab-pane="admin-settings" data-pane-name="security" hidden>
-  <section class="panel">
-    <div class="panel-heading">
-      <div>
-        <h2>登录会话有效期</h2>
-        <p>控制管理员登录 Cookie 有效时长（5～10080 分钟，最长 7 天），连续 8 次登录失败将自动触发 15 分钟来源 IP 限流。</p>
-      </div>
+<section class="panel tab-pane" data-tab-pane="admin-settings" data-pane-name="security" hidden>
+  <div class="panel-tabs">
+    <div class="panel-tab-list" data-tab-group="admin-security-tabs" data-tab-param="subtab" data-tab-auto-params="audit:filter,sec_page" role="tablist">
+      <button type="button" class="panel-tab active" data-tab-target="auth" role="tab" aria-selected="true">{{icon "shield"}}登录会话与 2FA</button>
+      <button type="button" class="panel-tab" data-tab-target="audit" role="tab" aria-selected="false">{{icon "eye"}}CA 与安全审计 <span class="count-pill">{{.AuditTotal}}</span></button>
     </div>
-    <div class="panel-body">
-      <form class="stack-form" method="post" action="/settings/login-session" style="max-width:440px">
-        <input type="hidden" name="csrf" value="{{.CSRF}}">
-        <label>有效时长（分钟）<input type="number" name="minutes" min="5" max="10080" step="1" value="{{.SessionMinutes}}" required></label>
-        <div class="form-actions"><button type="submit" class="btn-primary btn-sm">保存登录有效期</button></div>
-      </form>
-    </div>
-  </section>
+    {{if .TOTP.Enabled}}<span class="badge success"><span class="badge-dot"></span>2FA 已启用</span>{{else}}<span class="badge">2FA 未启用</span>{{end}}
+  </div>
 
-  <section class="panel">
+  <div class="tab-pane" data-tab-pane="admin-security-tabs" data-pane-name="auth">
     <div class="panel-heading">
       <div>
         <h2>管理员双重认证（TOTP 2FA）</h2>
@@ -3184,16 +3184,30 @@
       </form>
       {{end}}
     </div>
-  </section>
 
-  <section class="panel">
+    <div class="panel-heading" style="border-top:1px solid var(--border-subtle)">
+      <div>
+        <h2>登录会话有效期</h2>
+        <p>控制管理员登录 Cookie 有效时长（5～10080 分钟，最长 7 天），连续 8 次登录失败将自动触发 15 分钟来源 IP 限流。</p>
+      </div>
+    </div>
+    <div class="panel-body">
+      <form class="stack-form" method="post" action="/settings/login-session" style="max-width:440px">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <label>有效时长（分钟）<input type="number" name="minutes" min="5" max="10080" step="1" value="{{.SessionMinutes}}" required></label>
+        <div class="form-actions"><button type="submit" class="btn-primary btn-sm">保存登录有效期</button></div>
+      </form>
+    </div>
+  </div>
+
+  <div class="tab-pane" data-tab-pane="admin-security-tabs" data-pane-name="audit" hidden>
     <div class="panel-heading">
       <div>
         <h2>中心私有 CA 与登录安全审计 <span class="count-pill">{{.AuditTotal}}</span></h2>
         <p>私有 CA 负责签发全部节点 mTLS 证书；下方记录登录成功、失败拦截、2FA 及主口令变更事件。</p>
       </div>
       <div class="row-actions">
-        <a class="button btn-sm {{if eq .AuditFilter ""}}btn-primary{{else}}btn-quiet{{end}}" href="/settings?tab=security">全部</a>
+        <a class="button btn-sm {{if eq .AuditFilter ""}}btn-primary{{else}}btn-quiet{{end}}" href="/settings?tab=security&amp;subtab=audit">全部</a>
         <a class="button btn-sm {{if eq .AuditFilter "login"}}btn-primary{{else}}btn-quiet{{end}}" href="/settings?tab=security&amp;filter=login">仅看登录</a>
         <a class="button btn-sm {{if eq .AuditFilter "denied"}}btn-primary{{else}}btn-quiet{{end}}" href="/settings?tab=security&amp;filter=denied">仅看拦截</a>
       </div>
@@ -3240,8 +3254,8 @@
       {{if gt .AuditNextPage 0}}<a class="button btn-quiet btn-sm" href="/settings?tab=security{{if .AuditFilter}}&amp;filter={{.AuditFilter}}{{end}}&amp;sec_page={{.AuditNextPage}}">下一页 →</a>{{end}}
     </nav>
     {{end}}
-  </section>
-</div>
+  </div>
+</section>
 
 <section class="panel tab-pane" data-tab-pane="admin-settings" data-pane-name="backup" hidden>
   <div class="panel-tabs">
@@ -3329,7 +3343,7 @@
       </div>
 
       {{if not .HasRecoveryPassphrase}}
-      <div class="notice warning">尚未设置你的「恢复主口令」。为防止使用随机初始口令加密导致换机无法解密，请先前往 <a href="/settings?tab=password" style="font-weight:650;color:inherit;text-decoration:underline">密码与主口令</a> 设置至少 12 位恢复主口令。</div>
+      <div class="notice warning">尚未设置你的「恢复主口令」。为防止使用随机初始口令加密导致换机无法解密，请先前往 <a href="/settings?tab=password&amp;subtab=recovery" style="font-weight:650;color:inherit;text-decoration:underline">密码与主口令 → 恢复主口令</a> 设置至少 12 位恢复主口令。</div>
       {{end}}
       {{if eq .Backup.Kind "none"}}
       <div class="notice">当前尚未配置 S3 / Cloudflare R2 或本地归档目录；仍可点击「下载加密包」离线留底，或在左侧「异地云存储」配置后开启自动定时热备。</div>
@@ -3434,14 +3448,23 @@
   </div>
 </section>
 
-<div class="tab-pane" data-tab-pane="admin-settings" data-pane-name="policies">
-  <form class="policy-form-grid stack-form" method="post" action="/settings/policies">
+<section class="panel tab-pane" data-tab-pane="admin-settings" data-pane-name="policies">
+  <div class="panel-tabs">
+    <div class="panel-tab-list" data-tab-group="admin-policy-tabs" data-tab-param="subtab" role="tablist">
+      <button type="button" class="panel-tab active" data-tab-target="behavior" role="tab" aria-selected="true">{{icon "browser"}}默认行为</button>
+      <button type="button" class="panel-tab" data-tab-target="storage" role="tab" aria-selected="false">{{icon "cpu"}}缓存与存储预警</button>
+      <button type="button" class="panel-tab" data-tab-target="node" role="tab" aria-selected="false">{{icon "node"}}节点护栏与心跳</button>
+    </div>
+    <span class="badge info">单次保存同步全部三项</span>
+  </div>
+
+  <form method="post" action="/settings/policies">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
 
-    <section class="panel">
+    <div class="tab-pane" data-tab-pane="admin-policy-tabs" data-pane-name="behavior">
       <div class="panel-heading">
         <div>
-          <h2>1. 浏览器默认行为</h2>
+          <h2>浏览器默认行为</h2>
           <p>新创建实例默认继承此处配置，单个实例可在详情页「运行策略」中单独覆写。</p>
         </div>
         <span class="badge info">单实例可覆写</span>
@@ -3462,12 +3485,12 @@
           </label>
         </div>
       </div>
-    </section>
+    </div>
 
-    <section class="panel">
+    <div class="tab-pane" data-tab-pane="admin-policy-tabs" data-pane-name="storage" hidden>
       <div class="panel-heading">
         <div>
-          <h2>2. 缓存自动清理与 Home 体积预警</h2>
+          <h2>缓存自动清理与 Home 体积预警</h2>
           <p>两者分工明确：<strong>缓存上限</strong>仅控可再生缓存并自动回收；<strong>Home 预警线</strong>监控整个实例目录总大小（含缓存 + Cookie / IndexedDB / 扩展 / Downloads），超线仅标黄提醒绝不自动删除。</p>
         </div>
         <span class="badge info">单实例可覆写</span>
@@ -3501,12 +3524,12 @@
           </label>
         </div>
       </div>
-    </section>
+    </div>
 
-    <section class="panel">
+    <div class="tab-pane" data-tab-pane="admin-policy-tabs" data-pane-name="node" hidden>
       <div class="panel-heading">
         <div>
-          <h2>3. 节点启动护栏与心跳节奏</h2>
+          <h2>节点启动护栏与心跳节奏</h2>
           <p>宿主机级防写爆与通信策略，统一作用在节点本身，不下放到单个浏览器。</p>
         </div>
         <span class="badge">节点级</span>
@@ -3527,34 +3550,40 @@
           <span class="field-help">所有未单独覆写的在线节点立即生效（单节点可在「节点管理」覆写）；离线判定窗口自动联动为 max(180 秒, 心跳×3)，实例状态变更仍即时防抖上报。</span>
         </label>
       </div>
-    </section>
+    </div>
 
-    <section class="panel">
-      <div class="policy-footer-bar">
-        <label class="check-label">
-          <input type="checkbox" name="sync_nodes" value="1" checked>
-          <span>保存后同时推送给全部在线节点立即生效</span>
-        </label>
-        <button type="submit" class="btn-primary">保存并同步全局策略</button>
-      </div>
-    </section>
+    <div class="policy-footer-bar">
+      <label class="check-label">
+        <input type="checkbox" name="sync_nodes" value="1" checked>
+        <span>保存后同时推送给全部在线节点立即生效</span>
+      </label>
+      <button type="submit" class="btn-primary">保存并同步全局策略</button>
+    </div>
   </form>
-</div>
+</section>
 
-<div class="tab-pane stack-form" data-tab-pane="admin-settings" data-pane-name="credentials" hidden>
-  <section class="panel">
+<section class="panel tab-pane" data-tab-pane="admin-settings" data-pane-name="credentials" hidden>
+  <div class="panel-tabs">
+    <div class="panel-tab-list" data-tab-group="admin-cred-tabs" data-tab-param="subtab" data-tab-auto-params="audit:cred_sync,cred_page" role="tablist">
+      <button type="button" class="panel-tab active" data-tab-target="overview" role="tab" aria-selected="true">{{icon "token"}}服务连接</button>
+      <button type="button" class="panel-tab" data-tab-target="items" role="tab" aria-selected="false">{{icon "shield"}}授权条目 <span class="count-pill">{{len .CredBrokerItems}}</span></button>
+      <button type="button" class="panel-tab" data-tab-target="audit" role="tab" aria-selected="false">{{icon "eye"}}解析审计 <span class="count-pill">{{.CredAuditTotal}}</span></button>
+    </div>
+    {{if .CredBroker.Reachable}}
+      {{if .CredBroker.Locked}}<span class="badge warning"><span class="badge-dot"></span>已连接 · 保险库已锁定</span>{{else}}<span class="badge success"><span class="badge-dot"></span>在线 · 已解锁</span>{{end}}
+    {{else if .CredBroker.Configured}}
+      <span class="badge danger"><span class="badge-dot"></span>连接不可用</span>
+    {{else}}
+      <span class="badge">未配置</span>
+    {{end}}
+  </div>
+
+  <div class="tab-pane" data-tab-pane="admin-cred-tabs" data-pane-name="overview">
     <div class="panel-heading">
       <div>
         <h2>Vaultwarden / Bitwarden 凭据代理服务 (<code>cred-broker.service</code>)</h2>
         <p>通过本机 Unix 套接字直连外部凭据网关，仅授权指定目录条目用于浏览器快捷复制或受控 AI 填密，节点与胶囊永不落盘明文密码。</p>
       </div>
-      {{if .CredBroker.Reachable}}
-        {{if .CredBroker.Locked}}<span class="badge warning"><span class="badge-dot"></span>已连接 · 保险库已锁定</span>{{else}}<span class="badge success"><span class="badge-dot"></span>在线 · 已解锁</span>{{end}}
-      {{else if .CredBroker.Configured}}
-        <span class="badge danger"><span class="badge-dot"></span>连接不可用</span>
-      {{else}}
-        <span class="badge">未配置</span>
-      {{end}}
     </div>
     <div class="panel-body">
       {{if .CredBroker.Error}}<div class="notice warning">{{.CredBroker.Error}}</div>{{end}}
@@ -3581,11 +3610,16 @@
         </form>
       </div>
     </div>
-  </section>
+  </div>
 
-  {{if .CredBrokerItems}}
-  <section class="panel">
-    <div class="panel-heading"><div><h2>已授权凭据条目清单 <span class="count-pill">{{len .CredBrokerItems}}</span></h2><p>仅展示元数据与能力标识，可在单个浏览器详情页「已登录账号」中绑定使用。</p></div></div>
+  <div class="tab-pane" data-tab-pane="admin-cred-tabs" data-pane-name="items" hidden>
+    <div class="panel-heading">
+      <div>
+        <h2>已授权凭据条目清单 <span class="count-pill">{{len .CredBrokerItems}}</span></h2>
+        <p>仅展示元数据与能力标识，可在单个浏览器详情页「已登录账号」中绑定使用。</p>
+      </div>
+    </div>
+    {{if .CredBrokerItems}}
     <div class="table-wrap">
       <table class="data-table">
         <thead><tr><th>条目名称</th><th>目录</th><th>用户名</th><th>凭据能力</th><th>更新时间</th></tr></thead>
@@ -3607,17 +3641,22 @@
         </tbody>
       </table>
     </div>
-  </section>
-  {{end}}
+    {{else}}
+    <div class="empty-state">
+      <strong>暂无已授权凭据条目</strong>
+      <p>请先在「服务连接」中确认凭据服务在线并已解锁，然后点击「立即同步凭据库」。</p>
+    </div>
+    {{end}}
+  </div>
 
-  <section class="panel">
+  <div class="tab-pane" data-tab-pane="admin-cred-tabs" data-pane-name="audit" hidden>
     <div class="panel-heading">
       <div>
         <h2>凭据解析审计日志 <span class="count-pill">{{.CredAuditTotal}}</span></h2>
         <p>记录通过管理中心或悬浮框触发的实时凭据读取与 2FA 解析事件，默认隐藏成功的常规 <code>sync</code> 同步记录。</p>
       </div>
       <div class="row-actions">
-        <a class="button btn-sm {{if not .CredAuditShowSync}}btn-primary{{else}}btn-quiet{{end}}" href="/settings?tab=credentials">仅敏感解析与异常</a>
+        <a class="button btn-sm {{if not .CredAuditShowSync}}btn-primary{{else}}btn-quiet{{end}}" href="/settings?tab=credentials&amp;subtab=audit">仅敏感解析与异常</a>
         <a class="button btn-sm {{if .CredAuditShowSync}}btn-primary{{else}}btn-quiet{{end}}" href="/settings?tab=credentials&amp;cred_sync=1">显示全部含 sync</a>
       </div>
     </div>
@@ -3653,11 +3692,23 @@
       {{if not .CredAuditShowSync}}<p>默认已隐藏成功的 sync 同步记录；如需排查同步历史，可切换右上角「显示全部含 sync」。</p>{{end}}
     </div>
     {{end}}
-  </section>
-</div>
+  </div>
+</section>
 
-<div class="tab-pane stack-form" data-tab-pane="admin-settings" data-pane-name="system" hidden>
-  <section class="panel" data-upgrade-box data-upgrade-kind="center" data-status-url="/settings/system/status" data-current-version="{{.SystemCaps.Version}}" data-has-active="{{if .SystemUpgrade.Active}}1{{else}}0{{end}}">
+<section class="panel tab-pane" data-tab-pane="admin-settings" data-pane-name="system" hidden>
+  <div class="panel-tabs">
+    <div class="panel-tab-list" data-tab-group="admin-system-tabs" data-tab-param="subtab" role="tablist">
+      <button type="button" class="panel-tab active" data-tab-target="center" role="tab" aria-selected="true">{{icon "settings"}}中心版本与升级</button>
+      <button type="button" class="panel-tab" data-tab-target="fleet" role="tab" aria-selected="false">{{icon "node"}}集群节点版本 <span class="count-pill">{{len .Nodes}}</span></button>
+    </div>
+    {{if .CenterUpdateAvailable}}
+    <span class="badge warning"><span class="badge-dot"></span>发现新版 {{.LatestRelease.Tag}}</span>
+    {{else}}
+    <span class="spec-tag mono">{{.SystemCaps.Version}}</span>
+    {{end}}
+  </div>
+
+  <div class="tab-pane" data-tab-pane="admin-system-tabs" data-pane-name="center" data-upgrade-box data-upgrade-kind="center" data-status-url="/settings/system/status" data-current-version="{{.SystemCaps.Version}}" data-has-active="{{if .SystemUpgrade.Active}}1{{else}}0{{end}}">
     <div class="panel-body stack-form">
       <div class="sys-hero">
         <div class="sys-hero-main">
@@ -3754,9 +3805,9 @@
         </div>
       {{end}}
     </div>
-  </section>
+  </div>
 
-  <section class="panel">
+  <div class="tab-pane" data-tab-pane="admin-system-tabs" data-pane-name="fleet" hidden>
     <div class="panel-heading">
       <div>
         <h2>集群节点版本 <span class="count-pill">{{len .Nodes}}</span></h2>
@@ -3799,6 +3850,6 @@
       <div class="empty-state"><strong>尚未接入任何节点</strong><p>前往「节点管理 → 接入新节点」添加第一台执行节点。</p></div>
       {{end}}
     </div>
-  </section>
-</div>
+  </div>
+</section>
 {{end}}
