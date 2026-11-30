@@ -56,6 +56,7 @@ type BrowserSummaryRow struct {
 	Resolution             string
 	FingerprintText        string
 	ProxySummary           string
+	ProxyName              string
 	CacheMode              string
 	CacheLabel             string
 	LeasePolicy            string

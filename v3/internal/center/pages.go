@@ -312,6 +312,7 @@ func (s *Server) browserSummary(browser sqlstore.CenterBrowserRecord, node sqlst
 	if proxySummary == "" || proxySummary == "direct" {
 		proxySummary = "直连 (Direct)"
 	}
+	proxyName := s.resolveBrowserProxyName(browser, proxySummary)
 	cacheMode := snapshot.CacheMode
 	if cacheMode == "" {
 		cacheMode = "local_cached"
@@ -442,7 +443,7 @@ func (s *Server) browserSummary(browser sqlstore.CenterBrowserRecord, node sqlst
 		EngineVersion: snapshot.EngineVersion, DisplayDriver: displayDriver, DisplayLabel: displayLabel,
 		RegionID: snapshot.RegionID, RegionName: regionName, OSPersona: osPersona, OSLabel: osLabel,
 		DisplayID: snapshot.DisplayID, DisplayModeName: snapshot.DisplayModeName, Resolution: resolution,
-		FingerprintText: regionName + " · " + osLabel, ProxySummary: proxySummary,
+		FingerprintText: regionName + " · " + osLabel, ProxySummary: proxySummary, ProxyName: proxyName,
 		CacheMode: cacheMode, CacheLabel: cacheLabel, LeasePolicy: browser.LeasePolicy, LeaseLabel: leaseLabel(browser.LeasePolicy),
 		OwnerEpoch: browser.OwnerEpoch, LatestStateSeq: browser.LatestStateSeq, ConfigRev: browser.ConfigRev,
 		RunState: runState, IsRunning: isRunning, StateLabel: state, StateTone: tone, FilterState: filter,
@@ -460,6 +461,61 @@ func (s *Server) browserSummary(browser sqlstore.CenterBrowserRecord, node sqlst
 		ProcessMemMiB: snapshot.ProcessMemMiB, ActiveRound: snapshot.ActiveRound,
 		PinnedSnapshotsCount: snapshot.PinnedSnapshotsCount, Collab: snapshot.CollabState,
 	}
+}
+
+func (s *Server) resolveBrowserProxyName(browser sqlstore.CenterBrowserRecord, proxySummary string) string {
+	if proxySummary == "" || proxySummary == "直连 (Direct)" {
+		return ""
+	}
+
+	var desired centerDispatchedBrowser
+	if len(browser.DesiredConfigCipher) > 0 {
+		plain, err := s.store.OpenDesiredBrowserConfig(browser.DesiredConfigCipher)
+		if err == nil && json.Unmarshal([]byte(plain), &desired) == nil {
+			if desired.GlobalProxyID != "" {
+				proxy, _, err := s.store.GetGlobalProxy(desired.GlobalProxyID)
+				if err == nil && proxy.Name != "" {
+					return proxy.Name
+				}
+			}
+		}
+	}
+
+	proxyHost := ""
+	if desired.ProxyURL != "" {
+		if parsed, err := url.Parse(desired.ProxyURL); err == nil {
+			proxyHost = parsed.Host
+		}
+	}
+	if proxyHost == "" {
+		if parsed, err := url.Parse(proxySummary); err == nil {
+			proxyHost = parsed.Host
+		}
+	}
+	if proxyHost == "" {
+		parts := strings.Fields(proxySummary)
+		if len(parts) == 2 {
+			if parsed, err := url.Parse("//" + parts[1]); err == nil {
+				proxyHost = parsed.Host
+			}
+		}
+	}
+	if proxyHost == "" {
+		return ""
+	}
+
+	proxies, err := s.store.ListGlobalProxies()
+	if err != nil {
+		return ""
+	}
+	for _, proxy := range proxies {
+		parsed, err := url.Parse(proxy.Server)
+		if err != nil || parsed.Host != proxyHost || proxy.Name == "" {
+			continue
+		}
+		return proxy.Name
+	}
+	return ""
 }
 
 func (s *Server) nodeSummary(node sqlstore.CenterNodeRecord, browserCount int) NodeSummaryRow {
@@ -578,6 +634,9 @@ func (s *Server) nodeSummary(node sqlstore.CenterNodeRecord, browserCount int) N
 		"最近心跳：" + freshness,
 		"看屏策略：" + viewModeLabel,
 		fmt.Sprintf("心跳：%ds（%s）", effectiveHeartbeatSeconds, heartbeatSource),
+	}
+	if capabilities.RemoteIP != "" {
+		contactLines = append(contactLines, "来源 IP："+capabilities.RemoteIP)
 	}
 	capsMeta, _ := json.Marshal(struct {
 		Engines []NodeEnginePill `json:"engines"`

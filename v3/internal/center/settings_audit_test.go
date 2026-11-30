@@ -329,6 +329,134 @@ func TestBrowserSummaryDiskWarningThreshold(t *testing.T) {
 	}
 }
 
+func TestBrowserSummaryProxyNames(t *testing.T) {
+	test := newCenterTest(t)
+	const (
+		proxyID      = "proxy-office"
+		proxyName    = "Office Exit"
+		proxyServer  = "http://72.1.180.20:5914"
+		proxySummary = "http 72.1.180.20:5914"
+	)
+	if err := test.server.store.SaveGlobalProxy(proxyID, proxyName, proxyServer, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	saveBrowser := func(browserID, summary string, desired centerDispatchedBrowser) {
+		t.Helper()
+		snapshotJSON, err := json.Marshal(browserSnapshot{Name: browserID, ProxySummary: summary})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := test.server.store.RegisterNodeBrowser(browserID, "node-proxy-names", 1, "offline_autonomous", 0, string(snapshotJSON)); err != nil {
+			t.Fatal(err)
+		}
+		desiredJSON, err := json.Marshal(desired)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := test.server.store.SaveDesiredBrowserConfig(browserID, string(desiredJSON)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saveBrowser("proxy-bound", proxySummary, centerDispatchedBrowser{GlobalProxyID: proxyID, ProxyURL: proxyServer})
+	saveBrowser("proxy-host-match", proxySummary, centerDispatchedBrowser{ProxyURL: proxyServer})
+	saveBrowser("proxy-custom", "http 72.1.180.21:5914", centerDispatchedBrowser{ProxyURL: "http://72.1.180.21:5914"})
+	saveBrowser("proxy-direct", "direct", centerDispatchedBrowser{})
+
+	for _, testCase := range []struct {
+		browserID string
+		wantName  string
+		wantProxy string
+	}{
+		{browserID: "proxy-bound", wantName: proxyName, wantProxy: proxySummary},
+		{browserID: "proxy-host-match", wantName: proxyName, wantProxy: proxySummary},
+		{browserID: "proxy-custom", wantProxy: "http 72.1.180.21:5914"},
+		{browserID: "proxy-direct", wantProxy: "直连 (Direct)"},
+	} {
+		browser, err := test.server.store.GetBrowser(testCase.browserID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var snapshot browserSnapshot
+		if err := json.Unmarshal([]byte(browser.SnapshotJSON), &snapshot); err != nil {
+			t.Fatal(err)
+		}
+		row := test.server.browserSummary(browser, sqlstore.CenterNodeRecord{}, snapshot, noderuntime.BrowserDefaults{})
+		if row.ProxyName != testCase.wantName || row.ProxySummary != testCase.wantProxy {
+			t.Errorf("browser %s proxy summary = %q / %q, want %q / %q", testCase.browserID, row.ProxyName, row.ProxySummary, testCase.wantName, testCase.wantProxy)
+		}
+	}
+
+	client, _ := test.login(t)
+	response, err := client.Get(test.http.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := io.ReadAll(response.Body)
+	response.Body.Close()
+	if err != nil || response.StatusCode != http.StatusOK {
+		t.Fatalf("named proxy directory status/body read = %d, %v", response.StatusCode, err)
+	}
+	if !strings.Contains(string(page), `title="Office Exit · http 72.1.180.20:5914">Office Exit</span>`) {
+		t.Errorf("browser directory did not show the named proxy with its summary title")
+	}
+	response, err = client.Get(test.http.URL + "/browsers/proxy-bound")
+	if err != nil {
+		t.Fatal(err)
+	}
+	detail, err := io.ReadAll(response.Body)
+	response.Body.Close()
+	if err != nil || response.StatusCode != http.StatusOK {
+		t.Fatalf("named proxy browser detail status/body read = %d, %v", response.StatusCode, err)
+	}
+	if !strings.Contains(string(detail), `<strong>Office Exit</strong>`) || !strings.Contains(string(detail), "(http 72.1.180.20:5914)") {
+		t.Errorf("browser detail did not show both proxy name and summary")
+	}
+
+	if err := test.server.store.DeleteGlobalProxy(proxyID); err != nil {
+		t.Fatal(err)
+	}
+	for _, browserID := range []string{"proxy-bound", "proxy-host-match", "proxy-custom", "proxy-direct"} {
+		browser, err := test.server.store.GetBrowser(browserID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var snapshot browserSnapshot
+		if err := json.Unmarshal([]byte(browser.SnapshotJSON), &snapshot); err != nil {
+			t.Fatal(err)
+		}
+		if row := test.server.browserSummary(browser, sqlstore.CenterNodeRecord{}, snapshot, noderuntime.BrowserDefaults{}); row.ProxyName != "" {
+			t.Errorf("browser %s retained deleted or unmatched proxy name %q", browserID, row.ProxyName)
+		}
+	}
+	response, err = client.Get(test.http.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err = io.ReadAll(response.Body)
+	response.Body.Close()
+	if err != nil || response.StatusCode != http.StatusOK {
+		t.Fatalf("fallback proxy directory status/body read = %d, %v", response.StatusCode, err)
+	}
+	for _, want := range []string{
+		`title="http 72.1.180.20:5914">http 72.1.180.20:5914</span>`,
+		`title="http 72.1.180.21:5914">http 72.1.180.21:5914</span>`,
+		`title="直连 (Direct)">直连 (Direct)</span>`,
+	} {
+		if !strings.Contains(string(page), want) {
+			t.Errorf("fallback browser directory missing %q", want)
+		}
+	}
+}
+
+func TestNodeSummaryIncludesRemoteIPInContactDetails(t *testing.T) {
+	test := newCenterTest(t)
+	node := sqlstore.CenterNodeRecord{ID: "node-remote-ip", CapabilitiesJSON: `{"remote_ip":"203.0.113.7"}`}
+	row := test.server.nodeSummary(node, 0)
+	if !strings.Contains(row.ContactDetails, "来源 IP：203.0.113.7") {
+		t.Fatalf("node contact details = %q", row.ContactDetails)
+	}
+}
+
 func TestSaveBrowserDefaultsActionResourceThresholds(t *testing.T) {
 	test := newCenterTest(t)
 	current := noderuntime.ParseBrowserDefaults("")

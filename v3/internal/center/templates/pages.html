@@ -108,7 +108,7 @@
       </thead>
       <tbody>
         {{range .Browsers}}
-        <tr data-filter-row data-state="{{.FilterState}}" data-label="{{.Name}}" data-node="{{.OwnerNodeID}}" data-node-label="{{.OwnerNodeName}}" data-engine="{{.Engine}}" data-tags="{{.TagsCSV}}" data-search="{{.Name}} {{.ID}} {{.OwnerNodeName}} {{.FingerprintText}} {{.Resolution}} {{.ProxySummary}} {{.TagsCSV}} {{.Notes}} {{.SessionModeLabel}} {{range .Accounts}}{{.Site}} {{.Account}} {{end}}">
+        <tr data-filter-row data-state="{{.FilterState}}" data-label="{{.Name}}" data-node="{{.OwnerNodeID}}" data-node-label="{{.OwnerNodeName}}" data-engine="{{.Engine}}" data-tags="{{.TagsCSV}}" data-search="{{.Name}} {{.ID}} {{.OwnerNodeName}} {{.FingerprintText}} {{.Resolution}} {{.ProxyName}} {{.ProxySummary}} {{.TagsCSV}} {{.Notes}} {{.SessionModeLabel}} {{range .Accounts}}{{.Site}} {{.Account}} {{end}}">
           <td class="col-check"><input type="checkbox" name="browser_ids" value="{{.ID}}" form="browser-batch-form" data-batch-item aria-label="选择 {{.Name}}"></td>
           <td>
             <div class="entity-cell">
@@ -160,7 +160,7 @@
           </td>
           <td>
             <div class="cell-line-primary">
-              <span class="cell-ellipsis" title="{{.ProxySummary}}">{{.ProxySummary}}</span>
+              <span class="cell-ellipsis" title="{{if .ProxyName}}{{.ProxyName}} · {{.ProxySummary}}{{else}}{{.ProxySummary}}{{end}}">{{if .ProxyName}}{{.ProxyName}}{{else}}{{.ProxySummary}}{{end}}</span>
               <span class="spec-tag">{{.OpenModeLabel}}</span>
             </div>
             <div class="cell-line-secondary tabular">
@@ -511,7 +511,7 @@
       <div><dt>显示驱动 / 看屏模式</dt><dd>{{.Browser.DisplayLabel}} · {{.Browser.OpenModeLabel}}</dd></div>
       <div><dt>地区 / 时区</dt><dd>{{.Browser.RegionName}} ({{.Timezone}})</dd></div>
       <div><dt>系统人格 / 分辨率</dt><dd>{{.Browser.OSLabel}} · {{.Browser.Resolution}}</dd></div>
-      <div><dt>使用网络</dt><dd>{{.Browser.ProxySummary}}</dd></div>
+      <div><dt>使用网络</dt><dd>{{if .Browser.ProxyName}}<strong>{{.Browser.ProxyName}}</strong> <span class="cell-sub" style="display:inline">({{.Browser.ProxySummary}})</span>{{else}}{{.Browser.ProxySummary}}{{end}}</dd></div>
       <div><dt>初始网址 (start_url)</dt><dd class="mono">{{if .Browser.StartURL}}{{.Browser.StartURL}}{{else}}{{if .Defaults.DefaultStartURL}}全局默认：{{.Defaults.DefaultStartURL}}{{else}}空白页{{end}}{{end}}</dd></div>
       <div><dt>空闲自停 / 缓存策略</dt><dd>{{.Browser.IdleSummary}} · {{.Browser.CacheLimitSummary}}</dd></div>
       <div><dt>Home 占用 / 预警线</dt><dd class="tabular">Home {{.Browser.ProfileDiskMiB}} MiB{{if gt .Browser.DiskWarnThresholdMiB 0}} / 预警 {{.Browser.DiskWarnThresholdMiB}} MiB{{else}} · 预警关闭{{end}}{{if .Browser.DiskWarn}} <span class="badge warning" title="目录占用已达软告警阈值 {{.Browser.DiskWarnThresholdMiB}} MiB">超阈</span>{{end}}{{if and .Browser.IsRunning (gt .Browser.ProcessMemMiB 0)}} · RAM {{.Browser.ProcessMemMiB}} MiB{{end}}</dd></div>
@@ -617,7 +617,7 @@
       <div class="form-two-col">
         <label>代理变更方式
           <select name="proxy_mode">
-            <option value="keep">保持当前网络 ({{.Browser.ProxySummary}})</option>
+            <option value="keep">保持当前网络 ({{if .Browser.ProxyName}}{{.Browser.ProxyName}}{{else}}{{.Browser.ProxySummary}}{{end}})</option>
             <option value="set">更换为下方所选全局代理或自定义代理</option>
             <option value="clear">清除代理改为直连 (Direct)</option>
           </select>
@@ -1160,15 +1160,13 @@
               <div class="entity-meta">
                 <div class="entity-title-row">
                   <span class="cell-primary" title="{{.Name}}">{{.Name}}</span>
+                  <button type="button" class="node-ver-link mono" data-modal-open="node-upgrade-{{.ID}}" title="点击查看节点版本与更新{{if .NodeCommit}} ({{.NodeCommit}}){{end}}">{{if .NodeVersion}}{{.NodeVersion}}{{else}}待上报{{end}}</button>
                   {{if .UpdateAvailable}}<button type="button" class="badge warning" style="cursor:pointer;border:0" data-modal-open="node-upgrade-{{.ID}}" title="发现新版本，点击查看升级方式">新版</button>{{end}}
                   <button type="button" class="id-hover-badge" data-copy-text="{{.ID}}" title="节点 ID：{{.ID}}（点击复制）">ID</button>
                 </div>
-                <div class="entity-subline">
-                  <button type="button" class="node-ver-link mono" data-modal-open="node-upgrade-{{.ID}}" title="点击查看节点版本与更新{{if .NodeCommit}} ({{.NodeCommit}}){{end}}">{{if .NodeVersion}}{{.NodeVersion}}{{else}}版本待上报{{end}}</button>
-                  <span class="meta-sep">·</span>
+                <div class="entity-subline" title="{{if .DeployModeLabel}}{{.DeployModeLabel}}{{else}}{{.TierLabel}}{{end}}{{if .GOOS}} · {{.GOOS}}/{{.GOARCH}}{{end}}{{if .RemoteIP}} · {{.RemoteIP}}{{end}}">
                   <span>{{if .DeployModeLabel}}{{.DeployModeLabel}}{{else}}{{.TierLabel}}{{end}}</span>
                   {{if .GOOS}}<span class="meta-sep">·</span><span class="mono">{{.GOOS}}/{{.GOARCH}}</span>{{end}}
-                  {{if .RemoteIP}}<span class="meta-sep">·</span><span class="mono">{{.RemoteIP}}</span>{{end}}
                 </div>
               </div>
             </div>

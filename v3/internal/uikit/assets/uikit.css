@@ -1378,10 +1378,29 @@ body.auth-page {
 .dr-schedule-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .node-ver-link {
   padding: 0; border: 0; background: transparent; color: var(--accent-text);
-  font-size: inherit; font-weight: 620; cursor: pointer; text-decoration: underline dotted;
-  text-underline-offset: 2px; height: auto; min-height: 0;
+  font-size: 11.5px; font-weight: 620; cursor: pointer; text-decoration: underline dotted;
+  text-underline-offset: 2px; height: auto; min-height: 0; flex-shrink: 0;
 }
 .node-ver-link:hover { background: transparent; border-color: transparent; text-decoration: underline; }
+.nodes-mobile-cards th, .nodes-mobile-cards td { padding: 12px 10px; }
+.nodes-mobile-cards .item-icon-box { width: 32px; height: 32px; border-radius: 9px; }
+.nodes-mobile-cards .entity-cell { gap: 8px; }
+.nodes-mobile-cards .entity-title-row .cell-primary { max-width: 116px; }
+.nodes-mobile-cards .cap-row { flex-wrap: wrap; gap: 4px; }
+.nodes-mobile-cards .node-load-cell { min-width: 150px; }
+.nodes-mobile-cards .res-row { grid-template-columns: 24px minmax(30px, 1fr) auto; gap: 5px; }
+.nodes-mobile-cards .res-val { min-width: 64px; font-size: 11px; }
+.nodes-mobile-cards progress.res-progress { min-width: 30px; }
+.nodes-mobile-cards .row-actions { gap: 4px; }
+.nodes-mobile-cards .row-actions .btn-sm { padding: 0 8px; gap: 4px; }
+@media (max-width: 1220px) and (min-width: 761px) {
+  .nodes-mobile-cards th, .nodes-mobile-cards td { padding: 10px 8px; }
+  .nodes-mobile-cards .item-icon-box { display: none; }
+  .nodes-mobile-cards .node-load-cell { min-width: 132px; }
+  .nodes-mobile-cards progress.res-progress { display: none; }
+  .nodes-mobile-cards .res-row { grid-template-columns: 24px auto; }
+  .nodes-mobile-cards .row-actions .btn-sm svg { display: none; }
+}
 
 @media (max-width: 760px) {
   .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
