@@ -3,6 +3,7 @@ package center
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,6 +13,71 @@ import (
 	"browser-platform/v3/internal/noderuntime"
 	"browser-platform/v3/internal/sqlstore"
 )
+
+func TestMCPAuditPagePagination(t *testing.T) {
+	test := newCenterTest(t)
+	for i := 1; i <= 5; i++ {
+		record := sqlstore.MCPAuditRecord{
+			CreatedAt: test.now.Unix() + int64(i), TokenID: "token-a", TokenLabel: "test token",
+			BrowserID: "browser-a", Tool: "click", ArgsSummary: fmt.Sprintf("call-%d", i),
+			DurationMs: int64(i * 10), OK: true,
+		}
+		if i == 5 {
+			record.OK = false
+			record.ErrorCode = "-32001"
+			record.Summary = "tool failed"
+		}
+		if err := test.server.store.AppendMCPAudit(record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := test.server.store.AppendMCPAudit(sqlstore.MCPAuditRecord{
+		CreatedAt: test.now.Unix() + 6, Tool: "scroll", ArgsSummary: "other-tool", OK: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	client, _ := test.login(t)
+	response, err := client.Get(test.http.URL + "/audit/mcp?tool=click&limit=2&page=2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(response.Body)
+	response.Body.Close()
+	if err != nil || response.StatusCode != http.StatusOK {
+		t.Fatalf("MCP audit page status/body read = %d, %v", response.StatusCode, err)
+	}
+	page := string(body)
+	for _, expected := range []string{
+		"call-3", "call-2", "<strong class=\"tabular\">5</strong>", "click (5)", "-32001 (1)",
+		"第 2 / 3 页（共 5 条）", `href="/audit/mcp?limit=2&amp;tool=click"`,
+		`href="/audit/mcp?limit=2&amp;page=3&amp;tool=click"`,
+	} {
+		if !strings.Contains(page, expected) {
+			t.Errorf("MCP audit page is missing %q", expected)
+		}
+	}
+	for _, unexpected := range []string{"call-5", "call-4", "other-tool"} {
+		if strings.Contains(page, unexpected) {
+			t.Errorf("MCP audit page unexpectedly contains %q", unexpected)
+		}
+	}
+
+	response, err = client.Get(test.http.URL + "/audit/mcp?tool=click&limit=2&page=99")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err = io.ReadAll(response.Body)
+	response.Body.Close()
+	if err != nil || response.StatusCode != http.StatusOK {
+		t.Fatalf("clamped MCP audit page status/body read = %d, %v", response.StatusCode, err)
+	}
+	page = string(body)
+	for _, expected := range []string{"call-1", "第 3 / 3 页（共 5 条）", `href="/audit/mcp?limit=2&amp;page=2&amp;tool=click"`} {
+		if !strings.Contains(page, expected) {
+			t.Errorf("clamped MCP audit page is missing %q", expected)
+		}
+	}
+}
 
 func TestSecurityAuditPagination(t *testing.T) {
 	audits := make([]sqlstore.SecurityAuditRecord, 31)

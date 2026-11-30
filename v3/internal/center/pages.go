@@ -1366,7 +1366,11 @@ func (s *Server) renderTokens(w http.ResponseWriter, csrf string, flash centerSe
 func (s *Server) renderMCPAudit(w http.ResponseWriter, r *http.Request, csrf string, flash centerSession) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	if limit <= 0 || limit > 500 {
-		limit = 100
+		limit = 50
+	}
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	if page < 1 {
+		page = 1
 	}
 	filter := sqlstore.MCPAuditFilter{
 		BrowserID: strings.TrimSpace(r.URL.Query().Get("browser_id")),
@@ -1374,14 +1378,42 @@ func (s *Server) renderMCPAudit(w http.ResponseWriter, r *http.Request, csrf str
 		Tool:      strings.TrimSpace(r.URL.Query().Get("tool")),
 		Result:    strings.TrimSpace(r.URL.Query().Get("result")),
 		Query:     strings.TrimSpace(r.URL.Query().Get("q")),
-		Limit:     limit,
 	}
-	records, err := s.store.ListMCPAudits(filter)
+	total, err := s.store.CountMCPAudits(filter)
+	if err != nil {
+		http.Error(w, "MCP audit count unavailable", http.StatusInternalServerError)
+		return
+	}
+	totalPages := 0
+	if total > 0 {
+		totalPages = (total + limit - 1) / limit
+	}
+	if totalPages > 0 && page > totalPages {
+		page = totalPages
+	}
+	filter.Limit = limit
+	pageFilter := filter
+	pageFilter.Offset = (page - 1) * limit
+	records, err := s.store.ListMCPAudits(pageFilter)
 	if err != nil {
 		http.Error(w, "MCP audit list unavailable", http.StatusInternalServerError)
 		return
 	}
-	summary := SummarizeMCPAudits(records)
+	summary := MCPAuditSummary{}
+	if total <= limit && page == 1 {
+		summary = SummarizeMCPAudits(records)
+	}
+	if total > limit || page > 1 {
+		allFilter := filter
+		allFilter.Limit = 0
+		allFilter.Offset = 0
+		allRecords, err := s.store.ListMCPAudits(allFilter)
+		if err != nil {
+			http.Error(w, "MCP audit list unavailable", http.StatusInternalServerError)
+			return
+		}
+		summary = SummarizeMCPAudits(allRecords)
+	}
 	browsers, _ := s.browserChoicesAndTags()
 	browserNames := make(map[string]string, len(browsers))
 	for _, b := range browsers {
@@ -1425,12 +1457,45 @@ func (s *Server) renderMCPAudit(w http.ResponseWriter, r *http.Request, csrf str
 	}
 	view := MCPAuditPageView{
 		CSRF: csrf, Summary: summary, SuccessRateText: rateText, Filter: filter,
+		Total: total, Page: page, TotalPages: totalPages,
 		Browsers: browsers, Tokens: tokenChoices, Rows: rows,
+	}
+	if page > 1 {
+		view.FirstURL = mcpAuditPageURL(filter, 1)
+		view.PrevURL = mcpAuditPageURL(filter, page-1)
+	}
+	if page < totalPages {
+		view.NextURL = mcpAuditPageURL(filter, page+1)
+		view.LastURL = mcpAuditPageURL(filter, totalPages)
 	}
 	meta := s.pageMeta(csrf, "audit_mcp", "MCP 调用审计", "追踪所有通过手动令牌或 OAuth 发起的 AI MCP 工具调用、耗时分布与错误码。", "/audit/mcp", flash, nil)
 	if err := RenderMCPAuditPage(w, http.StatusOK, meta, view); err != nil {
 		http.Error(w, "page render failed", http.StatusInternalServerError)
 	}
+}
+
+func mcpAuditPageURL(filter sqlstore.MCPAuditFilter, page int) string {
+	values := make(url.Values)
+	if filter.BrowserID != "" {
+		values.Set("browser_id", filter.BrowserID)
+	}
+	if filter.TokenID != "" {
+		values.Set("token_id", filter.TokenID)
+	}
+	if filter.Tool != "" {
+		values.Set("tool", filter.Tool)
+	}
+	if filter.Result != "" {
+		values.Set("result", filter.Result)
+	}
+	if filter.Query != "" {
+		values.Set("q", filter.Query)
+	}
+	values.Set("limit", strconv.Itoa(filter.Limit))
+	if page > 1 {
+		values.Set("page", strconv.Itoa(page))
+	}
+	return "/audit/mcp?" + values.Encode()
 }
 
 func (s *Server) renderMigrations(w http.ResponseWriter, csrf string, flash centerSession) {

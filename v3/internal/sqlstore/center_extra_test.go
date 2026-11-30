@@ -3,6 +3,7 @@ package sqlstore
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"testing"
 )
 
@@ -81,6 +82,49 @@ func TestRichMCPTokensAuditAndOAuthStorage(t *testing.T) {
 	grants, err := store.ListOAuthGrants()
 	if err != nil || len(grants) != 1 || grants[0].RevokedAt == 0 {
 		t.Fatalf("OAuth grant listing = %#v, %v", grants, err)
+	}
+}
+
+func TestMCPAuditFilteringAndPagination(t *testing.T) {
+	store, err := OpenCenterStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	for i := 1; i <= 5; i++ {
+		if err := store.AppendMCPAudit(MCPAuditRecord{
+			CreatedAt: int64(i), TokenID: "token-a", BrowserID: "browser-a", Tool: "click",
+			ArgsSummary: "marker", OK: true, Summary: fmt.Sprintf("marker-%d", i),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, record := range []MCPAuditRecord{
+		{CreatedAt: 6, TokenID: "token-a", BrowserID: "browser-a", Tool: "click", ArgsSummary: "marker", Summary: "failed", OK: false},
+		{CreatedAt: 7, TokenID: "token-a", BrowserID: "browser-a", Tool: "scroll", ArgsSummary: "marker", Summary: "other tool", OK: true},
+		{CreatedAt: 8, TokenID: "token-b", BrowserID: "browser-a", Tool: "click", ArgsSummary: "marker", Summary: "other token", OK: true},
+		{CreatedAt: 9, TokenID: "token-a", BrowserID: "browser-b", Tool: "click", ArgsSummary: "marker", Summary: "other browser", OK: true},
+	} {
+		if err := store.AppendMCPAudit(record); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	filter := MCPAuditFilter{BrowserID: "browser-a", TokenID: "token-a", Tool: "click", Result: "ok", Query: "marker", Limit: 2, Offset: 2}
+	total, err := store.CountMCPAudits(filter)
+	if err != nil || total != 5 {
+		t.Fatalf("MCP audit count = %d, %v, want 5", total, err)
+	}
+	records, err := store.ListMCPAudits(filter)
+	if err != nil || len(records) != 2 || records[0].Summary != "marker-3" || records[1].Summary != "marker-2" {
+		t.Fatalf("MCP audit page = %#v, %v", records, err)
+	}
+
+	unpaged, err := store.ListMCPAudits(MCPAuditFilter{BrowserID: filter.BrowserID, TokenID: filter.TokenID,
+		Tool: filter.Tool, Result: filter.Result, Query: filter.Query, Offset: 4})
+	if err != nil || len(unpaged) != 5 {
+		t.Fatalf("MCP audit list without limit = %d records, %v, want 5", len(unpaged), err)
 	}
 }
 

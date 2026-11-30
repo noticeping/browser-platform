@@ -158,6 +158,7 @@ type MCPAuditFilter struct {
 	Result    string
 	Query     string
 	Limit     int
+	Offset    int
 }
 
 func (s *CenterStore) AppendMCPAudit(record MCPAuditRecord) error {
@@ -170,35 +171,17 @@ func (s *CenterStore) AppendMCPAudit(record MCPAuditRecord) error {
 
 func (s *CenterStore) ListMCPAudits(filter MCPAuditFilter) ([]MCPAuditRecord, error) {
 	query := `SELECT id, created_at, session_id, token_id, token_label, browser_id, tool, args_summary,
-		duration_ms, remote_ip, ok, error_code, summary FROM mcp_audits WHERE 1=1`
-	arguments := make([]interface{}, 0, 6)
-	if filter.BrowserID != "" {
-		query += " AND browser_id=?"
-		arguments = append(arguments, filter.BrowserID)
-	}
-	if filter.TokenID != "" {
-		query += " AND token_id=?"
-		arguments = append(arguments, filter.TokenID)
-	}
-	if filter.Tool != "" {
-		query += " AND tool=?"
-		arguments = append(arguments, filter.Tool)
-	}
-	if filter.Result == "ok" {
-		query += " AND ok=1"
-	}
-	if filter.Result == "err" {
-		query += " AND ok=0"
-	}
-	if filter.Query != "" {
-		query += " AND (tool LIKE ? OR args_summary LIKE ? OR summary LIKE ? OR error_code LIKE ?)"
-		match := "%" + filter.Query + "%"
-		arguments = append(arguments, match, match, match, match)
-	}
+		duration_ms, remote_ip, ok, error_code, summary FROM mcp_audits `
+	where, arguments := mcpAuditWhere(filter)
+	query += where
 	query += " ORDER BY created_at DESC, id DESC"
 	if filter.Limit > 0 {
 		query += " LIMIT ?"
 		arguments = append(arguments, filter.Limit)
+		if filter.Offset > 0 {
+			query += " OFFSET ?"
+			arguments = append(arguments, filter.Offset)
+		}
 	}
 	rows, err := s.db.Query(query, arguments...)
 	if err != nil {
@@ -218,6 +201,42 @@ func (s *CenterStore) ListMCPAudits(filter MCPAuditFilter) ([]MCPAuditRecord, er
 		records = append(records, record)
 	}
 	return records, rows.Err()
+}
+
+func (s *CenterStore) CountMCPAudits(filter MCPAuditFilter) (int, error) {
+	where, arguments := mcpAuditWhere(filter)
+	var total int
+	err := s.db.QueryRow("SELECT COUNT(*) FROM mcp_audits "+where, arguments...).Scan(&total)
+	return total, err
+}
+
+func mcpAuditWhere(filter MCPAuditFilter) (string, []interface{}) {
+	where := "WHERE 1=1"
+	arguments := make([]interface{}, 0, 7)
+	if filter.BrowserID != "" {
+		where += " AND browser_id=?"
+		arguments = append(arguments, filter.BrowserID)
+	}
+	if filter.TokenID != "" {
+		where += " AND token_id=?"
+		arguments = append(arguments, filter.TokenID)
+	}
+	if filter.Tool != "" {
+		where += " AND tool=?"
+		arguments = append(arguments, filter.Tool)
+	}
+	if filter.Result == "ok" {
+		where += " AND ok=1"
+	}
+	if filter.Result == "err" {
+		where += " AND ok=0"
+	}
+	if filter.Query != "" {
+		where += " AND (tool LIKE ? OR args_summary LIKE ? OR summary LIKE ? OR error_code LIKE ?)"
+		match := "%" + filter.Query + "%"
+		arguments = append(arguments, match, match, match, match)
+	}
+	return where, arguments
 }
 
 type OAuthClientRecord struct {

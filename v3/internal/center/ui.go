@@ -452,6 +452,13 @@ type MCPAuditPageView struct {
 	Summary         MCPAuditSummary
 	SuccessRateText string
 	Filter          sqlstore.MCPAuditFilter
+	Total           int
+	Page            int
+	TotalPages      int
+	FirstURL        string
+	PrevURL         string
+	NextURL         string
+	LastURL         string
 	Browsers        []PresetChoice
 	Tokens          []PresetChoice
 	Rows            []MCPAuditRowView
