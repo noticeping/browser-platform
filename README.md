@@ -105,10 +105,10 @@
 
 | 文档 | 内容 |
 | :--- | :--- |
-| [deploy/README.md](deploy/README.md) | **部署指南**（中心反代、DooD / AIO / 原生 Root 与非 Root 接入、内核登记与直连免重启切换） |
+| [deploy/README.md](deploy/README.md) | **部署文档**（中心反代、DooD / AIO / 原生 Root 与非 Root 接入、内核登记与直连免重启切换） |
+| [docs/operations.md](docs/operations.md) | **使用与运维文档**（Cloudflare R2 / S3 备份接入步骤、浏览器与中心灾备策略、新机恢复、mTLS 换证与在线升级） |
 | [docs/README.md](docs/README.md) | 常青技术文档总入口 |
 | [docs/architecture.md](docs/architecture.md) | 解耦拓扑、`.bpbundle v1` 密码学规格、`owner_epoch` 租约状态机与 `v3.1` 预留接缝 |
 | [docs/engines.md](docs/engines.md) | `Chromix` / `Camoufox` 内核契约、模板库、FP5 指纹体检、Resin 轮次与两级网络防漏 |
 | [docs/automation-and-ui.md](docs/automation-and-ui.md) | 统一控制台与 `uikit` 规范、双模式看屏与双悬浮窗、中心 26 工具 `/mcp` 与 `cred-broker` 凭据注入 |
-| [docs/operations.md](docs/operations.md) | `--dir` 单目录规则、`3 × 2` 部署矩阵、S3/R2 异地备份与 mTLS 双阶段换证 |
 | [docs/roadmap.md](docs/roadmap.md) | `v3.0`（纯 Linux 生产底座）交付基线与 `v3.1`（免自编译 Mac/Win 原生扩展）规划 |

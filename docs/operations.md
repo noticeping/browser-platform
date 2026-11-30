@@ -34,15 +34,55 @@
 
 ---
 
-## 三、S3 / R2 异地备份与 mTLS 双阶段换证
+## 三、备份与灾备使用指南（Cloudflare R2 / S3 / 本地目录）与日常运维
 
-1. **S3 兼容异地云桶（`BackupSink`）与中心全量加密灾备**：
-   - **浏览器胶囊异地归档**：配置 AWS S3 / Cloudflare R2 / MinIO 桶后，每次封存生成的 `.bpbundle` 除存本地与中心外，自动幂等分段上传至云桶（对象内仅含最小路由头与密文流）。当节点整盘损毁时，在新机器凭云桶 `.bpbundle` + 主口令/恢复码即可完整盲恢复。
-   - **中心全量加密热备与一键恢复（`v3/internal/centerbackup` + `bp-center restore`）**：复用同一套 S3/R2/本地归档配置（独立命名空间 `_center`），将 `center.db`（`VACUUM INTO` 在线热备快照）、`ca.json`、`secret.key`、`vault_key.json` 打包为单一零信任加密 `.bpcenter` 归档（复用中心 `vaultKey` 公钥封装 + `Argon2id` 恢复主口令 `PassSlot` + CA `Ed25519` 签名）。后台支持按 `1 / 6 / 12 / 24` 小时自动热备并按 `1–30` 份滚动裁剪，亦支持手动触发上传与离线下载 `.bpcenter`（开启或导出前强制要求管理员显式配置恢复主口令，杜绝使用未保存随机口令导致无法解密）；新机执行 `bp-center restore`（支持 `--file`、`--local-dir` 或 `--s3-*`，省略 `--seq` 时通过 `ListSeqs` 自动拉取最新快照，非空目录默认拒绝覆盖须显式加 `--force`）即可原子还原全部 4 个 `0600` 文件。
+### 3.1 四子页分工与备份行为（`/settings?tab=backup`）
+
+管理中心「**管理员设置 → 备份与灾备**」将存储配置、浏览器备份、中心灾备与胶囊恢复彻底解耦为 4 个独立子页：
+
+| 子页 | 职责与行为 |
+| --- | --- |
+| **存储目标**（`subtab=storage`） | 统一配置共享写入目标（关闭 / S3 兼容对象存储 / 宿主机本地挂载归档目录），表单按目标类型动态展示所需字段；中心加密保存 S3 Secret Key。 |
+| **浏览器备份**（`subtab=browser`） | 独立控制是否开启浏览器胶囊自动上传及**单个浏览器保留份数**（`0–30`，默认启用并保留 `5` 份；`0` 表示不自动清理）。浏览器停机封存后，由所在节点将 `.bpbundle` 异步上传至 `<前缀>/br-<ID>/seq-*.bpbundle`，并在上传成功后按实例自动裁剪更早的旧快照（对 S3 / R2 与本地目录均生效）。关闭此开关仅停止节点上传，不影响中心灾备。 |
+| **中心灾备**（`subtab=center`） | 独立控制中心全量加密热备（`.bpcenter`，复用同一存储目标的 `<前缀>/_center/` 命名空间）。默认关闭，开启前强制要求管理员显式设置恢复主口令；打包 `center.db`（`VACUUM INTO`）+ `ca.json` + `secret.key` + `vault_key.json`（公钥封装 + `Argon2id` 主口令槽 + CA `Ed25519` 签名，服务器不落盘明文口令），支持 `1 / 6 / 12 / 24` 小时周期与 `1–30` 份自动裁剪、手动立即执行、离线下载加密包以及自动生成 `bp-center restore` 恢复命令。 |
+| **导入恢复**（`subtab=import`） | 上传 `.bpbundle` 胶囊并恢复到指定在线节点（本中心胶囊免填口令，外部节点胶囊凭恢复主口令盲恢复）。 |
+
+> **选择「宿主机本地挂载归档目录」时的归属说明**：中心与各执行节点会分别写入**各自宿主机**的该目录（浏览器胶囊不会经中心中转）。跨机部署若希望集中落盘，需在所有机器挂载同一 NFS / SMB 共享目录；多机异地灾备推荐直接使用 **Cloudflare R2 / S3**。
+
+### 3.2 Cloudflare R2 接入步骤（推荐异地备份）
+
+Cloudflare R2 永久免费套餐包含 **10 GB/月存储、100 万次 A 类请求（上传/列举）、1,000 万次 B 类请求（下载）及免费公网下行流量**（需在 Cloudflare 绑定付款方式激活，额度内账单为 `$0`）。配合系统内置的单实例与中心保留份数自动裁剪，个人及小团队常规集群可长期稳定运行在免费额度内。
+
+1. **前置条件：设置并备份「恢复主口令」**
+   - 进入管理中心 **管理员设置 → 密码与主口令 → 恢复主口令**，设置至少 12 位恢复主口令，勾选 **同步更新全部在线节点** 并保存；
+   - 务必将该口令保存在密码管理器或离线安全位置（丢失将无法解密 `.bpcenter` / `.bpbundle`）。
+2. **在 Cloudflare Dashboard 创建私有桶与最小权限 Token**
+   - 进入 **R2 Object Storage → Create bucket** 创建私有桶（如 `bp-capsules`，不要开启 Public Access）；
+   - 在桶的 **Settings** 页面复制 **S3 API Endpoint**，格式为 `https://<AccountID>.r2.cloudflarestorage.com`（⚠️ **末尾不要拼接 `/<bucket>`**，本系统默认走 path-style 会自动拼接桶名）；
+   - 桶默认自带的生命周期规则 **`Default Multipart Abort Rule`（7 天后中止未完成的分片上传）保持启用即可**，它只清理异常中断的分片残片，绝不会删除已上传成功的备份，也不影响本系统的单次完整 `PUT` 上传；
+   - 进入 **R2 → Manage R2 API Tokens → Create API token**：权限选 **Object Read & Write**，作用域仅勾选刚才新建的桶（最小权限），创建后复制 **Access Key ID** 与 **Secret Access Key**。
+3. **在管理中心保存存储目标**
+   - 打开 **管理员设置 → 备份与灾备 → 存储目标**，按以下填写：
+     - **备份目标类型**：`S3 兼容对象存储（AWS S3 / Cloudflare R2 / MinIO）`
+     - **S3 Endpoint URL**：`https://<AccountID>.r2.cloudflarestorage.com`
+     - **Region**：`auto`
+     - **Bucket**：刚创建的桶名（如 `bp-capsules`）
+     - **Access Key ID / Secret Access Key**：第 2 步生成的凭据
+     - **对象路径前缀（可选）**：如 `prod/`（用于区分环境）
+   - 点击 **保存存储目标配置**（系统自动按当前「浏览器备份」开关同步给全部在线节点）。
+4. **启用备份并验证连通性**
+   - **浏览器备份**：切到「**浏览器备份**」子页，确认已勾选 **启用浏览器胶囊自动备份** 并设定合适的 **单个浏览器保留份数**（默认 `5` 份，按需选 `1–30` 或 `0`），点击 **保存并同步到在线节点**；
+   - **中心灾备**：切到「**中心灾备**」子页，勾选 **启用中心定时加密热备**（建议每 `6` 小时、保留 `7` 份）保存策略，然后点击右上角 **立即执行热备**；
+   - 看到「最新快照序号」变为 `#1` 且无报错即验证成功；建议将页面底部的 **`bp-center restore` 一键恢复命令**（连同 R2 凭据与恢复主口令）离线留底。
+
+### 3.3 新机恢复、mTLS 双阶段换证与分层在线升级
+
+1. **新机一键恢复与换中心两条合规路径**：
+   - **路径 A（整机灾备无缝还原）**：在新机执行 `bp-center restore`（支持 `--file`、`--local-dir` 或 `--s3-*`，支持环境变量 `BP_S3_SECRET_KEY` / `BP_RECOVERY_PASSPHRASE` 避免密码进入命令行历史；省略 `--seq` 时自动拉取最新快照，非空目录默认拒绝覆盖须加 `--force`），原子还原 `center.db`、`ca.json`、`secret.key`、`vault_key.json` 四个 `0600` 文件；启动 `bp-center serve` 后原管理员密码立即可用且全部存量节点免重注册自动恢复 mTLS 连接。
+   - **路径 B（全新中心换根）**：新中心生成全新 CA，在各节点执行 `bp-node enroll --replace-center --token <token>` 显式换根后自动上报本地浏览器与最新胶囊。
 2. **mTLS 注册与双阶段安全换证**：
    - 节点首次接入使用中心签发的一次性 Enrollment Token 获取客户端证书并固定中心 CA Pin；未注册启动的 `bp-node serve` 每 2 秒轮询本地 SQLite 的 `enrollment_json`，执行 `bp-node enroll` 后自动同步中心金库公钥并建立 mTLS 反向通道与心跳，无需重启进程；
-   - 证书在线续期采用**双阶段确认**：中心签发新证书后，必须收到节点落盘激活回执才吊销旧证书序号，消除网络抖动导致的断联死锁；
-   - **换新中心两条合规路径**：① 在新机执行 `bp-center restore` 从 S3/R2 或离线 `.bpcenter` 加密包一键还原 `center.db`、`ca.json`、`secret.key`、`vault_key.json` 后启动 `bp-center serve`，原管理员密码立即可用且全部存量节点免重注册自动恢复 mTLS 连接；② 全新中心生成新 CA，在节点执行 `bp-node enroll --replace-center --token <token>` 显式换根后自动上报全量本地浏览器与最新胶囊。
+   - 证书在线续期采用**双阶段确认**：中心签发新证书后，必须收到节点落盘激活回执才吊销旧证书序号，消除网络抖动导致的断联死锁。
 3. **版本注入、遥测与分层在线升级（`v3/internal/buildinfo` + `v3/internal/selfupdate`）**：
-   - 发版构建（`.github/workflows/release.yml` 与 5 个 Dockerfile）统一通过 `-ldflags` 向全部二进制注入真实 `VERSION` 与短 `Commit`；`bp-center --version`、`bp-node --version`、控制台页脚与节点心跳均展示真实版本；
-   - 运行时实测进程部署形态（`native` / `aio` / `docker`）与二进制目录实际可写性：原生可写部署支持在中心 `/settings?tab=system` 或 `/nodes` 发起一键升级（下载 `.tar.gz` → 强制校验 `SHA256SUMS.txt` 与 ELF 文件头 → 同盘原子替换 → 优雅停服并经 `execve` 原地平滑重启，兼容 `systemd` / `systemd --user` / `nohup`）；原生只读加固部署与 Docker / AIO 容器不进行进程内覆写，界面自动给出精准的一键复制宿主机/镜像升级命令（DooD 节点额外支持一键经 `docker.sock` 刷新 `bp-relay` / `bp-worker` 底座镜像）。
+   - 发版构建（`.github/workflows/release.yml` 与 5 个 Dockerfile）统一通过 `-ldflags` 向全部二进制注入真实 `VERSION` 与短 `Commit`（Release `.tar.gz` 使用 `--owner=0 --group=0` 规范化属主）；`bp-center --version`、`bp-node --version`、控制台左侧栏与节点心跳均展示真实版本；
+   - 运行时实测进程部署形态（`native` / `aio` / `docker`）与二进制目录实际可写性：原生可写部署支持在中心 `/settings?tab=system` 或 `/nodes` 发起一键升级（下载 `.tar.gz` → 强制校验 `SHA256SUMS.txt` 与 ELF 文件头 → 同盘原子替换 → 优雅停服并经 `execve` 原地平滑重启，兼容 `systemd` / `systemd --user` / `nohup`）；原生只读加固部署与 Docker / AIO 容器不进行进程内覆写，界面自动给出带 `--no-same-owner` 的一键复制宿主机/镜像升级命令（DooD 节点额外支持一键经 `docker.sock` 刷新 `bp-relay` / `bp-worker` 底座镜像）。
