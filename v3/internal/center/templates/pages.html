@@ -3508,54 +3508,61 @@
   <div class="tab-pane" data-tab-pane="admin-backup-tabs" data-pane-name="import" hidden>
     <div class="panel-heading">
       <div>
-        <h2>浏览器恢复（中心本地金库 / 外部存储 / 上传文件）</h2>
-        <p>支持从中心本地金库秒级找回、直接从 Cloudflare R2 / S3 / 本地归档拉取恢复，或上传离线 <code>.bpbundle</code> 文件跨集群盲恢复。按原 <code>Browser ID</code> 恢复至目标节点：运行中实例需先停止，恢复旧序号自动保持单调不撞号。</p>
+        <h2>浏览器恢复</h2>
+        <p>按原 <code>Browser ID</code> 恢复至目标节点；运行中实例需先停止，恢复旧序号自动保持单调不撞号。</p>
       </div>
     </div>
     <div class="panel-body stack-form">
-      <div class="restore-source-card stack-form">
-        <div class="restore-source-head">
-          <div>
-            <h3>1. 从中心本地金库恢复 <span class="count-pill">{{len .VaultBackups}}</span></h3>
-            <p class="field-help" style="margin:2px 0 0">目录：<code class="mono">{{.CenterVaultDir}}</code>（零外网流量；支持找回误删实例或回滚历史版本，可清理已删除实例的残留旧胶囊）</p>
-          </div>
+      <div class="restore-seg-tabs" data-tab-group="admin-restore-source-tabs" data-tab-param="source" data-tab-auto-params="remote:scan_remote" role="tablist" aria-label="浏览器恢复来源">
+        <button type="button" class="restore-seg-tab active" data-tab-target="vault" role="tab" aria-selected="true">{{icon "shield"}}本地金库 <span class="count-pill">{{len .VaultBackups}}</span></button>
+        <button type="button" class="restore-seg-tab" data-tab-target="remote" role="tab" aria-selected="false">{{icon "cloud"}}外部存储</button>
+        <button type="button" class="restore-seg-tab" data-tab-target="upload" role="tab" aria-selected="false">{{icon "upload"}}上传文件</button>
+      </div>
+
+      <div class="tab-pane stack-form" data-tab-pane="admin-restore-source-tabs" data-pane-name="vault">
+        <div class="restore-meta-bar">
+          <span class="restore-meta-path" title="{{.CenterVaultDir}}"><span>金库</span><code class="mono">{{.CenterVaultDir}}</code><button type="button" class="id-hover-badge" data-copy-text="{{.CenterVaultDir}}" title="复制中心本地金库目录">复制</button></span>
+          <span class="restore-meta-note">零外网流量 · 支持找回已删除实例</span>
         </div>
         {{if .VaultBackups}}
-        <div class="fleet-ver-list">
+        <div class="restore-list">
           {{range .VaultBackups}}
-          <div class="fleet-ver-item">
-            <div class="fleet-ver-main">
-              <div class="entity-title-row">
-                <strong>{{.BrowserName}}</strong>
-                {{if .Active}}
-                  {{if .IsRunning}}<span class="badge warning">活跃 · 运行中</span>{{else}}<span class="badge info">活跃实例</span>{{end}}
-                {{else}}
-                  <span class="badge">已删除实例</span>
-                {{end}}
+          <article class="restore-item">
+            <div class="restore-item-info">
+              <div class="restore-item-head">
+                <div class="restore-item-title">
+                  <strong class="restore-item-name" title="{{.BrowserName}}">{{.BrowserName}}</strong>
+                  {{if .Active}}
+                    {{if .IsRunning}}<span class="badge warning">运行中</span>{{else}}<span class="badge info">活跃</span>{{end}}
+                  {{else}}
+                    <span class="badge">已删除</span>
+                  {{end}}
+                </div>
                 <button type="button" class="id-hover-badge" data-copy-text="{{.BrowserID}}" title="浏览器 ID：{{.BrowserID}}（点击复制）">ID</button>
               </div>
-              <div class="entity-subline">
+              <div class="restore-item-meta">
                 <span>共 {{len .Seqs}} 份</span>
-                <span class="meta-sep">·</span>
-                <span class="mono">最新 #{{.LatestSeq}} ({{.LatestSize}})</span>
-                {{if .LatestTime}}<span class="meta-sep">·</span><span class="mono">{{.LatestTime}}</span>{{end}}
-                {{if .NodeName}}<span class="meta-sep">·</span><span>当前节点 {{.NodeName}}</span>{{end}}
+                <span class="mono">最新 #{{.LatestSeq}} · {{.LatestSize}}</span>
+                {{if .LatestTime}}<span class="mono">{{.LatestTime}}</span>{{end}}
+                {{if .NodeName}}<span>节点 {{.NodeName}}</span>{{end}}
               </div>
             </div>
-            <div class="restore-row-actions">
-              <form class="restore-row-form" method="post" action="/capsules/restore-vault"{{if .Active}} data-confirm="将覆盖当前活跃浏览器「{{.BrowserName}}」的状态（覆盖前的最新快照仍保留在中心金库中，可随时撤回），确认恢复？"{{end}}>
+            <div class="restore-item-controls">
+              <form class="restore-item-form" method="post" action="/capsules/restore-vault"{{if .Active}} data-confirm="将覆盖当前活跃浏览器「{{.BrowserName}}」的状态（覆盖前的最新快照仍保留在中心金库中，可随时撤回），确认恢复？"{{end}}>
                 <input type="hidden" name="csrf" value="{{$.CSRF}}">
                 <input type="hidden" name="browser_id" value="{{.BrowserID}}">
-                <select name="seq" aria-label="选择恢复版本">
-                  {{range .Seqs}}<option value="{{.}}">Seq #{{.}}</option>{{end}}
-                </select>
-                <select name="target_node_id" aria-label="目标恢复节点" required>
-                  {{range $.Nodes}}<option value="{{.ID}}">{{.Name}}{{if not .TunnelOnline}} (离线){{end}}</option>{{end}}
-                </select>
+                <div class="restore-item-selects">
+                  <select name="seq" aria-label="选择恢复版本">
+                    {{range .Seqs}}<option value="{{.}}">Seq #{{.}}</option>{{end}}
+                  </select>
+                  <select name="target_node_id" aria-label="目标恢复节点" required>
+                    {{range $.Nodes}}<option value="{{.ID}}">{{.Name}}{{if not .TunnelOnline}} (离线){{end}}</option>{{end}}
+                  </select>
+                </div>
                 <button type="submit" class="btn-primary btn-sm"{{if or .IsRunning (not $.Nodes)}} disabled{{end}}{{if .IsRunning}} title="请先停止该浏览器再恢复"{{end}}>恢复到节点</button>
               </form>
               {{if not .Active}}
-              <form method="post" action="/capsules/delete-vault" style="margin:0" data-confirm="将永久删除已删除实例「{{.BrowserName}}」在中心本地金库中的全部历史胶囊（不影响 R2 / 外部存储），确认清理？">
+              <form class="restore-item-delete" method="post" action="/capsules/delete-vault" data-confirm="将永久删除已删除实例「{{.BrowserName}}」在中心本地金库中的全部历史胶囊（不影响 R2 / 外部存储），确认清理？">
                 <input type="hidden" name="csrf" value="{{$.CSRF}}">
                 <input type="hidden" name="browser_id" value="{{.BrowserID}}">
                 <input type="hidden" name="seq" value="0">
@@ -3563,85 +3570,88 @@
               </form>
               {{end}}
             </div>
-          </div>
+          </article>
           {{end}}
         </div>
         {{else}}
-        <div class="empty-state" style="padding:18px">
+        <div class="empty-state">
           <strong>中心本地金库暂无胶囊文件</strong>
           <p>浏览器实例首次停机封存后会自动同步到此处。</p>
         </div>
         {{end}}
       </div>
 
-      <div class="restore-source-card stack-form">
-        <div class="restore-source-head">
+      <div class="tab-pane stack-form" data-tab-pane="admin-restore-source-tabs" data-pane-name="remote" hidden>
+        <div class="restore-remote-bar">
           <div>
-            <h3>2. 从外部存储目标直接拉取恢复</h3>
-            <p class="field-help" style="margin:2px 0 0">直接扫描已配置的 {{if eq .Backup.Kind "s3"}}S3 / Cloudflare R2 ({{.Backup.Bucket}}){{else if eq .Backup.Kind "local"}}本地归档目录 ({{.Backup.LocalDir}}){{else}}外部存储目标{{end}} 并流式拉取恢复，无需手动下载再上传。</p>
+            <strong>{{if eq .Backup.Kind "s3"}}S3 / Cloudflare R2 · {{.Backup.Bucket}}{{else if eq .Backup.Kind "local"}}宿主机本地归档 · {{.Backup.LocalDir}}{{else}}尚未配置外部存储目标{{end}}</strong>
+            <p>直接流式拉取恢复，免手动下载上传（自动排除中心灾备目录 <code>_center/</code>）。</p>
           </div>
           {{if ne .Backup.Kind "none"}}
-          <a class="button btn-quiet btn-sm" href="/settings?tab=backup&amp;subtab=import&amp;scan_remote=1">{{icon "refresh"}}{{if .RemoteBackupScanned}}重新扫描外部存储{{else}}扫描存储目标中的备份{{end}}</a>
+          <a class="button btn-primary btn-sm" href="/settings?tab=backup&amp;subtab=import&amp;source=remote&amp;scan_remote=1">{{icon "refresh"}}{{if .RemoteBackupScanned}}重新扫描{{else}}扫描存储目标{{end}}</a>
           {{end}}
         </div>
         {{if eq .Backup.Kind "none"}}
-        <div class="notice">当前尚未配置外部存储目标；如需从 Cloudflare R2 / S3 或本地归档目录拉取恢复，请先前往「存储目标」子页配置。</div>
+        <div class="notice">当前尚未配置外部存储目标；请先前往左侧「存储目标」配置 Cloudflare R2 / S3 或本地归档目录。</div>
         {{else if .RemoteBackupScanError}}
         <div class="notice danger">扫描外部存储失败：{{.RemoteBackupScanError}}</div>
         {{else if .RemoteBackupScanned}}
           {{if .RemoteBackups}}
-          <div class="fleet-ver-list">
+          <div class="restore-list">
             {{range .RemoteBackups}}
-            <div class="fleet-ver-item">
-              <div class="fleet-ver-main">
-                <div class="entity-title-row">
-                  <strong>{{.BrowserName}}</strong>
-                  {{if .Active}}
-                    {{if .IsRunning}}<span class="badge warning">活跃 · 运行中</span>{{else}}<span class="badge info">活跃实例</span>{{end}}
-                  {{else}}
-                    <span class="badge">已删除 / 外部实例</span>
-                  {{end}}
+            <article class="restore-item">
+              <div class="restore-item-info">
+                <div class="restore-item-head">
+                  <div class="restore-item-title">
+                    <strong class="restore-item-name" title="{{.BrowserName}}">{{.BrowserName}}</strong>
+                    {{if .Active}}
+                      {{if .IsRunning}}<span class="badge warning">运行中</span>{{else}}<span class="badge info">活跃</span>{{end}}
+                    {{else}}
+                      <span class="badge">已删除 / 外部</span>
+                    {{end}}
+                  </div>
                   <button type="button" class="id-hover-badge" data-copy-text="{{.BrowserID}}" title="浏览器 ID：{{.BrowserID}}（点击复制）">ID</button>
                 </div>
-                <div class="entity-subline">
+                <div class="restore-item-meta">
                   <span>共 {{len .Seqs}} 份</span>
-                  <span class="meta-sep">·</span>
                   <span class="mono">最新 #{{.LatestSeq}}</span>
                 </div>
               </div>
-              <div class="restore-row-actions">
-                <form class="restore-row-form" method="post" action="/capsules/restore-remote"{{if .Active}} data-confirm="将从外部存储拉取并覆盖当前活跃浏览器「{{.BrowserName}}」的状态（覆盖前的最新快照仍保留在金库中，可随时撤回），确认恢复？"{{end}}>
+              <div class="restore-item-controls">
+                <form class="restore-item-form" method="post" action="/capsules/restore-remote"{{if .Active}} data-confirm="将从外部存储拉取并覆盖当前活跃浏览器「{{.BrowserName}}」的状态（覆盖前的最新快照仍保留在金库中，可随时撤回），确认恢复？"{{end}}>
                   <input type="hidden" name="csrf" value="{{$.CSRF}}">
                   <input type="hidden" name="browser_id" value="{{.BrowserID}}">
-                  <select name="seq" aria-label="选择外部存储版本">
-                    {{range .Seqs}}<option value="{{.}}">Seq #{{.}}</option>{{end}}
-                  </select>
-                  <select name="target_node_id" aria-label="目标恢复节点" required>
-                    {{range $.Nodes}}<option value="{{.ID}}">{{.Name}}{{if not .TunnelOnline}} (离线){{end}}</option>{{end}}
-                  </select>
+                  <div class="restore-item-selects">
+                    <select name="seq" aria-label="选择外部存储版本">
+                      {{range .Seqs}}<option value="{{.}}">Seq #{{.}}</option>{{end}}
+                    </select>
+                    <select name="target_node_id" aria-label="目标恢复节点" required>
+                      {{range $.Nodes}}<option value="{{.ID}}">{{.Name}}{{if not .TunnelOnline}} (离线){{end}}</option>{{end}}
+                    </select>
+                  </div>
                   <button type="submit" class="btn-primary btn-sm"{{if or .IsRunning (not $.Nodes)}} disabled{{end}}{{if .IsRunning}} title="请先停止该浏览器再恢复"{{end}}>拉取并恢复</button>
                 </form>
               </div>
-            </div>
+            </article>
             {{end}}
           </div>
           {{else}}
-          <div class="empty-state" style="padding:18px">
+          <div class="empty-state">
             <strong>外部存储中未发现浏览器胶囊</strong>
-            <p>仅扫描 <code>br-*/</code> 浏览器备份目录（中心灾备目录 <code>_center/</code> 已自动排除）。</p>
+            <p>仅扫描 <code>br-*/</code> 浏览器备份目录。</p>
           </div>
           {{end}}
         {{else}}
-        <div class="notice">为避免打开设置页时产生多余外部请求，请点击右上角「扫描存储目标中的备份」按需拉取清单。</div>
+        <div class="empty-state">
+          <strong>按需扫描外部存储</strong>
+          <p>点击上方「扫描存储目标」拉取 R2 / S3 / 本地归档中的浏览器备份列表，避免平时打开设置页产生多余请求。</p>
+        </div>
         {{end}}
       </div>
 
-      <div class="restore-source-card stack-form">
-        <div class="restore-source-head">
-          <div>
-            <h3>3. 上传本地 <code>.bpbundle</code> 文件恢复</h3>
-            <p class="field-help" style="margin:2px 0 0">适用于离线导出留底的胶囊文件，或填写原集群「恢复主口令」进行跨集群盲恢复。</p>
-          </div>
+      <div class="tab-pane stack-form" data-tab-pane="admin-restore-source-tabs" data-pane-name="upload" hidden>
+        <div class="restore-meta-bar">
+          <span>适用于离线导出的 <code>.bpbundle</code> 文件或跨集群盲恢复（本中心胶囊免填恢复主口令）。</span>
         </div>
         <form class="stack-form" method="post" action="/capsules/import" enctype="multipart/form-data">
           <input type="hidden" name="csrf" value="{{.CSRF}}">
