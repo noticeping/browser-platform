@@ -200,6 +200,61 @@ func TestS3SinkPutGetPruneAndSigV4(t *testing.T) {
 	}
 }
 
+func TestS3SessionTokenSigV4(t *testing.T) {
+	const accessKey, secretKey = "test-access", "test-secret"
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := verifySigV4(r, nil, accessKey, secretKey); err != nil {
+			t.Errorf("invalid SigV4 request: %v", err)
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	sink, err := NewS3Sink(S3Config{
+		Endpoint: "http://s3.example.test", Bucket: "test-bucket", Region: "us-east-1", AccessKey: accessKey,
+		SecretKey: secretKey, SessionToken: "test-session-token", Client: &http.Client{Transport: handlerTransport{handler: handler}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sink.Get(context.Background(), "browser-a", 1, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSigV4GoldenVector(t *testing.T) {
+	const date = "20130524T000000Z"
+	const authorization = "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20130524/auto/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=dd9bb5d179f0ee58d628f658d4faf22dbe42a060760808f23481cd9ee6a82d30"
+	sink, err := NewS3Sink(S3Config{
+		Endpoint: "https://example.r2.cloudflarestorage.com", Bucket: "test-bucket", Region: "auto",
+		AccessKey: "AKIDEXAMPLE", SecretKey: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodGet,
+		"https://example.r2.cloudflarestorage.com/test-bucket/object?continuation-token=part%2F~&list-type=2", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotAuthorization := sink.sign(req, emptySHA256, date)
+	canonicalRequest, _ := sink.canonicalRequest(req)
+	wantCanonicalRequest := "GET\n/test-bucket/object\ncontinuation-token=part%2F~&list-type=2\n" +
+		"host:example.r2.cloudflarestorage.com\n" +
+		"x-amz-content-sha256:" + emptySHA256 + "\n" +
+		"x-amz-date:" + date + "\n\n" +
+		"host;x-amz-content-sha256;x-amz-date\n" + emptySHA256
+	if canonicalRequest != wantCanonicalRequest {
+		t.Fatalf("CanonicalRequest = %q, want %q", canonicalRequest, wantCanonicalRequest)
+	}
+	if !strings.Contains(canonicalRequest, "x-amz-date:"+date+"\n\nhost;") {
+		t.Fatalf("CanonicalRequest is missing the standard blank line: %q", canonicalRequest)
+	}
+	if gotAuthorization != authorization {
+		t.Fatalf("Authorization = %q, want %q", gotAuthorization, authorization)
+	}
+}
+
 type handlerTransport struct {
 	handler http.Handler
 }
@@ -246,16 +301,21 @@ func verifySigV4(r *http.Request, body []byte, accessKey, secretKey string) erro
 	if len(parts) != 5 || parts[0] != accessKey || parts[2] != "us-east-1" || parts[3] != "s3" || parts[4] != "aws4_request" {
 		return fmt.Errorf("unexpected credential scope %q", credential)
 	}
-	if strings.TrimPrefix(fields[1], "SignedHeaders=") != "host;x-amz-content-sha256;x-amz-date" {
+	signedHeaders := "host;x-amz-content-sha256;x-amz-date"
+	canonicalHeaders := "host:" + strings.ToLower(r.Host) + "\n" +
+		"x-amz-content-sha256:" + r.Header.Get("X-Amz-Content-Sha256") + "\n" +
+		"x-amz-date:" + r.Header.Get("X-Amz-Date") + "\n"
+	if token := r.Header.Get("X-Amz-Security-Token"); token != "" {
+		canonicalHeaders += "x-amz-security-token:" + token + "\n"
+		signedHeaders += ";x-amz-security-token"
+	}
+	if strings.TrimPrefix(fields[1], "SignedHeaders=") != signedHeaders {
 		return fmt.Errorf("unexpected signed headers %q", fields[1])
 	}
 	date := r.Header.Get("X-Amz-Date")
-	canonicalHeaders := "host:" + strings.ToLower(r.Host) + "\n" +
-		"x-amz-content-sha256:" + r.Header.Get("X-Amz-Content-Sha256") + "\n" + "x-amz-date:" + date
-	query := r.URL.Query().Encode()
-	query = strings.ReplaceAll(query, "+", "%20")
+	query := canonicalQuery(r.URL.Query())
 	canonicalRequest := strings.Join([]string{r.Method, r.URL.EscapedPath(), query, canonicalHeaders,
-		"host;x-amz-content-sha256;x-amz-date", r.Header.Get("X-Amz-Content-Sha256")}, "\n")
+		signedHeaders, r.Header.Get("X-Amz-Content-Sha256")}, "\n")
 	requestHash := sha256.Sum256([]byte(canonicalRequest))
 	scope := strings.Join(parts[1:], "/")
 	toSign := "AWS4-HMAC-SHA256\n" + date + "\n" + scope + "\n" + hex.EncodeToString(requestHash[:])

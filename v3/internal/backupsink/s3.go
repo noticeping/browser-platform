@@ -249,23 +249,18 @@ func (s *S3Sink) Prune(ctx context.Context, browserID string, keep int) error {
 
 func (s *S3Sink) send(req *http.Request, payloadHash string) (*http.Response, error) {
 	date := time.Now().UTC().Format("20060102T150405Z")
+	req.Header.Set("Authorization", s.sign(req, payloadHash, date))
+	return s.client.Do(req)
+}
+
+func (s *S3Sink) sign(req *http.Request, payloadHash, date string) string {
 	day := date[:8]
 	req.Header.Set("X-Amz-Content-Sha256", payloadHash)
 	req.Header.Set("X-Amz-Date", date)
 	if s.sessionToken != "" {
 		req.Header.Set("X-Amz-Security-Token", s.sessionToken)
 	}
-	canonicalHeaders := "host:" + strings.ToLower(req.URL.Host) + "\n" +
-		"x-amz-content-sha256:" + payloadHash + "\n" + "x-amz-date:" + date
-	signedHeaders := "host;x-amz-content-sha256;x-amz-date"
-	if s.sessionToken != "" {
-		canonicalHeaders += "\nx-amz-security-token:" + s.sessionToken
-		signedHeaders += ";x-amz-security-token"
-	}
-	canonicalRequest := strings.Join([]string{
-		req.Method, req.URL.EscapedPath(), canonicalQuery(req.URL.Query()), canonicalHeaders,
-		signedHeaders, payloadHash,
-	}, "\n")
+	canonicalRequest, signedHeaders := s.canonicalRequest(req)
 	hash := sha256.Sum256([]byte(canonicalRequest))
 	scope := day + "/" + s.region + "/s3/aws4_request"
 	toSign := "AWS4-HMAC-SHA256\n" + date + "\n" + scope + "\n" + hex.EncodeToString(hash[:])
@@ -274,8 +269,23 @@ func (s *S3Sink) send(req *http.Request, payloadHash string) (*http.Response, er
 	serviceKey := hmacSHA256(regionKey, "s3")
 	signingKey := hmacSHA256(serviceKey, "aws4_request")
 	signature := hex.EncodeToString(hmacSHA256(signingKey, toSign))
-	req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential="+s.accessKey+"/"+scope+", SignedHeaders="+signedHeaders+", Signature="+signature)
-	return s.client.Do(req)
+	return "AWS4-HMAC-SHA256 Credential=" + s.accessKey + "/" + scope + ", SignedHeaders=" + signedHeaders + ", Signature=" + signature
+}
+
+func (s *S3Sink) canonicalRequest(req *http.Request) (string, string) {
+	canonicalHeaders := "host:" + strings.ToLower(req.URL.Host) + "\n" +
+		"x-amz-content-sha256:" + req.Header.Get("X-Amz-Content-Sha256") + "\n" +
+		"x-amz-date:" + req.Header.Get("X-Amz-Date") + "\n"
+	signedHeaders := "host;x-amz-content-sha256;x-amz-date"
+	if token := req.Header.Get("X-Amz-Security-Token"); token != "" {
+		canonicalHeaders += "x-amz-security-token:" + token + "\n"
+		signedHeaders += ";x-amz-security-token"
+	}
+	canonicalRequest := strings.Join([]string{
+		req.Method, req.URL.EscapedPath(), canonicalQuery(req.URL.Query()), canonicalHeaders,
+		signedHeaders, req.Header.Get("X-Amz-Content-Sha256"),
+	}, "\n")
+	return canonicalRequest, signedHeaders
 }
 
 func (s *S3Sink) objectKey(browserID string, stateSeq uint64) (string, error) {
@@ -325,7 +335,8 @@ func canonicalQuery(values url.Values) string {
 }
 
 func awsEscape(value string) string {
-	return strings.ReplaceAll(url.QueryEscape(value), "+", "%20")
+	escaped := strings.ReplaceAll(url.QueryEscape(value), "+", "%20")
+	return strings.ReplaceAll(escaped, "%7E", "~")
 }
 
 func hmacSHA256(key []byte, value string) []byte {
