@@ -874,6 +874,10 @@ func (s *Server) centerTypeSecret(w http.ResponseWriter, r *http.Request, browse
 		http.Error(w, "browser input unavailable", http.StatusConflict)
 		return
 	}
+	if _, err := s.TouchAIOperation(browserID); err != nil {
+		http.Error(w, "visual input is owned by the human", http.StatusConflict)
+		return
+	}
 	if err := target.TypeText(r.Context(), request.Value); err != nil {
 		http.Error(w, "secret input failed", http.StatusBadGateway)
 		return
@@ -916,6 +920,8 @@ func (s *Server) centerStopBrowser(w http.ResponseWriter, r *http.Request, brows
 			return
 		}
 	}
+	s.clearCollabOnStop(browserID)
+	s.notifyCenterSync()
 	if client, enrollment, err := s.centerSyncClient(); err == nil {
 		uploadErr := s.uploadCenterOutbox(client, enrollment)
 		if uploadErr != nil {

@@ -55,6 +55,7 @@ type InstanceController interface {
 	Status(context.Context, string) (BrowserInfo, error)
 	SwitchProxyRound(context.Context, string, string) error
 	CollabOwner(context.Context, string) (string, error)
+	MarkAIActive(context.Context, string) error
 	CollabHandoff(context.Context, string, string) error
 	WaitForHuman(context.Context, string, time.Duration) error
 	EndOperation(context.Context, string, bool) error
@@ -366,6 +367,18 @@ func (s *Server) execute(ctx context.Context, name string, args toolArgs, claims
 	text := func(value string) toolCallResult {
 		return toolCallResult{Content: []toolContent{{Type: "text", Text: value}}}
 	}
+	if visualTool(name) || name == "proxy_round_switch" || name == "credential_autofill" {
+		owner, err := s.config.Instances.CollabOwner(ctx, args.BrowserID)
+		if err != nil {
+			return toolCallResult{}, errors.New("collaboration state unavailable")
+		}
+		if owner == "human" {
+			return toolCallResult{}, errors.New("visual input is owned by the human")
+		}
+		if err := s.config.Instances.MarkAIActive(ctx, args.BrowserID); err != nil {
+			return toolCallResult{}, err
+		}
+	}
 	switch name {
 	case "browser_list":
 		browsers, err := s.config.Instances.List(ctx)
@@ -436,15 +449,6 @@ func (s *Server) execute(ctx context.Context, name string, args toolArgs, claims
 			return toolCallResult{}, errors.New("operation end failed")
 		}
 		return text("operation ended"), nil
-	}
-	if visualTool(name) {
-		owner, err := s.config.Instances.CollabOwner(ctx, args.BrowserID)
-		if err != nil {
-			return toolCallResult{}, errors.New("collaboration state unavailable")
-		}
-		if owner == "human" {
-			return toolCallResult{}, errors.New("visual input is owned by the human")
-		}
 	}
 	target, err := s.config.Targets.Target(args.BrowserID)
 	if err != nil {

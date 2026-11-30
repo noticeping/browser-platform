@@ -18,7 +18,7 @@
 #shield{position:fixed;inset:0;z-index:1;display:none;background:transparent;box-shadow:inset 0 0 0 3px rgba(37,99,235,.78);cursor:not-allowed;pointer-events:auto}
 #shield.on{display:block}
 #bar{position:fixed;top:12px;right:14px;z-index:3;pointer-events:auto;display:flex;flex-direction:column;gap:6px;max-width:360px;padding:6px 10px;border-radius:10px;background:rgba(15,23,42,.9);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border:1px solid rgba(148,163,184,.34);color:#f8fafc;font-size:12px;line-height:1.3;box-shadow:0 8px 24px rgba(0,0,0,.38);user-select:none;touch-action:none}
-#bar.is-ai{border-color:rgba(59,130,246,.85)}
+#bar.is-ai{border-color:rgba(59,130,246,.88);box-shadow:0 0 0 2px rgba(59,130,246,.26),0 8px 24px rgba(0,0,0,.42)}
 #bar.is-human{border-color:rgba(245,158,11,.88);box-shadow:0 0 0 2px rgba(245,158,11,.22),0 8px 24px rgba(0,0,0,.42)}
 #bar.is-min{padding:4px 6px;border-radius:999px}
 .row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
@@ -317,9 +317,12 @@
       const r = await fetch(base + '_bp/collab', { credentials: 'same-origin', cache: 'no-store' });
       if (r.ok) {
         const next = await r.json();
-        const justHanded = next.active && next.owner === 'human' && !(state.active && state.owner === 'human');
+        const wasAI = Boolean(state.active && state.owner === 'ai');
+        const wasHuman = Boolean(state.active && state.owner === 'human');
+        const nextAI = Boolean(next.active && next.owner === 'ai');
+        const nextHuman = Boolean(next.active && next.owner === 'human');
         state = next;
-        if (justHanded) collapsed = false;
+        if ((nextHuman && !wasHuman) || (nextAI && !wasAI)) collapsed = false;
       }
       if (round.supported) {
         const rr = await fetch(base + '_bp/round', { credentials: 'same-origin', cache: 'no-store' });

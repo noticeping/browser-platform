@@ -48,6 +48,7 @@ type Config struct {
 	Store                   *sqlstore.NodeStore
 	Plugins                 map[string]engines.Plugin
 	IdleCheckInterval       time.Duration
+	AIIdleTTL               time.Duration
 	OnSelfRestart           func(string)
 	SelfUpdateExecutable    string
 	SelfUpdateContainerized *bool
@@ -69,6 +70,9 @@ type Server struct {
 	collabMu                 sync.Mutex
 	collabStates             map[string]noderuntime.CollabState
 	collabNotify             map[string]chan struct{}
+	aiIdleTTL                time.Duration
+	lastAIActivity           map[string]time.Time
+	lastAIPersist            map[string]time.Time
 	closed                   bool
 	stopSync                 chan struct{}
 	syncCtx                  context.Context
@@ -154,6 +158,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.Backend == "" {
 		cfg.Backend = "native"
+	}
+	if cfg.AIIdleTTL == 0 {
+		cfg.AIIdleTTL = defaultAIIdleTTL
 	}
 	if cfg.Backend != "native" && cfg.Backend != "docker" {
 		return nil, errors.New("backend must be native or docker")
@@ -264,6 +271,7 @@ func New(cfg Config) (*Server, error) {
 		lastSentSnapshots: make(map[string][32]byte), centerSyncNotify: make(chan struct{}, 1),
 		heartbeatIntervalChanged: make(chan struct{}, 1), heartbeatInterval: heartbeatInterval,
 		collabStates: make(map[string]noderuntime.CollabState), collabNotify: make(map[string]chan struct{}),
+		aiIdleTTL: cfg.AIIdleTTL, lastAIActivity: make(map[string]time.Time), lastAIPersist: make(map[string]time.Time),
 		tunnelConns: make(map[*registeredTunnelConn]struct{}), tunnelServers: make(map[*http.Server]struct{}),
 		usedDirectTickets: make(map[string]int64), directCredMeta: make(map[string]directViewerCred),
 		idleCheckInterval: cfg.IdleCheckInterval,
@@ -518,8 +526,9 @@ func (s *Server) stopIdleBrowsers(now time.Time) {
 		return
 	}
 	for _, browser := range browsers {
-		if browser.RunState != "running" || s.GetCollabState(browser.ID).Owner == "human" ||
-			s.display.ActiveViewers(browser.ID) != 0 || s.store.HasActiveAutomationLease(browser.ID, now) {
+		collab := s.GetCollabState(browser.ID)
+		if browser.RunState != "running" || collab.Active || s.display.ActiveViewers(browser.ID) != 0 ||
+			s.store.HasActiveAutomationLease(browser.ID, now) {
 			continue
 		}
 		policy := noderuntime.ParseBrowserPolicy(browser.Config.PolicyJSON)
@@ -537,11 +546,15 @@ func (s *Server) stopIdleBrowsers(now time.Time) {
 		if disconnected := s.display.LastDisconnectedAt(browser.ID); disconnected.After(idleSince) {
 			idleSince = disconnected
 		}
+		if lastAIActivity := s.LastAIActivity(browser.ID); lastAIActivity.After(idleSince) {
+			idleSince = lastAIActivity
+		}
 		if idleSince.IsZero() || now.Sub(idleSince) < time.Duration(idleMinutes)*time.Minute {
 			continue
 		}
-		ctx, cancel := context.WithTimeout(s.syncCtx, 5*time.Second)
+		ctx, cancel := context.WithTimeout(s.syncCtx, 30*time.Second)
 		if err := s.manager.Stop(ctx, browser.ID); err == nil {
+			s.clearCollabOnStop(browser.ID)
 			s.notifyCenterSync()
 		}
 		cancel()
@@ -970,7 +983,6 @@ func (controller mcpController) Start(ctx context.Context, browserID string) err
 	if err := controller.server.markAutoStartedByAI(browserID); err != nil {
 		return err
 	}
-	controller.server.notifyCenterSync()
 	return nil
 }
 
@@ -978,8 +990,14 @@ func (controller mcpController) Stop(ctx context.Context, browserID string) erro
 	if err := controller.server.manager.Stop(ctx, browserID); err != nil {
 		return err
 	}
+	controller.server.clearCollabOnStop(browserID)
 	controller.server.notifyCenterSync()
 	return nil
+}
+
+func (controller mcpController) MarkAIActive(_ context.Context, browserID string) error {
+	_, err := controller.server.TouchAIOperation(browserID)
+	return err
 }
 
 func (controller mcpController) Status(ctx context.Context, browserID string) (mcpserver.BrowserInfo, error) {

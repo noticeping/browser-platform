@@ -11,6 +11,8 @@ import (
 	"browser-platform/v3/internal/sqlstore"
 )
 
+const defaultAIIdleTTL = 120 * time.Second
+
 func (s *Server) GetCollabState(browserID string) noderuntime.CollabState {
 	browser, err := s.store.LoadBrowser(browserID)
 	if err != nil {
@@ -21,6 +23,9 @@ func (s *Server) GetCollabState(browserID string) noderuntime.CollabState {
 	if policy.CollabAllowed != nil {
 		allowed = *policy.CollabAllowed
 	}
+	now := time.Now()
+	hasLease := s.store.HasActiveAutomationLease(browserID, now)
+	expired := false
 	s.collabMu.Lock()
 	state, exists := s.collabStates[browserID]
 	if !exists {
@@ -29,13 +34,37 @@ func (s *Server) GetCollabState(browserID string) noderuntime.CollabState {
 			_ = json.Unmarshal([]byte(encoded), &state)
 		}
 		s.collabStates[browserID] = state
+		if state.UpdatedAt > 0 {
+			s.lastAIPersist[browserID] = time.Unix(state.UpdatedAt, 0)
+		}
 	}
 	state.Allowed, state.ReadOnlyView = allowed, policy.CollabReadOnly
+	if state.Active && state.Owner == "ai" && state.UpdatedAt > 0 && !hasLease {
+		lastActive := s.lastAIActivity[browserID]
+		if lastActive.IsZero() {
+			lastActive = time.Unix(state.UpdatedAt, 0)
+		}
+		if now.Sub(lastActive) >= s.aiIdleTTL {
+			state.Active, state.Owner, state.Reason, state.AutoStartedByAI = false, "", "", false
+			state.UpdatedAt = now.Unix()
+			if s.lastAIActivity[browserID].Before(now) {
+				s.lastAIActivity[browserID] = now
+			}
+			if err := s.persistCollabStateLocked(browserID, state); err != nil {
+				s.collabStates[browserID] = state
+				s.signalCollabChangeLocked(browserID)
+			}
+			expired = true
+		}
+	}
 	s.collabStates[browserID] = state
 	if s.collabNotify[browserID] == nil {
 		s.collabNotify[browserID] = make(chan struct{})
 	}
 	s.collabMu.Unlock()
+	if expired {
+		s.notifyCenterSync()
+	}
 	return state
 }
 
@@ -76,10 +105,23 @@ func (s *Server) ApplyCollabAction(browserID, action, reason string) (noderuntim
 	default:
 		return state, errors.New("unknown collaboration action")
 	}
-	state.UpdatedAt = time.Now().Unix()
-	if err := s.storeCollabState(browserID, state); err != nil {
-		return state, err
+	now := time.Now()
+	state.UpdatedAt = now.Unix()
+	if action == "resume_ai" || action == "end_operation" || action == "abort" {
+		s.collabMu.Lock()
+		s.lastAIActivity[browserID] = now
+		err := s.persistCollabStateLocked(browserID, state)
+		s.collabMu.Unlock()
+		if err != nil {
+			return state, err
+		}
 	}
+	if action != "resume_ai" && action != "end_operation" && action != "abort" {
+		if err := s.storeCollabState(browserID, state); err != nil {
+			return state, err
+		}
+	}
+	s.notifyCenterSync()
 	return state, nil
 }
 
@@ -133,29 +175,107 @@ func (s *Server) EndCollabOperation(ctx context.Context, browserID string, resto
 func (s *Server) markAutoStartedByAI(browserID string) error {
 	state := s.GetCollabState(browserID)
 	state.Active, state.Owner, state.AutoStartedByAI = true, "ai", true
-	state.UpdatedAt = time.Now().Unix()
-	return s.storeCollabState(browserID, state)
+	now := time.Now()
+	state.UpdatedAt = now.Unix()
+	s.collabMu.Lock()
+	s.lastAIActivity[browserID] = now
+	err := s.persistCollabStateLocked(browserID, state)
+	s.collabMu.Unlock()
+	if err != nil {
+		return err
+	}
+	s.notifyCenterSync()
+	return nil
 }
 
 func (s *Server) storeCollabState(browserID string, state noderuntime.CollabState) error {
+	s.collabMu.Lock()
+	defer s.collabMu.Unlock()
+	return s.persistCollabStateLocked(browserID, state)
+}
+
+func (s *Server) persistCollabStateLocked(browserID string, state noderuntime.CollabState) error {
 	encoded, err := json.Marshal(state)
 	if err != nil {
 		return err
 	}
-	s.collabMu.Lock()
-	defer s.collabMu.Unlock()
 	if err := s.store.SetSetting("collab:"+browserID, string(encoded)); err != nil {
 		return err
 	}
 	s.collabStates[browserID] = state
+	s.lastAIPersist[browserID] = time.Now()
+	s.signalCollabChangeLocked(browserID)
+	return nil
+}
+
+func (s *Server) signalCollabChangeLocked(browserID string) {
 	changed := s.collabNotify[browserID]
 	if changed == nil {
 		changed = make(chan struct{})
-		s.collabNotify[browserID] = changed
 	}
 	close(changed)
 	s.collabNotify[browserID] = make(chan struct{})
-	return nil
+}
+
+func (s *Server) TouchAIOperation(browserID string) (noderuntime.CollabState, error) {
+	state := s.GetCollabState(browserID)
+	now := time.Now()
+	s.collabMu.Lock()
+	state = s.collabStates[browserID]
+	if state.Active && state.Owner == "human" {
+		s.collabMu.Unlock()
+		return state, errors.New("visual input is owned by the human")
+	}
+	s.lastAIActivity[browserID] = now
+	if !state.Active || state.Owner != "ai" {
+		state.Active, state.Owner, state.Reason = true, "ai", ""
+		state.UpdatedAt = now.Unix()
+		err := s.persistCollabStateLocked(browserID, state)
+		s.collabMu.Unlock()
+		if err != nil {
+			return state, err
+		}
+		s.notifyCenterSync()
+		return state, nil
+	}
+	state.UpdatedAt = now.Unix()
+	s.collabStates[browserID] = state
+	lastPersist := s.lastAIPersist[browserID]
+	if lastPersist.IsZero() {
+		lastPersist = time.Unix(state.UpdatedAt, 0)
+	}
+	if now.Sub(lastPersist) > 15*time.Second {
+		err := s.persistCollabStateLocked(browserID, state)
+		s.collabMu.Unlock()
+		if err != nil {
+			return state, err
+		}
+		return state, nil
+	}
+	s.collabMu.Unlock()
+	return state, nil
+}
+
+func (s *Server) LastAIActivity(browserID string) time.Time {
+	s.collabMu.Lock()
+	defer s.collabMu.Unlock()
+	return s.lastAIActivity[browserID]
+}
+
+func (s *Server) clearCollabOnStop(browserID string) {
+	s.GetCollabState(browserID)
+	s.collabMu.Lock()
+	defer s.collabMu.Unlock()
+	state := s.collabStates[browserID]
+	if !state.Active {
+		return
+	}
+	state.Active, state.Owner, state.Reason, state.AutoStartedByAI = false, "", "", false
+	state.UpdatedAt = time.Now().Unix()
+	if err := s.persistCollabStateLocked(browserID, state); err != nil {
+		s.collabStates[browserID] = state
+		s.signalCollabChangeLocked(browserID)
+	}
 }
 
 func (s *Server) updateCollabPolicy(browserID string, update func(*noderuntime.BrowserPolicy)) error {

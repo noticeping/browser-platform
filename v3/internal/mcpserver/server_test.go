@@ -69,7 +69,11 @@ func (*testTarget) WaitStable(context.Context) error                       { ret
 func (*testTarget) GetClipboard(context.Context) (string, error)           { return "clipboard", nil }
 func (*testTarget) SetClipboard(context.Context, string) error             { return nil }
 
-type testInstances struct{ owner string }
+type testInstances struct {
+	owner     string
+	markCalls *int
+	markErr   error
+}
 
 func (testInstances) List(context.Context) ([]BrowserInfo, error) {
 	return []BrowserInfo{{ID: "browser-a", State: "running", Running: true}, {ID: "browser-b", State: "stopped"}}, nil
@@ -82,6 +86,12 @@ func (testInstances) Status(context.Context, string) (BrowserInfo, error) {
 func (testInstances) SwitchProxyRound(context.Context, string, string) error { return nil }
 func (instances testInstances) CollabOwner(context.Context, string) (string, error) {
 	return instances.owner, nil
+}
+func (instances testInstances) MarkAIActive(context.Context, string) error {
+	if instances.markCalls != nil {
+		(*instances.markCalls)++
+	}
+	return instances.markErr
 }
 func (testInstances) CollabHandoff(context.Context, string, string) error       { return nil }
 func (testInstances) WaitForHuman(context.Context, string, time.Duration) error { return nil }
@@ -165,6 +175,25 @@ func TestVisualToolsAreBlockedDuringHumanOwnership(t *testing.T) {
 		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"click","arguments":{"browser_id":"browser-a","x":1,"y":2}}}`)
 	if !reply.IsError || !strings.Contains(reply.Content[0].Text, "owned by the human") {
 		t.Fatalf("human-owned click was not blocked: %#v", reply)
+	}
+}
+
+func TestVisualToolsMarkAIActive(t *testing.T) {
+	target := &testTarget{visual: true}
+	server, mcp, _ := newTestServer(t, target)
+	defer server.Close()
+	markCalls := 0
+	mcp.config.Instances = testInstances{markCalls: &markCalls}
+	sessionID := initializeMCP(t, server.URL, "valid-token", "")
+	for _, name := range []string{"screenshot", "click"} {
+		payload := fmt.Sprintf(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":%q,"arguments":{"browser_id":"browser-a","x":1,"y":2}}}`, name)
+		reply := callMCP(t, server.URL, "valid-token", sessionID, payload)
+		if reply.IsError {
+			t.Fatalf("%s returned an error: %#v", name, reply)
+		}
+	}
+	if markCalls != 2 {
+		t.Fatalf("MarkAIActive calls = %d, want 2", markCalls)
 	}
 }
 

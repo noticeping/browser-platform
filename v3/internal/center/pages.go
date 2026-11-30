@@ -395,7 +395,10 @@ func (s *Server) browserSummary(browser sqlstore.CenterBrowserRecord, node sqlst
 	if policy.SessionMode == "account_round" {
 		sessionModeLabel = "多账号轮转"
 	}
-	idleSummary := "跟随全局策略"
+	idleSummary := "跟随全局（永不自动停止）"
+	if policy.IdleMode == "inherit" && defaults.GlobalIdleMode == "disconnected" {
+		idleSummary = fmt.Sprintf("跟随全局（断开 %d 分钟后停止）", defaults.GlobalIdleMinutes)
+	}
 	if policy.IdleMode == "off" {
 		idleSummary = "永不自动停止"
 	}

@@ -906,13 +906,13 @@
         <div class="form-two-col">
           <label>无人看屏自动停止策略
             <select name="idle_mode">
-              <option value="inherit" {{if eq .Browser.IdleMode "inherit"}}selected{{end}}>跟随全局策略</option>
+              <option value="inherit" {{if eq .Browser.IdleMode "inherit"}}selected{{end}}>跟随全局策略（{{if eq .Defaults.GlobalIdleMode "disconnected"}}断开 {{.Defaults.GlobalIdleMinutes}} 分钟后停止{{else}}已关闭{{end}}）</option>
               <option value="off" {{if eq .Browser.IdleMode "off"}}selected{{end}}>关闭（永不自动停止）</option>
-              <option value="disconnected" {{if eq .Browser.IdleMode "disconnected"}}selected{{end}}>无人连接且无 AI 租约时定时停止</option>
+              <option value="disconnected" {{if eq .Browser.IdleMode "disconnected"}}selected{{end}}>无人看屏且无 AI 活动时定时停止</option>
             </select>
           </label>
           <label>空闲超时时长 (1–1440 分钟)
-            <input type="number" name="idle_minutes" min="1" max="1440" value="{{if gt .Browser.IdleMinutes 0}}{{.Browser.IdleMinutes}}{{else}}30{{end}}">
+            <input type="number" name="idle_minutes" min="1" max="1440" value="{{if gt .Browser.IdleMinutes 0}}{{.Browser.IdleMinutes}}{{else if gt .Defaults.GlobalIdleMinutes 0}}{{.Defaults.GlobalIdleMinutes}}{{else}}30{{end}}">
           </label>
         </div>
 
@@ -3447,7 +3447,7 @@
           <label>无人看屏自动停止模式
             <select name="global_idle_mode">
               <option value="off" {{if ne .BrowserDefaults.GlobalIdleMode "disconnected"}}selected{{end}}>关闭（默认不自动停止）</option>
-              <option value="disconnected" {{if eq .BrowserDefaults.GlobalIdleMode "disconnected"}}selected{{end}}>无人看屏且无 AI 租约时定时停止并封存</option>
+              <option value="disconnected" {{if eq .BrowserDefaults.GlobalIdleMode "disconnected"}}selected{{end}}>无人看屏且无 AI 活动时定时停止并封存</option>
             </select>
           </label>
           <label>空闲等待时长 (1–1440 分钟)
