@@ -1160,13 +1160,15 @@
               <div class="entity-meta">
                 <div class="entity-title-row">
                   <span class="cell-primary" title="{{.Name}}">{{.Name}}</span>
-                  <button type="button" class="node-ver-link mono" data-modal-open="node-upgrade-{{.ID}}" title="点击查看节点版本与更新{{if .NodeCommit}} ({{.NodeCommit}}){{end}}">{{if .NodeVersion}}{{.NodeVersion}}{{else}}待上报{{end}}</button>
-                  {{if .UpdateAvailable}}<button type="button" class="badge warning" style="cursor:pointer;border:0" data-modal-open="node-upgrade-{{.ID}}" title="发现新版本，点击查看升级方式">新版</button>{{end}}
                   <button type="button" class="id-hover-badge" data-copy-text="{{.ID}}" title="节点 ID：{{.ID}}（点击复制）">ID</button>
                 </div>
                 <div class="entity-subline" title="{{if .DeployModeLabel}}{{.DeployModeLabel}}{{else}}{{.TierLabel}}{{end}}{{if .GOOS}} · {{.GOOS}}/{{.GOARCH}}{{end}}{{if .RemoteIP}} · {{.RemoteIP}}{{end}}">
                   <span>{{if .DeployModeLabel}}{{.DeployModeLabel}}{{else}}{{.TierLabel}}{{end}}</span>
                   {{if .GOOS}}<span class="meta-sep">·</span><span class="mono">{{.GOOS}}/{{.GOARCH}}</span>{{end}}
+                </div>
+                <div class="entity-subline">
+                  <button type="button" class="node-ver-link mono" data-modal-open="node-upgrade-{{.ID}}" title="点击查看节点版本与更新{{if .NodeCommit}} ({{.NodeCommit}}){{end}}">{{if .NodeVersion}}{{.NodeVersion}}{{else}}待上报{{end}}</button>
+                  {{if .UpdateAvailable}}<button type="button" class="badge warning" style="cursor:pointer;border:0" data-modal-open="node-upgrade-{{.ID}}" title="发现新版本，点击查看升级方式">新版</button>{{end}}
                 </div>
               </div>
             </div>
