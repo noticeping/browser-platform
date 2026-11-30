@@ -196,13 +196,8 @@
               {{end}}
               <button type="button" class="btn-quiet btn-sm btn-dots" data-row-menu="menu-{{.ID}}" aria-haspopup="menu" aria-expanded="false" aria-label="更多操作" title="更多操作">⋯</button>
               <div id="menu-{{.ID}}" class="row-menu-popover" role="menu" popover="manual">
-                <a class="row-menu-item" role="menuitem" href="/browsers/{{.ID}}">{{icon "eye"}}查看详情</a>
-                <a class="row-menu-item" role="menuitem" href="/browsers/{{.ID}}?tab=edit">{{icon "edit"}}编辑配置</a>
+                <a class="row-menu-item" role="menuitem" href="/browsers/{{.ID}}">{{icon "eye"}}详情与配置</a>
                 <a class="row-menu-item" role="menuitem" href="/?clone={{.ID}}">{{icon "plus"}}克隆浏览器</a>
-                <a class="row-menu-item" role="menuitem" href="/browsers/{{.ID}}?tab=accounts">{{icon "token"}}已登录账号 ({{len .Accounts}})</a>
-                <a class="row-menu-item" role="menuitem" href="/browsers/{{.ID}}?tab=fingerprint">{{icon "fingerprint"}}指纹与 FP5 自检</a>
-                <a class="row-menu-item" role="menuitem" href="/browsers/{{.ID}}?tab=collab">{{icon "eye"}}人机协同控制</a>
-                <a class="row-menu-item" role="menuitem" href="/browsers/{{.ID}}?tab=snapshots">{{icon "cloud"}}快照与回滚{{if gt .PinnedSnapshotsCount 0}} ({{.PinnedSnapshotsCount}}){{end}}</a>
                 {{if not .IsRunning}}
                 <form method="post" action="/browsers/{{.ID}}/clean-cache">
                   <input type="hidden" name="csrf" value="{{$.CSRF}}">
@@ -222,7 +217,6 @@
                   <button type="submit" class="row-menu-item" role="menuitem">{{icon "external"}}节点直连打开{{if .PreferDirect}} (默认){{end}}</button>
                 </form>
                 {{end}}
-                <a class="row-menu-item" role="menuitem" href="/browsers/{{.ID}}?tab=migrate">{{icon "migrate"}}迁移 / 灾备复活</a>
                 {{if gt .LatestStateSeq 0}}
                 <a class="row-menu-item" role="menuitem" href="/browsers/{{.ID}}/capsules/latest">{{icon "download"}}导出 .bpbundle</a>
                 {{end}}
