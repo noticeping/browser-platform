@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"browser-platform/v3/internal/buildinfo"
 	"browser-platform/v3/internal/selfupdate"
 )
 
@@ -296,4 +297,22 @@ func waitNodeUpgrade(t *testing.T, server *Server, nodeID string) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatal("node upgrade did not finish")
+}
+
+func TestCenterShellUsesBuildVersion(t *testing.T) {
+	original := buildinfo.Version
+	buildinfo.Version = "v3.9.1"
+	t.Cleanup(func() { buildinfo.Version = original })
+
+	rec := httptest.NewRecorder()
+	if err := renderCenterShell(rec, http.StatusOK, PageMeta{PageTitle: "版本验证"}, "", "<p>ok</p>"); err != nil {
+		t.Fatal(err)
+	}
+	html := rec.Body.String()
+	if !strings.Contains(html, `<small class="brand-version">v3.9.1 · 多节点管理中心</small>`) || !strings.Contains(html, `<span class="mono">v3.9.1</span>`) {
+		t.Fatalf("center shell did not render buildinfo version: %s", html)
+	}
+	if strings.Contains(html, `v3.0`) {
+		t.Fatalf("center shell still contains hardcoded v3.0: %s", html)
+	}
 }
