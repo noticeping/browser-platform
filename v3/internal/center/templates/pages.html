@@ -229,28 +229,28 @@
                 <hr class="row-menu-sep">
                 <button type="button" class="row-menu-item is-danger" role="menuitem" data-modal-open="delete-browser-{{.ID}}">{{icon "trash"}}删除浏览器</button>
               </div>
-              <dialog id="delete-browser-{{.ID}}" aria-labelledby="delete-browser-title-{{.ID}}">
-                <form class="modal-shell stack-form" method="post" action="/browsers/{{.ID}}/delete">
-                  <input type="hidden" name="csrf" value="{{$.CSRF}}">
-                  <input type="hidden" name="return" value="/">
-                  <div class="modal-header">
-                    <h2 id="delete-browser-title-{{.ID}}">确认删除浏览器</h2>
-                    <button type="button" class="btn-quiet btn-sm" data-modal-close>关闭</button>
-                  </div>
-                  <div class="modal-body stack-form">
-                    <p class="notice danger">即将删除浏览器 <strong>{{.Name}}</strong>（<code class="mono">{{.ID}}</code>），此操作会移除节点本地实例目录与中心目录记录，请确保实例已停止且已备份所需胶囊。</p>
-                    <label class="check-label">
-                      <input type="checkbox" name="confirm_delete" value="1" required>
-                      <span>我确认永久删除「{{.Name}}」</span>
-                    </label>
-                  </div>
-                  <div class="modal-footer">
-                    <button type="button" class="btn-quiet" data-modal-close>取消</button>
-                    <button type="submit" class="btn-danger">{{icon "trash"}}确认删除</button>
-                  </div>
-                </form>
-              </dialog>
             </div>
+            <dialog id="delete-browser-{{.ID}}" aria-labelledby="delete-browser-title-{{.ID}}">
+              <form class="modal-shell stack-form" method="post" action="/browsers/{{.ID}}/delete">
+                <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                <input type="hidden" name="return" value="/">
+                <div class="modal-header">
+                  <h2 id="delete-browser-title-{{.ID}}">确认删除浏览器</h2>
+                  <button type="button" class="btn-quiet btn-sm" data-modal-close>关闭</button>
+                </div>
+                <div class="modal-body stack-form">
+                  <p class="notice danger">即将删除浏览器 <strong>{{.Name}}</strong>（<code class="mono">{{.ID}}</code>），此操作会移除节点本地实例目录与中心目录记录，请确保实例已停止且已备份所需胶囊。</p>
+                  <label class="check-label">
+                    <input type="checkbox" name="confirm_delete" value="1" required>
+                    <span>我确认永久删除「{{.Name}}」</span>
+                  </label>
+                </div>
+                <div class="modal-footer">
+                  <button type="button" class="btn-quiet" data-modal-close>取消</button>
+                  <button type="submit" class="btn-danger">{{icon "trash"}}确认删除</button>
+                </div>
+              </form>
+            </dialog>
           </td>
         </tr>
         {{end}}

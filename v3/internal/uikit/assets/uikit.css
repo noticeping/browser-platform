@@ -505,10 +505,14 @@ button:hover, .button:hover { background: var(--bg-surface-hover); border-color:
 
 /* Notices */
 .notice {
-  padding: 12px 15px; border-radius: var(--radius-md);
+  margin: 0; padding: 12px 15px; border-radius: var(--radius-md);
   border: 1px solid var(--info-border); background: var(--info-bg); color: var(--info-text);
-  font-size: 13.5px; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+  font-size: 13.5px; line-height: 1.6; overflow-wrap: anywhere;
 }
+.notice:has(> button, > a.button) {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+}
+.notice:has(> button, > a.button) > :first-child { min-width: 0; }
 .notice.success { border-color: var(--success-border); background: var(--success-bg); color: var(--success-text); }
 .notice.warning { border-color: var(--warning-border); background: var(--warning-bg); color: var(--warning-text); }
 .notice.error, .notice.danger { border-color: var(--danger-border); background: var(--danger-bg); color: var(--danger-text); }
@@ -596,7 +600,7 @@ table.data-table { width: 100%; border-collapse: collapse; text-align: left; }
 .data-table tbody tr:last-child td { border-bottom: 0; }
 .data-table tbody tr:hover { background: var(--bg-surface-subtle); }
 .row-actions { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: nowrap; }
-.row-actions form { margin: 0; display: inline-flex; }
+.row-actions > form { margin: 0; display: inline-flex; }
 .btn-dots { width: 29px; padding: 0; font-size: 15px; letter-spacing: 0; color: var(--text-muted); }
 .btn-dots:hover { color: var(--text-primary); }
 .row-menu { position: relative; display: inline-block; }
@@ -837,7 +841,9 @@ progress.res-progress.danger::-moz-progress-bar { background: #dc2626; }
 .stack-form { display: flex; flex-direction: column; gap: 14px; }
 .form-two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .stack-form label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 600; }
-.stack-form label.check-label { flex-direction: row; align-items: center; gap: 8px; font-weight: 500; cursor: pointer; }
+.stack-form label.check-label { flex-direction: row; align-items: flex-start; gap: 8px; font-weight: 500; cursor: pointer; min-width: 0; }
+.stack-form label.check-label input[type="checkbox"] { flex-shrink: 0; margin-top: 3px; }
+.stack-form label.check-label span { min-width: 0; overflow-wrap: anywhere; }
 .stack-form input[type="text"],
 .stack-form input[type="password"],
 .stack-form input[type="number"],
@@ -1132,17 +1138,18 @@ dialog {
   background: var(--bg-surface); color: var(--text-primary);
   box-shadow: var(--shadow-lg); padding: 0;
   width: min(640px, calc(100vw - 24px)); max-height: calc(100vh - 36px);
+  text-align: left; white-space: normal; overflow: hidden;
 }
 dialog::backdrop { background: rgba(9, 14, 24, 0.54); backdrop-filter: blur(4px); }
-.modal-shell { display: flex; flex-direction: column; max-height: calc(100vh - 38px); }
+.modal-shell { display: flex; flex-direction: column; width: 100%; min-width: 0; margin: 0; max-height: calc(100vh - 38px); }
 .modal-header {
-  padding: 16px 22px; border-bottom: 1px solid var(--border-subtle);
+  padding: 16px 22px; border-bottom: 1px solid var(--border-subtle); flex-shrink: 0;
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
 }
-.modal-header h2 { margin: 0; font-size: 17px; font-weight: 700; }
-.modal-body { padding: 18px 22px; overflow-y: auto; }
+.modal-header h2 { margin: 0; font-size: 17px; font-weight: 700; min-width: 0; overflow-wrap: anywhere; }
+.modal-body { padding: 18px 22px; overflow-y: auto; overflow-x: hidden; min-width: 0; }
 .modal-footer {
-  padding: 12px 22px; border-top: 1px solid var(--border-subtle); background: var(--bg-surface-subtle);
+  padding: 12px 22px; border-top: 1px solid var(--border-subtle); background: var(--bg-surface-subtle); flex-shrink: 0;
   display: flex; justify-content: flex-end; gap: 8px;
 }
 
