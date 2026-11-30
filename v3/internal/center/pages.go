@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"browser-platform/v3/internal/buildinfo"
 	"browser-platform/v3/internal/capsule"
 	"browser-platform/v3/internal/engines"
 	"browser-platform/v3/internal/fptemplates"
@@ -96,11 +97,19 @@ func (s *Server) handlePageGet(w http.ResponseWriter, r *http.Request, sessionID
 	case "/settings":
 		s.renderSettings(w, r, sessionID, csrf, flash)
 	default:
+		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+		if len(parts) == 3 && parts[0] == "settings" && parts[1] == "system" && parts[2] == "status" {
+			s.centerSystemStatus(w, r)
+			return
+		}
+		if len(parts) == 4 && parts[0] == "nodes" && parts[2] == "upgrade" && parts[3] == "status" && validIdentity(parts[1]) {
+			s.nodeUpgradeStatus(w, r, parts[1])
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, "/browsers/") {
 			s.handleBrowserPageGet(w, r, csrf, flash)
 			return
 		}
-		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 		if len(parts) == 4 && parts[0] == "nodes" && parts[2] == "engines" && parts[3] == "install-status" && validIdentity(parts[1]) {
 			s.nodeEngineInstallStatus(w, r, parts[1])
 			return
@@ -452,24 +461,50 @@ func (s *Server) browserSummary(browser sqlstore.CenterBrowserRecord, node sqlst
 
 func (s *Server) nodeSummary(node sqlstore.CenterNodeRecord, browserCount int) NodeSummaryRow {
 	var capabilities struct {
-		Backend          string   `json:"backend"`
-		Tier             string   `json:"tier"`
-		GOOS             string   `json:"goos"`
-		GOARCH           string   `json:"goarch"`
-		RemoteIP         string   `json:"remote_ip"`
-		CertNotAfterUnix int64    `json:"cert_not_after_unix"`
-		ActiveBrowsers   int      `json:"active_browsers"`
-		MemTotalMiB      uint64   `json:"mem_total_mib"`
-		MemUsedMiB       uint64   `json:"mem_used_mib"`
-		DiskTotalMiB     uint64   `json:"disk_total_mib"`
-		DiskUsedMiB      uint64   `json:"disk_used_mib"`
-		DisplayDrivers   []string `json:"display_drivers"`
-		InstalledEngines []struct {
+		Backend             string   `json:"backend"`
+		Tier                string   `json:"tier"`
+		GOOS                string   `json:"goos"`
+		GOARCH              string   `json:"goarch"`
+		RemoteIP            string   `json:"remote_ip"`
+		CertNotAfterUnix    int64    `json:"cert_not_after_unix"`
+		ActiveBrowsers      int      `json:"active_browsers"`
+		MemTotalMiB         uint64   `json:"mem_total_mib"`
+		MemUsedMiB          uint64   `json:"mem_used_mib"`
+		DiskTotalMiB        uint64   `json:"disk_total_mib"`
+		DiskUsedMiB         uint64   `json:"disk_used_mib"`
+		NodeVersion         string   `json:"node_version"`
+		NodeCommit          string   `json:"node_commit"`
+		DeployMode          string   `json:"deploy_mode"`
+		BinDir              string   `json:"bin_dir"`
+		SelfUpdateSupported bool     `json:"self_update_supported"`
+		SelfUpdateReason    string   `json:"self_update_reason"`
+		DisplayDrivers      []string `json:"display_drivers"`
+		InstalledEngines    []struct {
 			Engine  string `json:"engine"`
 			Version string `json:"version"`
 		} `json:"installed_engines"`
 	}
 	_ = json.Unmarshal([]byte(node.CapabilitiesJSON), &capabilities)
+	latest := s.CachedPlatformRelease()
+	if capabilities.DeployMode == "" {
+		capabilities.DeployMode = "native"
+		if capabilities.Backend == "docker" {
+			capabilities.DeployMode = "docker"
+		}
+	}
+	latestVersion := latest.Tag
+	if latestVersion == "" {
+		latestVersion = buildinfo.Short()
+	}
+	updateAvailable := capabilities.NodeVersion != "" && buildinfo.IsOutdated(capabilities.NodeVersion, latestVersion)
+	if capabilities.NodeVersion == "" && latest.Tag != "" {
+		updateAvailable = true
+	}
+	versionLabel := capabilities.NodeVersion
+	if versionLabel == "" {
+		versionLabel = "待上报"
+	}
+	deployModeLabel := map[string]string{"docker": "Docker DooD", "aio": "Docker AIO", "native": "宿主机原生"}[capabilities.DeployMode]
 	tier := capabilities.Tier
 	if tier == "" {
 		tier = capabilities.Backend
@@ -535,6 +570,7 @@ func (s *Server) nodeSummary(node sqlstore.CenterNodeRecord, browserCount int) N
 		tunnelStateText = "mTLS 实时通道已连接"
 	}
 	contactLines := []string{
+		"版本：" + versionLabel,
 		"通道：" + tunnelStateText,
 		"最近心跳：" + freshness,
 		"看屏策略：" + viewModeLabel,
@@ -548,7 +584,11 @@ func (s *Server) nodeSummary(node sqlstore.CenterNodeRecord, browserCount int) N
 		ID: node.ID, Name: node.Name, HeartbeatIntervalSeconds: directCfg.HeartbeatIntervalSeconds,
 		EffectiveHeartbeatSeconds: effectiveHeartbeatSeconds, GlobalHeartbeatSeconds: globalHeartbeatSeconds, TierLabel: tier, TierTone: "info",
 		GOOS: capabilities.GOOS, GOARCH: capabilities.GOARCH, RemoteIP: capabilities.RemoteIP,
-		TunnelOnline: tunnelOnline, CertSerial: node.CertSerial, CertSerialShort: certShort,
+		NodeVersion: capabilities.NodeVersion, NodeCommit: capabilities.NodeCommit, DeployMode: capabilities.DeployMode,
+		DeployModeLabel: deployModeLabel, BinDir: capabilities.BinDir, SelfUpdateSupported: capabilities.SelfUpdateSupported,
+		SelfUpdateReason: capabilities.SelfUpdateReason, UpdateAvailable: updateAvailable,
+		ManualUpgradeCmd: buildManualUpgradeCommand("node", capabilities.DeployMode, capabilities.BinDir, capabilities.GOARCH, latest.Tag),
+		TunnelOnline:     tunnelOnline, CertSerial: node.CertSerial, CertSerialShort: certShort,
 		PendingCertSerial: node.PendingCertSerial, CertStatusText: certStatusText, CertStatusTone: certStatusTone,
 		CertNotAfterText: certNotAfterText, CertWarning: certWarning,
 		FreshnessText: freshness, FreshnessTone: tone, ContactDetails: strings.Join(contactLines, "\n"),
@@ -731,7 +771,7 @@ func (s *Server) renderBrowser(w http.ResponseWriter, r *http.Request, browserID
 		AllTags: allTags, Defaults: defaults, Snapshots: snapRows, Round: roundStatus,
 		CredBroker: brokerStatus, BrokerItems: brokerItems,
 		Collab: collabState, Fingerprint: fpCfg, FP5: fp5Report, FP5ObservedText: fp5ObservedText,
-		LanguagesCSV: strings.Join(fpCfg.Region.Languages, ", "),
+		LanguagesCSV:         strings.Join(fpCfg.Region.Languages, ", "),
 		DisplayDriverOptions: driverOptions, CurrentDriverUnsupported: driverUnsupported, OwnerDriversKnown: driversKnown,
 	}
 	if view.CurrentSnapshotJSON == "" {
@@ -788,7 +828,8 @@ func (s *Server) renderNodes(w http.ResponseWriter, csrf string, flash centerSes
 	for _, browser := range browsers {
 		counts[browser.OwnerNodeID]++
 	}
-	view := NodesPageView{CSRF: csrf, CenterCertAlert: s.CenterCertStatus().Alert}
+	latest := s.CachedPlatformRelease()
+	view := NodesPageView{CSRF: csrf, CenterCertAlert: s.CenterCertStatus().Alert, CenterVersion: buildinfo.Short(), LatestRelease: latest}
 	for _, node := range nodes {
 		summary := s.nodeSummary(node, counts[node.ID])
 		if summary.CertWarning {
@@ -798,6 +839,9 @@ func (s *Server) renderNodes(w http.ResponseWriter, csrf string, flash centerSes
 			view.HasRotatingCert = true
 		}
 		view.Nodes = append(view.Nodes, summary)
+		if summary.UpdateAvailable {
+			view.OutdatedCount++
+		}
 	}
 	meta := s.pageMeta(csrf, "nodes", "节点管理", "查看节点连接、IP 地址、mTLS 证书有效期、已装引擎与驱动及宿主机资源水位。", "/nodes", flash, []uikit.StatCard{
 		{Label: "已接入节点", Value: strconv.Itoa(len(nodes)), Sub: "受管运行底座", Icon: "node"},
@@ -920,7 +964,10 @@ func commandActionLabel(action string) string {
 		"delete_browser": "删除浏览器",
 		"live_move":      "跨节点搬家",
 		"failover":       "异地灾备接管",
-		"renew_cert":     "轮换节点证书",
+		"renew_cert":       "轮换节点证书",
+		"center_upgrade":   "升级管理中心",
+		"node_upgrade":     "远程升级节点",
+		"node_pull_images": "刷新节点基础镜像",
 	}
 	if label := labels[action]; label != "" {
 		return label
@@ -1545,8 +1592,15 @@ func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, sessionI
 	brokerAudits = visibleCredBrokerAudits(brokerAudits, credAuditShowSync)
 	credAuditTotal := len(brokerAudits)
 	credAuditPage := settingsAuditPagination(credAuditTotal, requestedCredAuditPage)
+	systemCaps := s.CenterSelfCapabilities()
+	latestRelease := s.CachedPlatformRelease()
 	view := CenterSettingsView{
 		CSRF:                   csrf,
+		SystemCaps:             systemCaps,
+		SystemUpgrade:          s.CenterUpgradeStatus(),
+		LatestRelease:          latestRelease,
+		CenterUpdateAvailable:  buildinfo.IsOutdated(systemCaps.Version, latestRelease.Tag),
+		CenterManualUpgradeCmd: buildManualUpgradeCommand("center", systemCaps.DeployMode, systemCaps.BinDir, systemCaps.GOARCH, latestRelease.Tag),
 		Palette:                settingOr(s.store, "palette", "ocean"),
 		Theme:                  settingOr(s.store, "theme", "light"),
 		SessionMinutes:         s.LoginSessionMinutes(),
@@ -1641,6 +1695,11 @@ func (s *Server) proxyChoices() ([]PresetChoice, error) {
 
 func (s *Server) handlePagePost(w http.ResponseWriter, r *http.Request, sessionID string) {
 	path := r.URL.Path
+	if strings.HasPrefix(path, "/settings/system/") || strings.Contains(path, "/upgrade") || strings.Contains(path, "/docker/pull-images") {
+		if !s.allowSystemUpdateOrigin(w, r) {
+			return
+		}
+	}
 	if path == "/capsules/import" {
 		s.importCapsuleAction(w, r, sessionID)
 		return
@@ -1650,6 +1709,12 @@ func (s *Server) handlePagePost(w http.ResponseWriter, r *http.Request, sessionI
 		return
 	}
 	switch path {
+	case "/settings/system/check":
+		s.checkPlatformReleaseAction(w, r, sessionID)
+		return
+	case "/settings/system/upgrade":
+		s.startCenterUpgradeAction(w, r, sessionID)
+		return
 	case "/logout":
 		s.logout(w, sessionID)
 		return
@@ -1724,6 +1789,14 @@ func (s *Server) handlePagePost(w http.ResponseWriter, r *http.Request, sessionI
 		return
 	}
 	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) == 3 && parts[0] == "nodes" && parts[2] == "upgrade" && validIdentity(parts[1]) {
+		s.startNodeUpgradeAction(w, r, sessionID, parts[1])
+		return
+	}
+	if len(parts) == 4 && parts[0] == "nodes" && parts[2] == "docker" && parts[3] == "pull-images" && validIdentity(parts[1]) {
+		s.pullNodeDockerImagesAction(w, r, sessionID, parts[1])
+		return
+	}
 	if len(parts) == 4 && parts[0] == "presets" && parts[1] == "templates" && parts[3] == "delete" {
 		_ = s.store.DeleteGlobalTemplate(parts[2])
 		s.setFlash(sessionID, "全局指纹模板已删除", "success")

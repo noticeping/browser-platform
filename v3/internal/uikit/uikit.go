@@ -8,6 +8,8 @@ import (
 	"html/template"
 	"net/http"
 	"strings"
+
+	"browser-platform/v3/internal/buildinfo"
 )
 
 //go:embed assets/* templates/*.html
@@ -119,6 +121,7 @@ type LoginView struct {
 	Error             string
 	Palette           string
 	Theme             string
+	Version           string
 }
 
 type HandoffView struct {
@@ -197,7 +200,7 @@ func RenderShell(w http.ResponseWriter, status int, shell Shell) error {
 		shell.AppTitle = "Browser Platform"
 	}
 	if shell.Version == "" {
-		shell.Version = "v3.0"
+		shell.Version = buildinfo.Short()
 	}
 	shell.Palette = NormalizePalette(shell.Palette)
 	shell.Theme = NormalizeTheme(shell.Theme)
@@ -213,6 +216,9 @@ func RenderShell(w http.ResponseWriter, status int, shell Shell) error {
 func RenderLogin(w http.ResponseWriter, status int, view LoginView) error {
 	if view.AppTitle == "" {
 		view.AppTitle = "Browser Platform"
+	}
+	if view.Version == "" {
+		view.Version = buildinfo.Short()
 	}
 	if view.ActionURL == "" {
 		view.ActionURL = "/login"

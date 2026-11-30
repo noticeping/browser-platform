@@ -680,20 +680,44 @@ func serveCenterTunnelView(conn net.Conn) {
 	_, _ = fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
 }
 
-func startCenterTunnelNode(t *testing.T, panelURL, mtlsURL string, enrollment enrollResponse, selkiesAvailable bool) (*nodeweb.Server, *sqlstore.NodeStore, *httptest.Server, string) {
+type centerTunnelNodeOptions struct {
+	PullImages              func(context.Context) ([]string, error)
+	SelfUpdateExecutable    string
+	SelfUpdateContainerized *bool
+}
+
+type centerTunnelPullBackend struct {
+	noderuntime.RuntimeBackend
+	pullImages func(context.Context) ([]string, error)
+}
+
+func (b *centerTunnelPullBackend) PullConfiguredImages(ctx context.Context) ([]string, error) {
+	return b.pullImages(ctx)
+}
+
+func startCenterTunnelNode(t *testing.T, panelURL, mtlsURL string, enrollment enrollResponse, selkiesAvailable bool, options ...centerTunnelNodeOptions) (*nodeweb.Server, *sqlstore.NodeStore, *httptest.Server, string) {
 	t.Helper()
 	dir, err := os.MkdirTemp("/tmp", "bpe-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	backend, engineRoot := centerTunnelNativeBackend(t, dir, selkiesAvailable)
+	nativeBackend, engineRoot := centerTunnelNativeBackend(t, dir, selkiesAvailable)
+	var backend noderuntime.RuntimeBackend = nativeBackend
+	nodeOptions := centerTunnelNodeOptions{}
+	if len(options) > 0 {
+		nodeOptions = options[0]
+	}
+	if nodeOptions.PullImages != nil {
+		backend = &centerTunnelPullBackend{RuntimeBackend: backend, pullImages: nodeOptions.PullImages}
+	}
 	store, err := sqlstore.OpenNodeStore(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	initializer, err := nodeweb.New(nodeweb.Config{Dir: dir, PanelOrigin: "http://127.0.0.1:17980", Backend: "native", EngineRoot: engineRoot, Store: store,
-		RecoveryPassphrase: "node e2e recovery passphrase", RuntimeBackend: backend})
+		RecoveryPassphrase: "node e2e recovery passphrase", RuntimeBackend: backend,
+		SelfUpdateExecutable: nodeOptions.SelfUpdateExecutable, SelfUpdateContainerized: nodeOptions.SelfUpdateContainerized})
 	if err != nil {
 		store.Close()
 		t.Fatal(err)
@@ -730,7 +754,8 @@ func startCenterTunnelNode(t *testing.T, panelURL, mtlsURL string, enrollment en
 		t.Fatal(err)
 	}
 	node, err := nodeweb.New(nodeweb.Config{Dir: dir, PanelOrigin: "http://127.0.0.1:17980", Backend: "native", EngineRoot: engineRoot, Store: store,
-		RecoveryPassphrase: "node e2e recovery passphrase", RuntimeBackend: backend})
+		RecoveryPassphrase: "node e2e recovery passphrase", RuntimeBackend: backend,
+		SelfUpdateExecutable: nodeOptions.SelfUpdateExecutable, SelfUpdateContainerized: nodeOptions.SelfUpdateContainerized})
 	if err != nil {
 		store.Close()
 		t.Fatal(err)

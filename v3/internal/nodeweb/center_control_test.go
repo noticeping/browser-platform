@@ -2,12 +2,15 @@ package nodeweb
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,6 +18,7 @@ import (
 
 	"browser-platform/v3/internal/fptemplates"
 	"browser-platform/v3/internal/noderuntime"
+	"browser-platform/v3/internal/selfupdate"
 	"browser-platform/v3/internal/sqlstore"
 )
 
@@ -156,6 +160,59 @@ func TestCenterDirectOriginControlUpdatesAndClears(t *testing.T) {
 	stored, err = node.store.GetSetting("direct_origin")
 	if err != nil || stored != "" {
 		t.Fatalf("cleared direct origin = %q, %v", stored, err)
+	}
+}
+
+type imagePullRuntimeBackend struct {
+	noderuntime.RuntimeBackend
+	pulled []string
+	err    error
+}
+
+func (b *imagePullRuntimeBackend) PullConfiguredImages(context.Context) ([]string, error) {
+	return b.pulled, b.err
+}
+
+func TestCenterUpgradeAndDockerImageTunnelEndpoints(t *testing.T) {
+	node := startTestNode(t)
+	handler := node.internalTunnelHandler()
+	containerized := true
+	node.updater = selfupdate.NewUpdater(selfupdate.UpdaterConfig{Component: "node", Containerized: &containerized})
+	request := httptest.NewRequest(http.MethodGet, "/_center/upgrade", nil)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+	var status struct {
+		Capabilities selfupdate.Capabilities  `json:"capabilities"`
+		Status       selfupdate.UpgradeStatus `json:"status"`
+	}
+	if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &status) != nil || status.Capabilities.Supported || status.Status.Stage != "" {
+		t.Fatalf("GET upgrade = %d %s", recorder.Code, recorder.Body.String())
+	}
+
+	request = httptest.NewRequest(http.MethodPost, "/_center/upgrade", strings.NewReader(`{"url":"https://example.invalid/release.tar.gz"}`))
+	recorder = httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Body.String(), status.Capabilities.Reason) {
+		t.Fatalf("POST unsupported upgrade = %d %s", recorder.Code, recorder.Body.String())
+	}
+
+	backend := &imagePullRuntimeBackend{pulled: []string{"team/relay:latest", "team/browser:latest"}}
+	node.cfg.RuntimeBackend = backend
+	request = httptest.NewRequest(http.MethodPost, "/_center/docker/pull-images", nil)
+	recorder = httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+	var result struct {
+		Pulled []string `json:"pulled"`
+	}
+	if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &result) != nil || !reflect.DeepEqual(result.Pulled, backend.pulled) {
+		t.Fatalf("image pull = %d %s", recorder.Code, recorder.Body.String())
+	}
+	backend.err = errors.New("registry unavailable")
+	request = httptest.NewRequest(http.MethodPost, "/_center/docker/pull-images", nil)
+	recorder = httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusBadGateway || !strings.Contains(recorder.Body.String(), backend.err.Error()) {
+		t.Fatalf("failed image pull = %d %s", recorder.Code, recorder.Body.String())
 	}
 }
 

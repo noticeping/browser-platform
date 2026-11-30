@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -13,16 +14,25 @@ import (
 	"syscall"
 	"time"
 
+	"browser-platform/v3/internal/buildinfo"
 	"browser-platform/v3/internal/center"
+	"browser-platform/v3/internal/selfupdate"
 )
 
 func main() {
-	if err := run(os.Args[1:]); err != nil {
+	if err := run(os.Args[1:], os.Stdout); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(args []string) error {
+func run(args []string, stdout io.Writer) error {
+	if len(args) > 0 && (args[0] == "version" || args[0] == "--version" || args[0] == "-version") {
+		if len(args) != 1 {
+			return fmt.Errorf("unexpected arguments: %s", strings.Join(args[1:], " "))
+		}
+		_, err := fmt.Fprintf(stdout, "bp-center %s\n", buildinfo.Full())
+		return err
+	}
 	if len(args) > 0 && args[0] == "serve" {
 		args = args[1:]
 	}
@@ -43,11 +53,23 @@ func run(args []string) error {
 	if panelOrigin == "" {
 		panelOrigin = "http://" + *listen
 	}
-	service, err := center.New(center.Config{Dir: *dir, PanelOrigin: panelOrigin, ListenPort: portOf(*listen), AdminPassword: *adminPassword, RecoveryPassphrase: *passphrase})
+	restartCh := make(chan string, 1)
+	service, err := center.New(center.Config{Dir: *dir, PanelOrigin: panelOrigin, ListenPort: portOf(*listen), AdminPassword: *adminPassword,
+		RecoveryPassphrase: *passphrase, OnSelfRestart: func(exePath string) {
+			select {
+			case restartCh <- exePath:
+			default:
+			}
+		}})
 	if err != nil {
 		return err
 	}
-	defer service.Close()
+	serviceClosed := false
+	defer func() {
+		if !serviceClosed {
+			service.Close()
+		}
+	}()
 	if password := service.InitialPassword(); password != "" {
 		fmt.Fprintln(os.Stderr, "Initial center administrator password:", password)
 	}
@@ -70,13 +92,24 @@ func run(args []string) error {
 		}
 		go func() { serveErrors <- server.ListenAndServeTLS("", "") }()
 	}
+	restartPath := ""
 	select {
+	case restartPath = <-restartCh:
 	case <-shutdownContext.Done():
 	case err := <-serveErrors:
 		if !errors.Is(err, http.ErrServerClosed) {
 			shutdownServers(servers)
 			return err
 		}
+	}
+	if restartPath != "" {
+		shutdownServersForRestart(servers)
+		if err := service.Close(); err != nil {
+			serviceClosed = true
+			return err
+		}
+		serviceClosed = true
+		return selfupdate.ExecSelf(restartPath)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -86,6 +119,16 @@ func run(args []string) error {
 		}
 	}
 	return nil
+}
+
+func shutdownServersForRestart(servers []*http.Server) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	for _, server := range servers {
+		if err := server.Shutdown(ctx); err != nil {
+			_ = server.Close()
+		}
+	}
 }
 
 func shutdownServers(servers []*http.Server) {

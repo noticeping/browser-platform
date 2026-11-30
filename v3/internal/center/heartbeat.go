@@ -134,6 +134,11 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request, nodeID 
 	}
 	var currentCapabilities map[string]json.RawMessage
 	_ = json.Unmarshal(capabilities, &currentCapabilities)
+	if _, reportsVersion := currentCapabilities["node_version"]; reportsVersion {
+		for _, key := range []string{"node_commit", "deploy_mode", "bin_dir", "self_update_supported", "self_update_reason"} {
+			delete(previousCapabilities, key)
+		}
+	}
 	for key, value := range currentCapabilities {
 		previousCapabilities[key] = value
 	}

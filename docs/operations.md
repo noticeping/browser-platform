@@ -41,3 +41,6 @@
    - 节点首次接入使用中心签发的一次性 Enrollment Token 获取客户端证书并固定中心 CA Pin；未注册启动的 `bp-node serve` 每 2 秒轮询本地 SQLite 的 `enrollment_json`，执行 `bp-node enroll` 后自动同步中心金库公钥并建立 mTLS 反向通道与心跳，无需重启进程；
    - 证书在线续期采用**双阶段确认**：中心签发新证书后，必须收到节点落盘激活回执才吊销旧证书序号，消除网络抖动导致的断联死锁；
    - **换新中心两条合规路径**：① 从中心备份恢复原 `center.db` 与原 CA 私钥，存量节点零操作自动重连；② 全新中心生成新 CA，在节点执行 `bp-node enroll --replace-center --token <token>` 显式换根后自动上报全量本地浏览器与最新胶囊。
+3. **版本注入、遥测与分层在线升级（`v3/internal/buildinfo` + `v3/internal/selfupdate`）**：
+   - 发版构建（`.github/workflows/release.yml` 与 5 个 Dockerfile）统一通过 `-ldflags` 向全部二进制注入真实 `VERSION` 与短 `Commit`；`bp-center --version`、`bp-node --version`、控制台页脚与节点心跳均展示真实版本；
+   - 运行时实测进程部署形态（`native` / `aio` / `docker`）与二进制目录实际可写性：原生可写部署支持在中心 `/settings?tab=system` 或 `/nodes` 发起一键升级（下载 `.tar.gz` → 强制校验 `SHA256SUMS.txt` 与 ELF 文件头 → 同盘原子替换 → 优雅停服并经 `execve` 原地平滑重启，兼容 `systemd` / `systemd --user` / `nohup`）；原生只读加固部署与 Docker / AIO 容器不进行进程内覆写，界面自动给出精准的一键复制宿主机/镜像升级命令（DooD 节点额外支持一键经 `docker.sock` 刷新 `bp-relay` / `bp-worker` 底座镜像）。

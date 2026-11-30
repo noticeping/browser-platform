@@ -21,8 +21,10 @@ import (
 	"syscall"
 	"time"
 
+	"browser-platform/v3/internal/buildinfo"
 	"browser-platform/v3/internal/nodeweb"
 	"browser-platform/v3/internal/osutil"
+	"browser-platform/v3/internal/selfupdate"
 	"browser-platform/v3/internal/sqlstore"
 )
 
@@ -52,8 +54,21 @@ type enrollment struct {
 }
 
 func main() {
+	if err := run(os.Args[1:], os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string, stdout io.Writer) error {
+	if len(args) > 0 && (args[0] == "version" || args[0] == "--version" || args[0] == "-version") {
+		if len(args) != 1 {
+			return errors.New("version command does not accept arguments")
+		}
+		_, err := fmt.Fprintf(stdout, "bp-node %s\n", buildinfo.Full())
+		return err
+	}
 	command := "serve"
-	args := os.Args[1:]
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		command, args = args[0], args[1:]
 	}
@@ -69,10 +84,7 @@ func main() {
 	if command != "serve" && command != "enroll" {
 		err = fmt.Errorf("unknown command %q", command)
 	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
+	return err
 }
 
 func serve(ctx context.Context, args []string) error {
@@ -92,20 +104,43 @@ func serve(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	restartCh := make(chan string, 1)
 	server, err := nodeweb.New(nodeweb.Config{Dir: *dir, PanelOrigin: viewerOrigin, Backend: *backend,
-		RecoveryPassphrase: *passphrase})
+		RecoveryPassphrase: *passphrase, OnSelfRestart: func(exePath string) {
+			select {
+			case restartCh <- exePath:
+			default:
+			}
+		}})
 	if err != nil {
 		return err
 	}
 	if *listen == "" {
-		<-ctx.Done()
-		return server.Close()
+		select {
+		case <-ctx.Done():
+			return server.Close()
+		case exePath := <-restartCh:
+			if err := server.Close(); err != nil {
+				return err
+			}
+			return selfupdate.ExecSelf(exePath)
+		}
 	}
 	defer server.Close()
 	httpServer := &http.Server{Addr: *listen, Handler: server, ReadHeaderTimeout: 10 * time.Second}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpServer.ListenAndServe() }()
 	select {
+	case exePath := <-restartCh:
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if err := httpServer.Shutdown(shutdownCtx); err != nil {
+			_ = httpServer.Close()
+		}
+		cancel()
+		if err := server.Close(); err != nil {
+			return err
+		}
+		return selfupdate.ExecSelf(exePath)
 	case err := <-serveErr:
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil

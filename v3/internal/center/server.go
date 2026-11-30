@@ -18,6 +18,7 @@ import (
 	"browser-platform/v3/internal/capsule"
 	"browser-platform/v3/internal/engines"
 	"browser-platform/v3/internal/osutil"
+	"browser-platform/v3/internal/selfupdate"
 	"browser-platform/v3/internal/sqlstore"
 	"browser-platform/v3/internal/uikit"
 )
@@ -33,6 +34,12 @@ type Config struct {
 	CredBrokerURL           string
 	CredBrokerToken         string
 	UpstreamAPIBase         string
+	OnSelfRestart           func(string)
+	ReleaseRepo             string
+	ReleaseAPIBase          string
+	SelfUpdateExecutable    string
+	SelfUpdateContainerized *bool
+	SelfUpdateRestartDelay  time.Duration
 }
 
 type centerSession struct {
@@ -84,6 +91,8 @@ type Server struct {
 	proxyMetaMu       sync.Mutex
 	credBroker        *CredBrokerClient
 	upstreamChecker   *engines.UpstreamChecker
+	releaseChecker    *selfupdate.Checker
+	updater           *selfupdate.Updater
 }
 
 func New(cfg Config) (*Server, error) {
@@ -136,6 +145,11 @@ func New(cfg Config) (*Server, error) {
 		pendingLogins:     make(map[string]pendingLogin), loginFailures: make(map[string][]time.Time),
 		oauthCodes:      make(map[string]oauthAuthorizationCode),
 		upstreamChecker: engines.NewUpstreamChecker(cfg.UpstreamAPIBase, 15*time.Minute),
+		releaseChecker:  selfupdate.NewChecker(cfg.ReleaseRepo, cfg.ReleaseAPIBase, 15*time.Minute),
+		updater: selfupdate.NewUpdater(selfupdate.UpdaterConfig{
+			Component: "center", Executable: cfg.SelfUpdateExecutable,
+			Containerized: cfg.SelfUpdateContainerized, RestartDelay: cfg.SelfUpdateRestartDelay, OnRestart: cfg.OnSelfRestart,
+		}),
 	}
 	if err := s.loadOAuthSigningKey(); err != nil {
 		s.Close()
@@ -506,7 +520,7 @@ func (s *Server) renderLoginTOTP(w http.ResponseWriter, challenge, message strin
 	w.Header().Set("Cache-Control", "no-store")
 	_ = uikit.RenderLogin(w, http.StatusOK, uikit.LoginView{
 		AppTitle: "Browser Platform", RoleTitle: "多节点管理中心", PageTitle: "二次验证",
-		Subtitle: "请输入 6 位动态验证码或备用恢复码",
+		Subtitle:   "请输入 6 位动态验证码或备用恢复码",
 		InputLabel: "验证码 / 恢复码", InputPlaceholder: "请输入验证码或恢复码",
 		InputType: "text", InputAutocomplete: "one-time-code",
 		ActionURL: "/login/totp", Next: challenge, ButtonLabel: "验证并登录", Error: message,

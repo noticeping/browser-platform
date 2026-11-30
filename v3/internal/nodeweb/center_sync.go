@@ -13,12 +13,12 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"runtime"
 	"strings"
 	"time"
 
 	"browser-platform/v3/internal/noderuntime"
 	"browser-platform/v3/internal/osutil"
+	"browser-platform/v3/internal/sqlstore"
 )
 
 type centerEnrollment struct {
@@ -41,16 +41,22 @@ type centerHeartbeatRequest struct {
 }
 
 type centerNodeCapabilities struct {
-	Backend          string                   `json:"backend"`
-	GOOS             string                   `json:"goos"`
-	GOARCH           string                   `json:"goarch"`
-	DisplayDrivers   []string                 `json:"display_drivers"`
-	InstalledEngines []InstalledEngineSummary `json:"installed_engines"`
-	ActiveBrowsers   int                      `json:"active_browsers"`
-	MemTotalMiB      uint64                   `json:"mem_total_mib"`
-	MemUsedMiB       uint64                   `json:"mem_used_mib"`
-	DiskTotalMiB     uint64                   `json:"disk_total_mib"`
-	DiskUsedMiB      uint64                   `json:"disk_used_mib"`
+	Backend             string                   `json:"backend"`
+	GOOS                string                   `json:"goos"`
+	GOARCH              string                   `json:"goarch"`
+	DisplayDrivers      []string                 `json:"display_drivers"`
+	InstalledEngines    []InstalledEngineSummary `json:"installed_engines"`
+	ActiveBrowsers      int                      `json:"active_browsers"`
+	MemTotalMiB         uint64                   `json:"mem_total_mib"`
+	MemUsedMiB          uint64                   `json:"mem_used_mib"`
+	DiskTotalMiB        uint64                   `json:"disk_total_mib"`
+	DiskUsedMiB         uint64                   `json:"disk_used_mib"`
+	NodeVersion         string                   `json:"node_version,omitempty"`
+	NodeCommit          string                   `json:"node_commit,omitempty"`
+	DeployMode          string                   `json:"deploy_mode,omitempty"`
+	BinDir              string                   `json:"bin_dir,omitempty"`
+	SelfUpdateSupported bool                     `json:"self_update_supported,omitempty"`
+	SelfUpdateReason    string                   `json:"self_update_reason,omitempty"`
 }
 
 type InstalledEngineSummary struct {
@@ -221,6 +227,47 @@ func (s *Server) notifyCenterSync() {
 	}
 }
 
+func (s *Server) buildHeartbeatRequest(certSerial string, browsers []sqlstore.NodeBrowser, engines []sqlstore.EngineRecord) (centerHeartbeatRequest, map[string]struct{}, map[string][32]byte) {
+	stats := osutil.HostStats(s.cfg.Dir)
+	caps := s.updater.Capabilities()
+	request := centerHeartbeatRequest{
+		CertSerial: certSerial,
+		Capabilities: centerNodeCapabilities{
+			Backend: s.cfg.Backend, GOOS: caps.GOOS, GOARCH: caps.GOARCH,
+			DisplayDrivers: s.availableDisplayDrivers(), InstalledEngines: make([]InstalledEngineSummary, 0, len(engines)),
+			MemTotalMiB: stats.MemTotalMiB, MemUsedMiB: stats.MemUsedMiB, DiskTotalMiB: stats.DiskTotalMiB, DiskUsedMiB: stats.DiskUsedMiB,
+			NodeVersion: caps.Version, NodeCommit: caps.Commit, DeployMode: caps.DeployMode, BinDir: caps.BinDir,
+			SelfUpdateSupported: caps.Supported, SelfUpdateReason: caps.Reason,
+		},
+		Browsers: make([]centerHeartbeatBrowser, 0, len(browsers)),
+	}
+	currentSnapshots := make(map[string]struct{}, len(browsers))
+	sentSnapshots := make(map[string][32]byte)
+	for _, engine := range engines {
+		request.Capabilities.InstalledEngines = append(request.Capabilities.InstalledEngines, InstalledEngineSummary{Engine: engine.Engine, Version: engine.Version})
+	}
+	for _, browser := range browsers {
+		currentSnapshots[browser.ID] = struct{}{}
+		isRunning := browser.RunState == "running"
+		if isRunning {
+			request.Capabilities.ActiveBrowsers++
+		}
+		snapshotJSON := s.browserSnapshotJSON(browser)
+		snapshotHash := sha256.Sum256([]byte(snapshotJSON))
+		report := centerHeartbeatBrowser{
+			BrowserID: browser.ID, OwnerEpoch: browser.OwnerEpoch, MaxSeenEpoch: browser.OwnerEpoch,
+			ConfigRev: browser.ConfigRev, StateSeq: browser.StateSeq, LeasePolicy: browser.Config.LeasePolicy,
+			Running: &isRunning,
+		}
+		if previousHash, ok := s.lastSentSnapshots[browser.ID]; !ok || previousHash != snapshotHash {
+			report.SnapshotJSON = snapshotJSON
+			sentSnapshots[browser.ID] = snapshotHash
+		}
+		request.Browsers = append(request.Browsers, report)
+	}
+	return request, currentSnapshots, sentSnapshots
+}
+
 func (s *Server) syncCenterOnce() error {
 	s.centerSyncMu.Lock()
 	defer s.centerSyncMu.Unlock()
@@ -244,40 +291,7 @@ func (s *Server) syncCenterOnce() error {
 	if err != nil {
 		return err
 	}
-	stats := osutil.HostStats(s.cfg.Dir)
-	requestData := centerHeartbeatRequest{
-		CertSerial: enrollment.CertSerial,
-		Capabilities: centerNodeCapabilities{
-			Backend: s.cfg.Backend, GOOS: runtime.GOOS, GOARCH: runtime.GOARCH,
-			DisplayDrivers: s.availableDisplayDrivers(), InstalledEngines: make([]InstalledEngineSummary, 0, len(engines)),
-			MemTotalMiB: stats.MemTotalMiB, MemUsedMiB: stats.MemUsedMiB, DiskTotalMiB: stats.DiskTotalMiB, DiskUsedMiB: stats.DiskUsedMiB,
-		},
-		Browsers: make([]centerHeartbeatBrowser, 0, len(browsers)),
-	}
-	currentSnapshots := make(map[string]struct{}, len(browsers))
-	sentSnapshots := make(map[string][32]byte)
-	for _, engine := range engines {
-		requestData.Capabilities.InstalledEngines = append(requestData.Capabilities.InstalledEngines, InstalledEngineSummary{Engine: engine.Engine, Version: engine.Version})
-	}
-	for _, browser := range browsers {
-		currentSnapshots[browser.ID] = struct{}{}
-		isRunning := browser.RunState == "running"
-		if isRunning {
-			requestData.Capabilities.ActiveBrowsers++
-		}
-		snapshotJSON := s.browserSnapshotJSON(browser)
-		snapshotHash := sha256.Sum256([]byte(snapshotJSON))
-		report := centerHeartbeatBrowser{
-			BrowserID: browser.ID, OwnerEpoch: browser.OwnerEpoch, MaxSeenEpoch: browser.OwnerEpoch,
-			ConfigRev: browser.ConfigRev, StateSeq: browser.StateSeq, LeasePolicy: browser.Config.LeasePolicy,
-			Running: &isRunning,
-		}
-		if previousHash, ok := s.lastSentSnapshots[browser.ID]; !ok || previousHash != snapshotHash {
-			report.SnapshotJSON = snapshotJSON
-			sentSnapshots[browser.ID] = snapshotHash
-		}
-		requestData.Browsers = append(requestData.Browsers, report)
-	}
+	requestData, currentSnapshots, sentSnapshots := s.buildHeartbeatRequest(enrollment.CertSerial, browsers, engines)
 	body, err := json.Marshal(requestData)
 	if err != nil {
 		return err

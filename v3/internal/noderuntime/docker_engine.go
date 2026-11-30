@@ -51,6 +51,10 @@ func (e *DockerEngine) EnsureImage(ctx context.Context, image string) error {
 	return err
 }
 
+func (e *DockerEngine) PullImage(ctx context.Context, image string) error {
+	return e.pullImage(ctx, image)
+}
+
 func (e *DockerEngine) pullImage(ctx context.Context, image string) error {
 	e.pullMu.Lock()
 	call, ok := e.pullInFlight[image]

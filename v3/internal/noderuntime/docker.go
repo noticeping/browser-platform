@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -90,26 +91,45 @@ type imageEnsurer interface {
 	EnsureImage(context.Context, string) error
 }
 
+type imagePuller interface {
+	PullImage(context.Context, string) error
+}
+
+func (b *DockerBackend) configuredImages() []string {
+	images := make([]string, 0, 3)
+	for _, image := range []string{b.config.GuardRelayImage, b.config.WorkerImages["xvnc"], b.config.WorkerImages["selkies"]} {
+		if image != "" && !slices.Contains(images, image) {
+			images = append(images, image)
+		}
+	}
+	return images
+}
+
 func (b *DockerBackend) PrepullImages(ctx context.Context) {
 	ensurer, ok := b.config.ContainerEngine.(imageEnsurer)
 	if !ok {
 		return
 	}
-	images := []string{b.config.GuardRelayImage, b.config.WorkerImages["xvnc"], b.config.WorkerImages["selkies"]}
-	seen := make(map[string]struct{}, len(images))
-	for _, image := range images {
-		if image == "" {
-			continue
-		}
-		if _, ok := seen[image]; ok {
-			continue
-		}
-		seen[image] = struct{}{}
+	for _, image := range b.configuredImages() {
 		if ctx.Err() != nil {
 			return
 		}
 		_ = ensurer.EnsureImage(ctx, image)
 	}
+}
+
+func (b *DockerBackend) PullConfiguredImages(ctx context.Context) ([]string, error) {
+	puller, ok := b.config.ContainerEngine.(imagePuller)
+	if !ok {
+		return nil, errors.New("container engine does not support pulling images")
+	}
+	images := b.configuredImages()
+	for _, image := range images {
+		if err := puller.PullImage(ctx, image); err != nil {
+			return nil, err
+		}
+	}
+	return images, nil
 }
 
 func (b *DockerBackend) Start(ctx context.Context, spec BackendStartSpec) (InstanceHandle, error) {

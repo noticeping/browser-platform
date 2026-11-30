@@ -50,9 +50,13 @@ type NodeEngineInstallStatusResponse struct {
 
 type nodeRemoteHTTPError struct {
 	StatusCode int
+	Message    string
 }
 
 func (e nodeRemoteHTTPError) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
 	return fmt.Sprintf("node request returned HTTP %d", e.StatusCode)
 }
 

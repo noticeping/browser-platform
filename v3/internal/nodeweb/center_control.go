@@ -29,6 +29,7 @@ import (
 	"browser-platform/v3/internal/fptemplates"
 	"browser-platform/v3/internal/noderuntime"
 	"browser-platform/v3/internal/osutil"
+	"browser-platform/v3/internal/selfupdate"
 	"browser-platform/v3/internal/sqlstore"
 )
 
@@ -79,6 +80,12 @@ type managedBrowserState struct {
 func (s *Server) internalTunnelHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/_center/upgrade":
+			s.centerUpgrade(w, r)
+			return
+		case "/_center/docker/pull-images":
+			s.centerPullDockerImages(w, r)
+			return
 		case "/_center/engines", "/_center/engines/delete":
 			s.centerEngines(w, r)
 			return
@@ -192,6 +199,57 @@ func (s *Server) internalTunnelHandler() http.Handler {
 			http.NotFound(w, r)
 		}
 	})
+}
+
+func (s *Server) centerUpgrade(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		writeNodeJSON(w, http.StatusOK, struct {
+			Capabilities selfupdate.Capabilities  `json:"capabilities"`
+			Status       selfupdate.UpgradeStatus `json:"status"`
+		}{s.updater.Capabilities(), s.updater.Status()})
+	case http.MethodPost:
+		var req selfupdate.UpgradeRequest
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+		if err != nil || json.Unmarshal(body, &req) != nil {
+			http.Error(w, "invalid upgrade request", http.StatusBadRequest)
+			return
+		}
+		status, err := s.updater.Start(req)
+		if errors.Is(err, selfupdate.ErrUpgradeInProgress) {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		writeNodeJSON(w, http.StatusAccepted, status)
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) centerPullDockerImages(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	puller, ok := s.cfg.RuntimeBackend.(interface {
+		PullConfiguredImages(context.Context) ([]string, error)
+	})
+	if !ok {
+		http.Error(w, "docker backend is not enabled on this node", http.StatusBadRequest)
+		return
+	}
+	pulled, err := puller.PullConfiguredImages(r.Context())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	writeNodeJSON(w, http.StatusOK, struct {
+		Pulled []string `json:"pulled"`
+	}{pulled})
 }
 
 func (s *Server) applyDirectOrigin(raw string) error {

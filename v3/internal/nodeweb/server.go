@@ -32,21 +32,26 @@ import (
 	"browser-platform/v3/internal/mcpserver"
 	"browser-platform/v3/internal/noderuntime"
 	"browser-platform/v3/internal/osutil"
+	"browser-platform/v3/internal/selfupdate"
 	"browser-platform/v3/internal/sqlstore"
 	"browser-platform/v3/internal/viewwidget"
 )
 
 type Config struct {
-	Dir                string
-	PanelOrigin        string
-	ListenPort         string
-	Backend            string
-	RecoveryPassphrase string
-	EngineRoot         string
-	RuntimeBackend     noderuntime.RuntimeBackend
-	Store              *sqlstore.NodeStore
-	Plugins            map[string]engines.Plugin
-	IdleCheckInterval  time.Duration
+	Dir                     string
+	PanelOrigin             string
+	ListenPort              string
+	Backend                 string
+	RecoveryPassphrase      string
+	EngineRoot              string
+	RuntimeBackend          noderuntime.RuntimeBackend
+	Store                   *sqlstore.NodeStore
+	Plugins                 map[string]engines.Plugin
+	IdleCheckInterval       time.Duration
+	OnSelfRestart           func(string)
+	SelfUpdateExecutable    string
+	SelfUpdateContainerized *bool
+	SelfUpdateRestartDelay  time.Duration
 }
 
 type Server struct {
@@ -90,6 +95,7 @@ type Server struct {
 	directCredMeta           map[string]directViewerCred
 	idleCheckInterval        time.Duration
 	engineInstaller          *engines.Installer
+	updater                  *selfupdate.Updater
 }
 
 type persistedIdentity struct {
@@ -260,7 +266,12 @@ func New(cfg Config) (*Server, error) {
 		collabStates: make(map[string]noderuntime.CollabState), collabNotify: make(map[string]chan struct{}),
 		tunnelConns: make(map[*registeredTunnelConn]struct{}), tunnelServers: make(map[*http.Server]struct{}),
 		usedDirectTickets: make(map[string]int64), directCredMeta: make(map[string]directViewerCred),
-		idleCheckInterval: cfg.IdleCheckInterval}
+		idleCheckInterval: cfg.IdleCheckInterval,
+		updater: selfupdate.NewUpdater(selfupdate.UpdaterConfig{
+			Component: "node", Backend: cfg.Backend, Executable: cfg.SelfUpdateExecutable,
+			Containerized: cfg.SelfUpdateContainerized, RestartDelay: cfg.SelfUpdateRestartDelay, OnRestart: cfg.OnSelfRestart,
+		}),
+	}
 	if server.idleCheckInterval <= 0 {
 		server.idleCheckInterval = 15 * time.Second
 	}

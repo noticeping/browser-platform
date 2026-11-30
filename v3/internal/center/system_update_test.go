@@ -1,0 +1,299 @@
+package center
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"browser-platform/v3/internal/selfupdate"
+)
+
+func TestCenterSystemUpdateHTTPAndNodeTunnel(t *testing.T) {
+	test := newCenterTest(t)
+	archive := centerUpdateArchive(t)
+	archiveHash := sha256.Sum256(archive)
+	nodeArchive := centerUpdateArchive(t, "bp-node")
+	nodeArchiveHash := sha256.Sum256(nodeArchive)
+	archiveServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(archive)
+	}))
+	t.Cleanup(archiveServer.Close)
+	nodeArchiveServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(nodeArchive)
+	}))
+	t.Cleanup(nodeArchiveServer.Close)
+	executable := filepath.Join(t.TempDir(), "bp-center")
+	if err := os.WriteFile(executable, []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writable := false
+	test.server.updater = selfupdate.NewUpdater(selfupdate.UpdaterConfig{
+		Component: "center", Executable: executable, Containerized: &writable, RestartDelay: 5 * time.Millisecond,
+	})
+
+	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/owner/repo/releases/latest" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"tag_name":"v3.2.0","assets":[{"name":"bp-center-linux-amd64.tar.gz","browser_download_url":%q,"digest":"sha256:%s"},{"name":"bp-node-linux-amd64.tar.gz","browser_download_url":%q,"digest":"sha256:%s"}]}`,
+			archiveServer.URL, hex.EncodeToString(archiveHash[:]), nodeArchiveServer.URL, hex.EncodeToString(nodeArchiveHash[:]))
+	}))
+	t.Cleanup(github.Close)
+	test.server.releaseChecker = selfupdate.NewChecker("owner/repo", github.URL, time.Hour)
+	client, csrf := test.login(t)
+	offlineEnrollment := test.enroll(t, "node-system-offline", "")
+	offlineResponse, err := client.Get(test.http.URL + "/nodes/" + offlineEnrollment.NodeID + "/upgrade/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var offlineStatus struct {
+		Capabilities selfupdate.Capabilities  `json:"capabilities"`
+		Status       selfupdate.UpgradeStatus `json:"status"`
+		Online       bool                     `json:"online"`
+	}
+	decodeErr := json.NewDecoder(offlineResponse.Body).Decode(&offlineStatus)
+	offlineResponse.Body.Close()
+	if offlineResponse.StatusCode != http.StatusOK || decodeErr != nil || offlineStatus.Online || offlineStatus.Status.Stage != "idle" {
+		t.Fatalf("offline node upgrade status = %d %#v, %v", offlineResponse.StatusCode, offlineStatus, decodeErr)
+	}
+	checkResponse := systemPost(t, client, test.http.URL, test.server.cfg.PanelOrigin, csrf, "/settings/system/check", url.Values{})
+	var release selfupdate.ReleaseInfo
+	if checkResponse.StatusCode != http.StatusOK || json.NewDecoder(checkResponse.Body).Decode(&release) != nil || release.Tag != "v3.2.0" {
+		body, _ := io.ReadAll(checkResponse.Body)
+		t.Fatalf("release check = %d %s, %#v", checkResponse.StatusCode, body, release)
+	}
+	checkResponse.Body.Close()
+
+	statusResponse, err := client.Get(test.http.URL + "/settings/system/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var systemStatus struct {
+		Capabilities selfupdate.Capabilities  `json:"capabilities"`
+		Status       selfupdate.UpgradeStatus `json:"status"`
+		Release      selfupdate.ReleaseInfo   `json:"release"`
+		Outdated     bool                     `json:"outdated"`
+	}
+	decodeErr = json.NewDecoder(statusResponse.Body).Decode(&systemStatus)
+	statusResponse.Body.Close()
+	if statusResponse.StatusCode != http.StatusOK || decodeErr != nil || systemStatus.Release.Tag != release.Tag || !systemStatus.Outdated {
+		t.Fatalf("system status = %d %#v, %v", statusResponse.StatusCode, systemStatus, decodeErr)
+	}
+
+	requestValues := url.Values{"custom_url": {archiveServer.URL}, "sha256": {hex.EncodeToString(archiveHash[:])}}
+	upgradeResponse := systemPost(t, client, test.http.URL, test.server.cfg.PanelOrigin, csrf, "/settings/system/upgrade", requestValues)
+	var started systemUpdateActionResponse
+	decodeErr = json.NewDecoder(upgradeResponse.Body).Decode(&started)
+	upgradeResponse.Body.Close()
+	if upgradeResponse.StatusCode != http.StatusAccepted || decodeErr != nil || !started.Status.Active {
+		t.Fatalf("center upgrade = %d %#v, %v", upgradeResponse.StatusCode, started, decodeErr)
+	}
+	waitCenterUpgrade(t, test.server.updater)
+	if installed, err := os.ReadFile(executable); err != nil || !bytes.Equal(installed, []byte{0x7f, 'E', 'L', 'F', 'n', 'e', 'w'}) {
+		t.Fatalf("center binary after update = %q, %v", installed, err)
+	}
+
+	readonlyExecutable := "/proc/bp-center"
+	test.server.updater = selfupdate.NewUpdater(selfupdate.UpdaterConfig{Component: "center", Executable: readonlyExecutable})
+	upgradeResponse = systemPost(t, client, test.http.URL, test.server.cfg.PanelOrigin, csrf, "/settings/system/upgrade", requestValues)
+	var rejected systemUpdateErrorResponse
+	decodeErr = json.NewDecoder(upgradeResponse.Body).Decode(&rejected)
+	upgradeResponse.Body.Close()
+	if upgradeResponse.StatusCode != http.StatusBadRequest || decodeErr != nil || !strings.Contains(rejected.Error, "二进制目录不可写") {
+		t.Fatalf("read-only upgrade = %d %#v, %v", upgradeResponse.StatusCode, rejected, decodeErr)
+	}
+
+	missingOrigin, err := http.NewRequest(http.MethodPost, test.http.URL+"/settings/system/check", strings.NewReader("csrf="+url.QueryEscape(csrf)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	missingOrigin.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	originResponse, err := client.Do(missingOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	originResponse.Body.Close()
+	if originResponse.StatusCode != http.StatusForbidden {
+		t.Fatalf("system action without Origin = %d", originResponse.StatusCode)
+	}
+
+	containerized := false
+	nodeExecutable := filepath.Join(t.TempDir(), "bp-node")
+	if err := os.WriteFile(nodeExecutable, []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	enrollment := test.enroll(t, "node-system-update", "")
+	tlsConfig, err := test.server.NodeTLSConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mtls := httptest.NewUnstartedServer(test.server)
+	mtls.TLS = tlsConfig
+	mtls.StartTLS()
+	t.Cleanup(mtls.Close)
+	var pulls int
+	pulledImages := []string{"team/relay:latest", "team/browser:latest"}
+	_, _, _, _ = startCenterTunnelNode(t, test.http.URL, mtls.URL, enrollment, true, centerTunnelNodeOptions{
+		SelfUpdateExecutable:    nodeExecutable,
+		SelfUpdateContainerized: &containerized,
+		PullImages: func(context.Context) ([]string, error) {
+			pulls++
+			return pulledImages, nil
+		},
+	})
+	if !waitForNodeTunnels(t, test.server, enrollment.NodeID) {
+		t.Fatal("node tunnel did not come online")
+	}
+
+	nodeStatusResponse, err := client.Get(test.http.URL + "/nodes/" + enrollment.NodeID + "/upgrade/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nodeStatus struct {
+		Capabilities selfupdate.Capabilities  `json:"capabilities"`
+		Status       selfupdate.UpgradeStatus `json:"status"`
+		Online       bool                     `json:"online"`
+	}
+	decodeErr = json.NewDecoder(nodeStatusResponse.Body).Decode(&nodeStatus)
+	nodeStatusResponse.Body.Close()
+	if nodeStatusResponse.StatusCode != http.StatusOK || decodeErr != nil || !nodeStatus.Online || !nodeStatus.Capabilities.Supported {
+		t.Fatalf("node upgrade status = %d %#v, %v", nodeStatusResponse.StatusCode, nodeStatus, decodeErr)
+	}
+
+	nodeUpgrade := systemPost(t, client, test.http.URL, test.server.cfg.PanelOrigin, csrf,
+		"/nodes/"+enrollment.NodeID+"/upgrade", url.Values{})
+	var nodeStarted systemUpdateActionResponse
+	decodeErr = json.NewDecoder(nodeUpgrade.Body).Decode(&nodeStarted)
+	nodeUpgrade.Body.Close()
+	if nodeUpgrade.StatusCode != http.StatusAccepted || decodeErr != nil || nodeStarted.Status == nil || !nodeStarted.Status.Active {
+		t.Fatalf("node upgrade = %d %#v, %v", nodeUpgrade.StatusCode, nodeStarted, decodeErr)
+	}
+	waitNodeUpgrade(t, test.server, enrollment.NodeID)
+	if installed, err := os.ReadFile(nodeExecutable); err != nil || !bytes.Equal(installed, []byte{0x7f, 'E', 'L', 'F', 'n', 'e', 'w'}) {
+		t.Fatalf("node binary after update = %q, %v", installed, err)
+	}
+
+	pullResponse := systemPost(t, client, test.http.URL, test.server.cfg.PanelOrigin, csrf,
+		"/nodes/"+enrollment.NodeID+"/docker/pull-images", url.Values{})
+	var pullResult struct {
+		Pulled []string `json:"pulled"`
+	}
+	decodeErr = json.NewDecoder(pullResponse.Body).Decode(&pullResult)
+	pullResponse.Body.Close()
+	if pullResponse.StatusCode != http.StatusOK || decodeErr != nil || !reflect.DeepEqual(pullResult.Pulled, pulledImages) || pulls != 1 {
+		t.Fatalf("node image pull = %d %#v, calls %d, %v", pullResponse.StatusCode, pullResult, pulls, decodeErr)
+	}
+}
+
+func TestBuildManualUpgradeCommand(t *testing.T) {
+	tests := []struct {
+		component string
+		mode      string
+		want      string
+	}{
+		{"center", "docker", "docker compose -f compose.center.yaml pull && docker compose -f compose.center.yaml up -d"},
+		{"node", "docker", "docker compose -f compose.node-dood.yaml pull && docker compose -f compose.node-dood.yaml up -d"},
+		{"node", "aio", "docker compose -f compose.node-aio.yaml pull && docker compose -f compose.node-aio.yaml up -d"},
+	}
+	for _, test := range tests {
+		if got := buildManualUpgradeCommand(test.component, test.mode, "", "", ""); got != test.want {
+			t.Errorf("buildManualUpgradeCommand(%q, %q) = %q", test.component, test.mode, got)
+		}
+	}
+	command := buildManualUpgradeCommand("node", "native", "/opt/custom bin", "arm64", "v3.2.0")
+	for _, part := range []string{"bp-node-linux-arm64.tar.gz", `sudo tar -xz -C "/opt/custom bin"`, "sudo systemctl restart bp-node"} {
+		if !strings.Contains(command, part) {
+			t.Errorf("native upgrade command %q is missing %q", command, part)
+		}
+	}
+}
+
+func systemPost(t *testing.T, client *http.Client, baseURL, origin, csrf, path string, values url.Values) *http.Response {
+	t.Helper()
+	values.Set("csrf", csrf)
+	request, err := http.NewRequest(http.MethodPost, baseURL+path, strings.NewReader(values.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("Origin", origin)
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return response
+}
+
+func centerUpdateArchive(t *testing.T, binaryName ...string) []byte {
+	t.Helper()
+	name := "bp-center"
+	if len(binaryName) > 0 {
+		name = binaryName[0]
+	}
+	var output bytes.Buffer
+	compressed := gzip.NewWriter(&output)
+	writer := tar.NewWriter(compressed)
+	contents := []byte{0x7f, 'E', 'L', 'F', 'n', 'e', 'w'}
+	if err := writer.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(contents)), Typeflag: tar.TypeReg}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Write(contents); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := compressed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return output.Bytes()
+}
+
+func waitCenterUpgrade(t *testing.T, updater *selfupdate.Updater) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		status := updater.Status()
+		if !status.Active && status.Stage != "" {
+			if status.Stage != "restarting" {
+				t.Fatalf("center upgrade status = %#v", status)
+			}
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("center upgrade did not finish")
+}
+
+func waitNodeUpgrade(t *testing.T, server *Server, nodeID string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		resp, err := server.GetNodeUpgradeStatus(context.Background(), nodeID)
+		if err == nil && !resp.Status.Active && resp.Status.Stage != "" {
+			if resp.Status.Stage != "restarting" {
+				t.Fatalf("node upgrade status = %#v", resp.Status)
+			}
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("node upgrade did not finish")
+}

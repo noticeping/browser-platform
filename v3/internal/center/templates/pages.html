@@ -1122,10 +1122,15 @@
 <section class="panel"{{if .HasRotatingCert}} data-auto-refresh="3000"{{end}}>
   <div class="panel-heading">
     <div>
-      <h2>节点列表 <span class="count-pill">{{len .Nodes}}</span>{{if .HasRotatingCert}} <span class="badge warning">证书轮换中</span>{{end}}</h2>
-      <p>默认经中心 <code>mTLS</code> 反向通道转发看屏（免节点域名与公网端口）；亦可按节点选配独立 HTTPS 域名直连。</p>
+      <h2>节点列表 <span class="count-pill">{{len .Nodes}}</span>{{if .HasRotatingCert}} <span class="badge warning">证书轮换中</span>{{end}}{{if gt .OutdatedCount 0}} <span class="badge warning">{{.OutdatedCount}} 台可升级</span>{{end}}</h2>
+      <p>默认经中心 <code>mTLS</code> 反向通道转发看屏（免节点域名与公网端口）；中心版本 <code class="mono">{{.CenterVersion}}</code>{{if .LatestRelease.Tag}} · 最新 Release <a href="{{.LatestRelease.ReleaseURL}}" target="_blank" rel="noopener noreferrer" class="mono">{{.LatestRelease.Tag}} ↗</a>{{end}}{{if .LatestRelease.Error}} · <span style="color:var(--danger)">版本检查失败：{{.LatestRelease.Error}}</span>{{end}}。</p>
     </div>
     <div class="panel-heading-actions">
+      <form method="post" action="/settings/system/check" style="margin:0">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <input type="hidden" name="return" value="/nodes">
+        <button type="submit" class="btn-quiet btn-sm">{{icon "refresh"}}检查新版本</button>
+      </form>
       <a class="button btn-primary" href="/nodes/enroll">{{icon "plus"}}接入新节点</a>
     </div>
   </div>
@@ -1150,12 +1155,14 @@
               <div class="entity-meta">
                 <div class="entity-title-row">
                   <span class="cell-primary" title="{{.Name}}">{{.Name}}</span>
+                  <span class="spec-tag mono" title="版本 {{if .NodeVersion}}{{.NodeVersion}}{{else}}待上报{{end}}{{if .NodeCommit}} ({{.NodeCommit}}){{end}} · {{.DeployModeLabel}}">{{if .NodeVersion}}{{.NodeVersion}}{{else}}待上报{{end}}</span>
+                  {{if .UpdateAvailable}}<button type="button" class="badge warning" style="cursor:pointer;border:0" data-modal-open="node-upgrade-{{.ID}}" title="点击升级此节点">可升级</button>{{end}}
                   <button type="button" class="id-hover-badge" data-copy-text="{{.ID}}" title="节点 ID：{{.ID}}（点击复制）">ID</button>
                 </div>
                 <div class="entity-subline">
                   <span class="mono">{{if .RemoteIP}}{{.RemoteIP}}{{else}}IP 待上报{{end}}</span>
                   <span class="meta-sep">·</span>
-                  <span>{{.TierLabel}}</span>
+                  <span>{{if .DeployModeLabel}}{{.DeployModeLabel}}{{else}}{{.TierLabel}}{{end}}</span>
                   {{if .GOOS}}<span class="meta-sep">·</span><span class="mono">{{.GOOS}}/{{.GOARCH}}</span>{{end}}
                 </div>
               </div>
@@ -1214,6 +1221,7 @@
               <div id="node-menu-{{.ID}}" class="row-menu-popover" role="menu" popover="manual">
                 <button type="button" class="row-menu-item" role="menuitem" data-modal-open="node-direct-{{.ID}}">{{icon "edit"}}编辑节点与看屏策略</button>
                 <a class="row-menu-item" role="menuitem" href="/nodes/{{.ID}}/engines">{{icon "cpu"}}引擎管理</a>
+                <button type="button" class="row-menu-item" role="menuitem" data-modal-open="node-upgrade-{{.ID}}">{{icon "download"}}版本与更新{{if .UpdateAvailable}} · 新版{{end}}</button>
                 <hr class="row-menu-sep">
                 <form method="post" action="/nodes/{{.ID}}/report">
                   <input type="hidden" name="csrf" value="{{$.CSRF}}">
@@ -1251,6 +1259,82 @@
                   <button type="submit" class="btn-primary">保存设置</button>
                 </div>
               </form>
+            </dialog>
+            <dialog id="node-upgrade-{{.ID}}" aria-labelledby="node-upgrade-title-{{.ID}}">
+              <div class="modal-shell stack-form" data-upgrade-box data-upgrade-kind="node" data-status-url="/nodes/{{.ID}}/upgrade/status" data-current-version="{{.NodeVersion}}">
+                <div class="modal-header">
+                  <h2 id="node-upgrade-title-{{.ID}}">节点版本与更新 · {{.Name}}</h2>
+                  <button type="button" class="btn-quiet btn-sm" data-modal-close>关闭</button>
+                </div>
+                <div class="modal-body stack-form">
+                  <dl class="detail-grid">
+                    <div><dt>当前版本</dt><dd class="mono">{{if .NodeVersion}}{{.NodeVersion}}{{else}}待上报{{end}}{{if .NodeCommit}} ({{.NodeCommit}}){{end}}</dd></div>
+                    <div><dt>最新 Release</dt><dd class="mono">{{if $.LatestRelease.Tag}}{{$.LatestRelease.Tag}}{{else}}尚未检查{{end}}</dd></div>
+                    <div><dt>部署形态</dt><dd>{{if .DeployModeLabel}}{{.DeployModeLabel}}{{else}}{{.TierLabel}}{{end}}</dd></div>
+                    <div><dt>系统架构</dt><dd class="mono">{{if .GOOS}}{{.GOOS}}/{{.GOARCH}}{{else}}待上报{{end}}</dd></div>
+                    {{if .BinDir}}<div><dt>二进制目录</dt><dd class="mono">{{.BinDir}}</dd></div>{{end}}
+                    <div><dt>在线自更新</dt><dd>{{if .SelfUpdateSupported}}<span class="badge success">支持原地一键更新</span>{{else}}<span class="badge">宿主机/镜像更新</span>{{end}}</dd></div>
+                  </dl>
+                  {{if .SelfUpdateSupported}}
+                    {{if gt .ActiveBrowsers 0}}
+                    <div class="notice warning">当前有 <strong>{{.ActiveBrowsers}}</strong> 个运行中浏览器；升级并平滑重启原生节点时，会先优雅停机并封存运行中的浏览器。</div>
+                    {{end}}
+                    <div class="eng-prog-box" data-upgrade-progress hidden>
+                      <div class="eng-prog-head">
+                        <span class="badge info" data-up-badge>准备中</span>
+                        <span class="eng-prog-metrics mono" data-up-metrics></span>
+                      </div>
+                      <div class="eng-prog-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-up-track>
+                        <div class="eng-prog-bar" data-up-bar style="width:0%"></div>
+                      </div>
+                      <div class="eng-steps">
+                        <span class="eng-step" data-step="downloading">① 下载</span>
+                        <span class="eng-step" data-step="verifying">② SHA-256</span>
+                        <span class="eng-step" data-step="installing">③ 原子替换</span>
+                        <span class="eng-step" data-step="restarting">④ 平滑重启</span>
+                      </div>
+                      <div class="eng-prog-error" data-up-error hidden></div>
+                    </div>
+                    <form class="stack-form" method="post" action="/nodes/{{.ID}}/upgrade" data-upgrade-form>
+                      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                      <details class="eng-custom-details">
+                        <summary>自定义下载源 / 代理（国内镜像加速可选）</summary>
+                        <div class="stack-form" style="margin-top:8px">
+                          <label>自定义 <code>.tar.gz</code> 下载 URL（留空默认取 GitHub 最新 Release）<input type="url" name="custom_url" placeholder="https://mirror.example.com/.../bp-node-linux-amd64.tar.gz"></label>
+                          <div class="form-two-col">
+                            <label>SHA-256 校验值（官方包自动校验）<input type="text" class="mono" name="sha256" placeholder="64 位十六进制（自定义源可选）"></label>
+                            <label>下载代理（可选）<input type="text" class="mono" name="proxy_url" placeholder="http://127.0.0.1:7890 或 socks5://..."></label>
+                          </div>
+                        </div>
+                      </details>
+                      <div class="row-actions">
+                        <button type="submit" class="btn-primary" data-up-submit{{if not .TunnelOnline}} disabled{{end}}>{{icon "download"}}一键在线升级节点{{if $.LatestRelease.Tag}} 至 {{$.LatestRelease.Tag}}{{end}}</button>
+                      </div>
+                    </form>
+                  {{else}}
+                    <div class="notice">{{if .SelfUpdateReason}}{{.SelfUpdateReason}}{{else}}当前节点不支持容器内/进程内自替换，请在宿主机执行以下标准更新命令。{{end}}</div>
+                    <div class="code-box">
+                      <div class="code-box-head">
+                        <span>宿主机更新命令</span>
+                        <button type="button" class="btn-sm" data-copy-target="node-upgrade-cmd-{{.ID}}">一键复制</button>
+                      </div>
+                      <code id="node-upgrade-cmd-{{.ID}}">{{.ManualUpgradeCmd}}</code>
+                    </div>
+                    {{if eq .DeployMode "docker"}}
+                    <form method="post" action="/nodes/{{.ID}}/docker/pull-images" data-pull-images-form style="margin:0">
+                      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                      <div class="row-actions">
+                        <button type="submit" class="btn-quiet btn-sm"{{if not .TunnelOnline}} disabled{{end}}>{{icon "refresh"}}刷新 DooD 底座镜像（bp-relay / bp-worker）</button>
+                        <span class="field-help" data-pull-images-status></span>
+                      </div>
+                    </form>
+                    {{end}}
+                  {{end}}
+                </div>
+                <div class="modal-footer">
+                  <button type="button" class="btn-quiet" data-modal-close>关闭</button>
+                </div>
+              </div>
             </dialog>
           </td>
         </tr>
@@ -2901,6 +2985,7 @@
   <button type="button" class="section-tab" data-tab-target="backup" role="tab" aria-selected="false">云备份与灾备</button>
   <button type="button" class="section-tab" data-tab-target="password" role="tab" aria-selected="false">密码与主口令</button>
   <button type="button" class="section-tab" data-tab-target="appearance" role="tab" aria-selected="false">界面外观</button>
+  <button type="button" class="section-tab" data-tab-target="system" role="tab" aria-selected="false">系统与更新{{if .CenterUpdateAvailable}} <span class="badge warning" style="margin-left:4px">新版</span>{{end}}</button>
 </div>
 
 <section class="panel tab-pane" data-tab-pane="admin-settings" data-pane-name="appearance" hidden>
@@ -3429,6 +3514,114 @@
       <strong>暂无凭据解析审计记录</strong>
       {{if not .CredAuditShowSync}}<p>默认已隐藏成功的 sync 同步记录；如需排查同步历史，可切换右上角「显示全部含 sync」。</p>{{end}}
     </div>
+    {{end}}
+  </section>
+</div>
+
+<div class="tab-pane stack-form" data-tab-pane="admin-settings" data-pane-name="system" hidden>
+  <section class="panel" data-upgrade-box data-upgrade-kind="center" data-status-url="/settings/system/status" data-current-version="{{.SystemCaps.Version}}" data-has-active="{{if .SystemUpgrade.Active}}1{{else}}0{{end}}">
+    <div class="panel-heading">
+      <div>
+        <h2>管理中心（<code>bp-center</code>）版本与更新</h2>
+        <p>建议始终按「先更新管理中心 → 再更新边缘节点」顺序升级。官方 Release 强制校验 <code>SHA256SUMS.txt</code> 与 ELF 文件头。</p>
+      </div>
+      <div class="panel-heading-actions">
+        {{if .CenterUpdateAvailable}}
+        <span class="badge warning"><span class="badge-dot"></span>发现新版 {{.LatestRelease.Tag}}</span>
+        {{else if .LatestRelease.Tag}}
+        <span class="badge success"><span class="badge-dot"></span>已是最新 {{.LatestRelease.Tag}}</span>
+        {{end}}
+        <form method="post" action="/settings/system/check" style="margin:0">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <input type="hidden" name="return" value="/settings?tab=system">
+          <button type="submit" class="btn-quiet btn-sm">{{icon "refresh"}}检查最新版本</button>
+        </form>
+      </div>
+    </div>
+    <div class="panel-body stack-form">
+      {{if .LatestRelease.Error}}<div class="notice warning">检查 GitHub Releases 失败：{{.LatestRelease.Error}}</div>{{end}}
+      <dl class="detail-grid">
+        <div><dt>当前中心版本</dt><dd class="mono">{{.SystemCaps.Version}}{{if .SystemCaps.Commit}} ({{.SystemCaps.Commit}}){{end}}</dd></div>
+        <div><dt>最新 Release</dt><dd class="mono">{{if .LatestRelease.Tag}}<a href="{{.LatestRelease.ReleaseURL}}" target="_blank" rel="noopener noreferrer">{{.LatestRelease.Tag}} ↗</a>{{else}}尚未检查{{end}}</dd></div>
+        <div><dt>部署形态</dt><dd>{{if eq .SystemCaps.DeployMode "docker"}}Docker 容器{{else}}宿主机原生{{end}}</dd></div>
+        <div><dt>系统架构</dt><dd class="mono">{{.SystemCaps.GOOS}}/{{.SystemCaps.GOARCH}}</dd></div>
+        {{if .SystemCaps.BinDir}}<div><dt>二进制目录</dt><dd class="mono">{{.SystemCaps.BinDir}}</dd></div>{{end}}
+        <div><dt>在线自更新</dt><dd>{{if .SystemCaps.Supported}}<span class="badge success">支持原地一键更新</span>{{else}}<span class="badge">宿主机/镜像更新</span>{{end}}</dd></div>
+      </dl>
+
+      {{if .SystemCaps.Supported}}
+        <div class="eng-prog-box" data-upgrade-progress{{if not .SystemUpgrade.Active}} hidden{{end}}>
+          <div class="eng-prog-head">
+            <span class="badge info" data-up-badge>准备中</span>
+            <span class="eng-prog-metrics mono" data-up-metrics></span>
+          </div>
+          <div class="eng-prog-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-up-track>
+            <div class="eng-prog-bar" data-up-bar style="width:0%"></div>
+          </div>
+          <div class="eng-steps">
+            <span class="eng-step" data-step="downloading">① 下载</span>
+            <span class="eng-step" data-step="verifying">② SHA-256</span>
+            <span class="eng-step" data-step="installing">③ 原子替换</span>
+            <span class="eng-step" data-step="restarting">④ 平滑重启</span>
+          </div>
+          <div class="eng-prog-error" data-up-error hidden></div>
+        </div>
+        <form class="stack-form" method="post" action="/settings/system/upgrade" data-upgrade-form>
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <details class="eng-custom-details">
+            <summary>自定义下载源 / 代理（国内镜像加速可选）</summary>
+            <div class="stack-form" style="margin-top:8px">
+              <label>自定义 <code>.tar.gz</code> 下载 URL（留空默认取 GitHub 最新 Release）<input type="url" name="custom_url" placeholder="https://mirror.example.com/.../bp-center-linux-amd64.tar.gz"></label>
+              <div class="form-two-col">
+                <label>SHA-256 校验值（官方包自动校验）<input type="text" class="mono" name="sha256" placeholder="64 位十六进制（自定义源可选）"></label>
+                <label>下载代理（可选）<input type="text" class="mono" name="proxy_url" placeholder="http://127.0.0.1:7890 或 socks5://..."></label>
+              </div>
+            </div>
+          </details>
+          <div class="row-actions">
+            <button type="submit" class="btn-primary" data-up-submit>{{icon "download"}}一键升级管理中心{{if .LatestRelease.Tag}} 至 {{.LatestRelease.Tag}}{{end}}</button>
+          </div>
+        </form>
+      {{else}}
+        <div class="notice">{{if .SystemCaps.Reason}}{{.SystemCaps.Reason}}{{else}}当前部署不支持进程内自替换，请在宿主机执行以下更新命令。{{end}}</div>
+        <div class="code-box">
+          <div class="code-box-head">
+            <span>宿主机更新命令</span>
+            <button type="button" class="btn-sm" data-copy-target="center-upgrade-cmd">一键复制</button>
+          </div>
+          <code id="center-upgrade-cmd">{{.CenterManualUpgradeCmd}}</code>
+        </div>
+      {{end}}
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-heading">
+      <div>
+        <h2>集群节点版本总览 <span class="count-pill">{{len .Nodes}}</span></h2>
+        <p>所有节点心跳实时上报二进制版本、部署形态与自更新能力；可在「节点管理」发起单节点在线升级或获取精准更新命令。</p>
+      </div>
+      <a class="button btn-quiet btn-sm" href="/nodes">前往节点管理 →</a>
+    </div>
+    {{if .Nodes}}
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>节点</th><th>部署形态</th><th>当前版本</th><th>状态</th><th>更新方式</th></tr></thead>
+        <tbody>
+          {{range .Nodes}}
+          <tr>
+            <td><strong>{{.Name}}</strong><span class="cell-sub mono">{{.GOOS}}/{{.GOARCH}}</span></td>
+            <td>{{if .DeployModeLabel}}{{.DeployModeLabel}}{{else}}{{.TierLabel}}{{end}}</td>
+            <td class="mono">{{if .NodeVersion}}{{.NodeVersion}}{{else}}待上报{{end}}{{if .UpdateAvailable}} <span class="badge warning">可升级</span>{{end}}</td>
+            <td><span class="badge {{if .TunnelOnline}}success{{else}}{{.FreshnessTone}}{{end}}">{{if .TunnelOnline}}实时在线{{else}}{{.FreshnessText}}{{end}}</span></td>
+            <td>{{if .SelfUpdateSupported}}<span class="badge success">网页一键更新</span>{{else}}<span class="badge">宿主机/镜像命令</span>{{end}}</td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}
+    <div class="empty-state"><strong>尚未接入任何节点</strong><p>前往「节点管理 → 接入新节点」添加第一台执行节点。</p></div>
     {{end}}
   </section>
 </div>

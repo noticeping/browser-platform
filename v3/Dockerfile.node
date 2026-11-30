@@ -1,10 +1,12 @@
 FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS builder
 ARG TARGETARCH
+ARG BP_VERSION=v3.0-dev
+ARG BP_COMMIT=
 WORKDIR /src
 COPY v3/go.mod v3/go.sum ./
 RUN go mod download
 COPY v3/ ./
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH:-amd64} go build -trimpath -ldflags="-s -w" -o /out/bp-node ./cmd/bp-node
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH:-amd64} go build -trimpath -ldflags="-s -w -X browser-platform/v3/internal/buildinfo.Version=${BP_VERSION} -X browser-platform/v3/internal/buildinfo.Commit=${BP_COMMIT}" -o /out/bp-node ./cmd/bp-node
 
 FROM debian:bookworm-slim
 LABEL org.opencontainers.image.source="https://github.com/noticeping/browser-platform"

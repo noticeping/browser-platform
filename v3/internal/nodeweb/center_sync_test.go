@@ -321,6 +321,16 @@ func TestCenterSyncReusesClientAndSendsChangedSnapshots(t *testing.T) {
 	}
 }
 
+func TestBuildHeartbeatRequestIncludesSelfUpdateCapabilities(t *testing.T) {
+	node := startTestNode(t)
+	request, _, _ := node.buildHeartbeatRequest("serial", nil, nil)
+	capabilities := request.Capabilities
+	if capabilities.NodeVersion == "" || capabilities.DeployMode != "native" || capabilities.BinDir == "" ||
+		capabilities.GOOS == "" || capabilities.GOARCH == "" {
+		t.Fatalf("heartbeat self-update capabilities = %#v", capabilities)
+	}
+}
+
 func TestCenterSyncHotEnrollsWithoutRestart(t *testing.T) {
 	certificates := newCenterSyncTestCertificates(t)
 	serverCertificate := certificates.serverCertificate

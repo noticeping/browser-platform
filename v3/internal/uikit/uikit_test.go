@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"browser-platform/v3/internal/buildinfo"
 )
 
 func TestShellLoginHandoffAndAssets(t *testing.T) {
@@ -52,5 +54,27 @@ func TestShellLoginHandoffAndAssets(t *testing.T) {
 	loginBody := loginRec.Body.String()
 	if !strings.Contains(loginBody, `data-palette="claude"`) || !strings.Contains(loginBody, `data-theme="dark"`) || !strings.Contains(loginBody, "欢迎登录") {
 		t.Fatalf("unexpected login html: %s", loginBody)
+	}
+}
+
+func TestRenderDefaultsUseBuildVersion(t *testing.T) {
+	originalVersion := buildinfo.Version
+	buildinfo.Version = "v3.4.5"
+	t.Cleanup(func() { buildinfo.Version = originalVersion })
+
+	shellRec := httptest.NewRecorder()
+	if err := RenderShell(shellRec, http.StatusOK, Shell{PageTitle: "版本测试"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(shellRec.Body.String(), `<span class="mono">v3.4.5</span>`) {
+		t.Fatalf("shell did not render build version: %s", shellRec.Body.String())
+	}
+
+	loginRec := httptest.NewRecorder()
+	if err := RenderLogin(loginRec, http.StatusOK, LoginView{PageTitle: "登录"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(loginRec.Body.String(), `Browser Platform · v3.4.5`) {
+		t.Fatalf("login did not render build version: %s", loginRec.Body.String())
 	}
 }

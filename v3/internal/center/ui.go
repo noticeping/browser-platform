@@ -9,6 +9,7 @@ import (
 	"browser-platform/v3/internal/engines"
 	"browser-platform/v3/internal/fptemplates"
 	"browser-platform/v3/internal/noderuntime"
+	"browser-platform/v3/internal/selfupdate"
 	"browser-platform/v3/internal/sqlstore"
 	"browser-platform/v3/internal/uikit"
 )
@@ -118,6 +119,15 @@ type NodeSummaryRow struct {
 	TierTone                  string
 	GOOS                      string
 	GOARCH                    string
+	NodeVersion               string
+	NodeCommit                string
+	DeployMode                string
+	DeployModeLabel           string
+	BinDir                    string
+	SelfUpdateSupported       bool
+	SelfUpdateReason          string
+	UpdateAvailable           bool
+	ManualUpgradeCmd          string
 	RemoteIP                  string
 	TunnelOnline              bool
 	CertSerial                string
@@ -244,6 +254,9 @@ type NodesPageView struct {
 	HasCertAlert    bool
 	HasRotatingCert bool
 	CenterCertAlert bool
+	CenterVersion   string
+	LatestRelease   selfupdate.ReleaseInfo
+	OutdatedCount   int
 	Nodes           []NodeSummaryRow
 }
 
@@ -272,18 +285,18 @@ type NodeEnginesPageView struct {
 }
 
 type CommandLogRowView struct {
-	ID           int64
-	TimeText     string
-	Actor        string
-	Action       string
-	ActionLabel  string
-	NodeID       string
-	NodeName     string
-	BrowserID    string
-	BrowserName  string
-	State        string
-	StateTone    string
-	ResultCode   string
+	ID          int64
+	TimeText    string
+	Actor       string
+	Action      string
+	ActionLabel string
+	NodeID      string
+	NodeName    string
+	BrowserID   string
+	BrowserName string
+	State       string
+	StateTone   string
+	ResultCode  string
 }
 
 type CommandsPageView struct {
@@ -489,6 +502,11 @@ type SecurityAuditRowView struct {
 
 type CenterSettingsView struct {
 	CSRF                   string
+	SystemCaps             selfupdate.Capabilities
+	SystemUpgrade          selfupdate.UpgradeStatus
+	LatestRelease          selfupdate.ReleaseInfo
+	CenterUpdateAvailable  bool
+	CenterManualUpgradeCmd string
 	Palette                string
 	Theme                  string
 	SessionMinutes         int

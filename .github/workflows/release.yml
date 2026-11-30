@@ -63,17 +63,22 @@ jobs:
             TAG="$(tr -d '[:space:]' < VERSION)"
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "commit=${GITHUB_SHA:0:8}" >> "$GITHUB_OUTPUT"
       - name: Build static Linux binaries (amd64 & arm64)
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          COMMIT: ${{ steps.meta.outputs.commit }}
         run: |
           set -euo pipefail
           mkdir -p dist
+          LDFLAGS="-s -w -X browser-platform/v3/internal/buildinfo.Version=${TAG} -X browser-platform/v3/internal/buildinfo.Commit=${COMMIT}"
           for ARCH in amd64 arm64; do
             STAGE=$(mktemp -d)
             (
               cd v3
               for BIN in bp-center bp-node bp-display bp-selkies bp-relay bp-worker; do
                 CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" \
-                  go build -trimpath -ldflags="-s -w" -o "${STAGE}/${BIN}" "./cmd/${BIN}"
+                  go build -trimpath -ldflags="${LDFLAGS}" -o "${STAGE}/${BIN}" "./cmd/${BIN}"
               done
             )
             cp scripts/install-node.sh "${STAGE}/install-node.sh"
@@ -169,6 +174,8 @@ jobs:
           else
             TAG="$(tr -d '[:space:]' < VERSION)"
           fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "commit=${GITHUB_SHA:0:8}" >> "$GITHUB_OUTPUT"
           BASE="ghcr.io/${OWNER}/${IMAGE}"
           {
             echo "tags<<EOF"
@@ -191,8 +198,12 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
+          build-args: |
+            BP_VERSION=${{ steps.meta.outputs.tag }}
+            BP_COMMIT=${{ steps.meta.outputs.commit }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.meta.outputs.tag }}
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}

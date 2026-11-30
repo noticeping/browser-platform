@@ -43,7 +43,7 @@ docker compose -f compose.center.yaml logs bp-center | grep -i "Initial center a
 | `BP_CENTER_DATA_DIR` | `./bp-center-data` | 中心数据目录（保存 `center.db`、CA、金库胶囊） |
 | `BP_CENTER_HTTP_BIND` | `127.0.0.1:17990:17990` | 面板 HTTP 映射（前置反代时保持仅监听 `127.0.0.1`） |
 | `BP_CENTER_MTLS_PORT` | `29900` | 节点双向 mTLS 接入端口 |
-| `BP_TAG` | `v3` | 镜像标签（可固定为具体版本如 `v3.0.1`） |
+| `BP_TAG` | `v3` | 镜像标签（可固定为具体版本如 `v3.0.2`） |
 
 ### 方式 2：Linux 静态二进制（支持 Root 与非 Root）
 
@@ -223,11 +223,15 @@ sleep 1 && "$BP_ROOT/bin/bp-node" enroll \
 
 ## 四、常用运维操作
 
-- **在线升级镜像**：
-  ```bash
-  docker compose -f compose.center.yaml pull && docker compose -f compose.center.yaml up -d
-  ```
-  *(DooD 节点启动时会自动检查并后台预拉缺失的 `bp-relay`/`bp-worker` 镜像，创建容器遇 `404` 也会自动补拉；升级 `bp-node` 容器时会自动热认领宿主机上仍在运行的浏览器容器不中断会话，若沿用浮动标签 `:v3` 需原地刷新底座镜像可按需补执行 `docker pull ghcr.io/noticeping/bp-relay:v3 ghcr.io/noticeping/bp-worker:v3-xvnc`。)*
+- **版本查看与升级（建议先升中心、再升节点）**：
+  - 命令行可随时执行 `bp-center --version` / `bp-node --version` 查看当前精确版本与短 Commit；管理中心 **管理员设置 → 系统与更新（`/settings?tab=system`）** 与 **节点管理（`/nodes`）** 会实时对比 GitHub Releases 最新版本并标识各节点是否可升级。
+  - **原生部署（进程对二进制目录可写，如普通用户单目录或 `User=root` 服务）**：可直接在中心点击 **一键升级管理中心 / 一键在线升级节点**（自动下载官方 `.tar.gz`、强制校验 `SHA256SUMS.txt` 与 ELF 文件头、原子替换并通过 `execve` 平滑原地重启，支持自定义国内镜像源与代理）。
+  - **原生最小权限加固部署（如 `/opt/bp-v3/bin` 归 `root` 只读、服务降权运行）**：网页自动降级展示含实际目录与架构的一键复制 `sudo` 升级命令。
+  - **Docker Compose（中心 / DooD / AIO）**：不在容器内覆盖二进制，按标准拉取新镜像重建（网页直接提供一键复制命令）：
+    ```bash
+    docker compose -f compose.center.yaml pull && docker compose -f compose.center.yaml up -d
+    ```
+    *(DooD 节点升级 `bp-node` 容器时会自动热认领运行中浏览器容器不中断会话；也可在中心节点升级弹窗内一键点击「刷新 DooD 底座镜像」经 `docker.sock` 拉取最新 `bp-relay`/`bp-worker` 镜像。)*
 - **免重启切换看屏模式（中心转发 / 节点直连）**：
   - 节点默认监听 `127.0.0.1:17980`（每个节点只需 1 个端口 + 1 个域名，按 `/view/<browser_id>/*` 复用给该节点全部浏览器实例）。
   - 需要启用直连看屏时，在节点宿主机配置 HTTPS 反代指向 `127.0.0.1:17980`，并在中心 **节点管理 → 配置** 填写该直连域名保存；中心会立即经反向 mTLS 通道推送并持久化 `DirectOrigin`，**无需重启 `bp-node`，也不中断运行中浏览器**（离线节点重连心跳时自动补齐；清空域名即立即切回中心转发）。

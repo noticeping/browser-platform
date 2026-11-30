@@ -448,6 +448,46 @@ func TestDockerEngineEnsureImageAndPullStreamError(t *testing.T) {
 	}
 }
 
+type configuredImagePuller struct {
+	ContainerEngine
+	images  []string
+	failOn  string
+	failure error
+}
+
+func (p *configuredImagePuller) PullImage(_ context.Context, image string) error {
+	p.images = append(p.images, image)
+	if image == p.failOn {
+		return p.failure
+	}
+	return nil
+}
+
+func TestDockerBackendPullConfiguredImages(t *testing.T) {
+	puller := &configuredImagePuller{}
+	backend, err := NewDockerBackend(DockerBackendConfig{
+		GuardRelayImage: "team/relay:latest", WorkerImages: map[string]string{
+			"xvnc": "team/browser:latest", "selkies": "team/relay:latest",
+		}, ContainerEngine: puller,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pulled, err := backend.PullConfiguredImages(context.Background())
+	want := []string{"team/relay:latest", "team/browser:latest"}
+	if err != nil || !reflect.DeepEqual(pulled, want) || !reflect.DeepEqual(puller.images, want) {
+		t.Fatalf("pulled = %#v, calls = %#v, err = %v", pulled, puller.images, err)
+	}
+
+	pullErr := errors.New("registry unavailable")
+	puller.images = nil
+	puller.failOn, puller.failure = "team/browser:latest", pullErr
+	pulled, err = backend.PullConfiguredImages(context.Background())
+	if !errors.Is(err, pullErr) || pulled != nil || !reflect.DeepEqual(puller.images, want) {
+		t.Fatalf("failed pull = %#v, calls = %#v, err = %v", pulled, puller.images, err)
+	}
+}
+
 func containsTestString(values []string, wanted string) bool {
 	for _, value := range values {
 		if value == wanted {

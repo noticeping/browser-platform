@@ -1496,4 +1496,172 @@
       if (root.dataset.hasActive === '1') startPolling();
     }
   });
+
+  // 14. System & Node Online Self-Update ([data-upgrade-box]) + DooD Base Image Pull
+  document.querySelectorAll('[data-upgrade-box]').forEach(box => {
+    const kind = box.dataset.upgradeKind || 'center';
+    const statusURL = box.dataset.statusUrl || '';
+    const initialVersion = box.dataset.currentVersion || '';
+    const form = box.querySelector('[data-upgrade-form]');
+    const submitBtn = box.querySelector('[data-up-submit]');
+    const progBox = box.querySelector('[data-upgrade-progress]');
+    const badgeEl = box.querySelector('[data-up-badge]');
+    const metricsEl = box.querySelector('[data-up-metrics]');
+    const trackEl = box.querySelector('[data-up-track]');
+    const barEl = box.querySelector('[data-up-bar]');
+    const errEl = box.querySelector('[data-up-error]');
+    const steps = box.querySelectorAll('[data-step]');
+    const stageOrder = ['downloading', 'verifying', 'installing', 'restarting'];
+    const stageLabel = {
+      downloading: '正在下载压缩包',
+      verifying: '校验 SHA-256',
+      installing: '校验 ELF 并原子替换',
+      restarting: kind === 'center' ? '平滑重启中，等待恢复连接…' : '节点平滑重启中，等待重连…',
+      failed: '升级失败'
+    };
+
+    const fmtBytes = n => {
+      if (!n || n <= 0) return '0 B';
+      const units = ['B', 'KiB', 'MiB', 'GiB'];
+      let i = 0;
+      let val = n;
+      while (val >= 1024 && i < units.length - 1) { val /= 1024; i++; }
+      return `${val >= 100 ? val.toFixed(0) : val.toFixed(1)} ${units[i]}`;
+    };
+
+    let pollTimer = null;
+    let sawRestarting = false;
+    let reconnectTicks = 0;
+    const stopPoll = () => {
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    };
+
+    const renderStatus = st => {
+      if (!st || !progBox) return;
+      const stage = st.stage || '';
+      if (!st.active && (!stage || stage === 'idle')) return;
+      progBox.hidden = false;
+      const pct = Math.max(0, Math.min(100, Number(st.percent) || 0));
+      if (barEl) barEl.style.width = `${pct}%`;
+      if (trackEl) trackEl.setAttribute('aria-valuenow', String(pct));
+      if (badgeEl) {
+        badgeEl.className = `badge ${stage === 'failed' ? 'danger' : (stage === 'restarting' ? 'success' : 'info')}`;
+        badgeEl.textContent = stageLabel[stage] || stage;
+      }
+      if (metricsEl) {
+        const parts = [];
+        if (st.downloaded_bytes > 0) {
+          parts.push(st.total_bytes > 0 ? `${fmtBytes(st.downloaded_bytes)} / ${fmtBytes(st.total_bytes)}` : fmtBytes(st.downloaded_bytes));
+        }
+        if (pct > 0) parts.push(`${pct}%`);
+        if (st.sha256_verified) parts.push('SHA-256 ✓');
+        metricsEl.textContent = parts.join(' · ');
+      }
+      const curIdx = stageOrder.indexOf(stage);
+      steps.forEach(stepEl => {
+        const idx = stageOrder.indexOf(stepEl.dataset.step || '');
+        stepEl.classList.toggle('is-done', curIdx > idx || (stage === 'restarting' && idx <= curIdx));
+        stepEl.classList.toggle('is-active', idx === curIdx && stage !== 'failed');
+      });
+      if (errEl) {
+        errEl.hidden = !st.error;
+        errEl.textContent = st.error || '';
+      }
+      if (submitBtn) submitBtn.disabled = !!st.active || stage === 'restarting';
+      if (stage === 'restarting') sawRestarting = true;
+    };
+
+    const pollOnce = async () => {
+      if (!statusURL) return;
+      try {
+        const resp = await fetch(statusURL, { headers: { Accept: 'application/json' }, cache: 'no-store' });
+        if (!resp.ok) return;
+        const payload = await resp.json();
+        const st = payload.status || {};
+        const caps = payload.capabilities || {};
+        if (sawRestarting) {
+          reconnectTicks++;
+          const stage = st.stage || '';
+          const centerReady = kind === 'center' && !st.active && stage !== 'restarting';
+          const nodeReady = kind === 'node' && payload.online && !st.active && stage !== 'restarting' && (caps.version !== initialVersion || reconnectTicks >= 3);
+          if (centerReady || nodeReady) {
+            stopPoll();
+            window.location.reload();
+            return;
+          }
+          return;
+        }
+        renderStatus(st);
+        if (!st.active && st.stage === 'failed') stopPoll();
+      } catch {
+        // Expected briefly while bp-center execve-restarts
+      }
+    };
+
+    const startPoll = () => {
+      if (pollTimer || !statusURL) return;
+      pollTimer = setInterval(pollOnce, 1000);
+    };
+
+    form?.addEventListener('submit', async e => {
+      e.preventDefault();
+      if (submitBtn) submitBtn.disabled = true;
+      sawRestarting = false;
+      reconnectTicks = 0;
+      try {
+        const resp = await fetch(form.action, {
+          method: 'POST',
+          headers: { Accept: 'application/json', 'X-Requested-With': 'fetch', 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams(new FormData(form)).toString()
+        });
+        const payload = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          if (progBox) progBox.hidden = false;
+          if (badgeEl) { badgeEl.className = 'badge danger'; badgeEl.textContent = '启动升级失败'; }
+          if (errEl) { errEl.hidden = false; errEl.textContent = payload.error || `请求失败（HTTP ${resp.status}）`; }
+          if (submitBtn) submitBtn.disabled = false;
+          return;
+        }
+        renderStatus(payload.status || { active: true, stage: 'downloading', percent: 0 });
+        startPoll();
+      } catch (err) {
+        if (progBox) progBox.hidden = false;
+        if (errEl) { errEl.hidden = false; errEl.textContent = `网络错误：${err?.message || err}`; }
+        if (submitBtn) submitBtn.disabled = false;
+      }
+    });
+
+    if (box.dataset.hasActive === '1') {
+      pollOnce();
+      startPoll();
+    }
+  });
+
+  document.querySelectorAll('[data-pull-images-form]').forEach(form => {
+    form.addEventListener('submit', async e => {
+      e.preventDefault();
+      const btn = form.querySelector('button[type="submit"]');
+      const statusEl = form.querySelector('[data-pull-images-status]');
+      if (btn) btn.disabled = true;
+      if (statusEl) statusEl.textContent = '正在经 docker.sock 拉取最新底座镜像，请稍候…';
+      try {
+        const resp = await fetch(form.action, {
+          method: 'POST',
+          headers: { Accept: 'application/json', 'X-Requested-With': 'fetch', 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams(new FormData(form)).toString()
+        });
+        const payload = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          if (statusEl) statusEl.textContent = `拉取失败：${payload.error || `HTTP ${resp.status}`}`;
+          return;
+        }
+        const pulled = Array.isArray(payload.pulled) ? payload.pulled.join(', ') : '';
+        if (statusEl) statusEl.textContent = pulled ? `已刷新镜像：${pulled}` : '底座镜像已刷新';
+      } catch (err) {
+        if (statusEl) statusEl.textContent = `网络错误：${err?.message || err}`;
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+  });
 })();

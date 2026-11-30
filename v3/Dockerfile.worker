@@ -1,12 +1,15 @@
 FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS builder
 ARG TARGETARCH
+ARG BP_VERSION=v3.0-dev
+ARG BP_COMMIT=
 WORKDIR /src
 COPY v3/go.mod v3/go.sum ./
 RUN go mod download
 COPY v3/ ./
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH:-amd64} go build -trimpath -ldflags="-s -w" -o /out/bp-worker ./cmd/bp-worker \
- && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH:-amd64} go build -trimpath -ldflags="-s -w" -o /out/bp-display ./cmd/bp-display \
- && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH:-amd64} go build -trimpath -ldflags="-s -w" -o /out/bp-selkies ./cmd/bp-selkies
+RUN LDFLAGS="-s -w -X browser-platform/v3/internal/buildinfo.Version=${BP_VERSION} -X browser-platform/v3/internal/buildinfo.Commit=${BP_COMMIT}" \
+ && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH:-amd64} go build -trimpath -ldflags="${LDFLAGS}" -o /out/bp-worker ./cmd/bp-worker \
+ && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH:-amd64} go build -trimpath -ldflags="${LDFLAGS}" -o /out/bp-display ./cmd/bp-display \
+ && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH:-amd64} go build -trimpath -ldflags="${LDFLAGS}" -o /out/bp-selkies ./cmd/bp-selkies
 
 FROM debian:bookworm-slim AS browser-base
 LABEL org.opencontainers.image.source="https://github.com/noticeping/browser-platform"
