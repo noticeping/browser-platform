@@ -66,15 +66,17 @@ func TestRenderDefaultsUseBuildVersion(t *testing.T) {
 	if err := RenderShell(shellRec, http.StatusOK, Shell{PageTitle: "版本测试"}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(shellRec.Body.String(), `<span class="mono">v3.4.5</span>`) {
-		t.Fatalf("shell did not render build version: %s", shellRec.Body.String())
+	shellHTML := shellRec.Body.String()
+	if !strings.Contains(shellHTML, `<span class="brand-title">管理中心</span>`) || !strings.Contains(shellHTML, `<small class="brand-version">v3.4.5</small>`) || !strings.Contains(shellHTML, `<span class="mono">v3.4.5</span>`) || strings.Contains(shellHTML, "Browser Platform") {
+		t.Fatalf("shell did not render default brand and build version: %s", shellHTML)
 	}
 
 	loginRec := httptest.NewRecorder()
 	if err := RenderLogin(loginRec, http.StatusOK, LoginView{PageTitle: "登录"}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(loginRec.Body.String(), `Browser Platform · v3.4.5`) {
-		t.Fatalf("login did not render build version: %s", loginRec.Body.String())
+	loginHTML := loginRec.Body.String()
+	if !strings.Contains(loginHTML, `Browser Platform · v3.4.5`) {
+		t.Fatalf("login did not render default brand and build version: %s", loginHTML)
 	}
 }

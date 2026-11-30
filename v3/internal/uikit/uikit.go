@@ -197,7 +197,7 @@ func ServeAsset(w http.ResponseWriter, r *http.Request) {
 
 func RenderShell(w http.ResponseWriter, status int, shell Shell) error {
 	if shell.AppTitle == "" {
-		shell.AppTitle = "Browser Platform"
+		shell.AppTitle = "管理中心"
 	}
 	if shell.Version == "" {
 		shell.Version = buildinfo.Short()

@@ -742,9 +742,9 @@ func RenderCenterSettingsPage(w http.ResponseWriter, status int, meta PageMeta, 
 
 func renderCenterShell(w http.ResponseWriter, status int, meta PageMeta, header, body template.HTML) error {
 	return uikit.RenderShell(w, status, uikit.Shell{
-		AppTitle:     "Browser Platform",
+		AppTitle:     "管理中心",
 		RoleTitle:    "多节点管理中心",
-		FooterText:   "Browser Platform · 多节点统一管理与灾备协调中心 (bp-center)",
+		FooterText:   "多节点统一管理与灾备协调中心 (bp-center)",
 		Palette:      meta.Palette,
 		Theme:        meta.Theme,
 		ActiveNav:    meta.ActiveNav,

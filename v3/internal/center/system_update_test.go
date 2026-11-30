@@ -309,7 +309,7 @@ func TestCenterShellUsesBuildVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := rec.Body.String()
-	if !strings.Contains(html, `<small class="brand-version">v3.9.1 · 多节点管理中心</small>`) || !strings.Contains(html, `<span class="mono">v3.9.1</span>`) {
+	if !strings.Contains(html, `<span class="brand-title">管理中心</span>`) || !strings.Contains(html, `<small class="brand-version">v3.9.1</small>`) || !strings.Contains(html, `<span class="mono">v3.9.1</span>`) || strings.Contains(html, "Browser Platform") {
 		t.Fatalf("center shell did not render buildinfo version: %s", html)
 	}
 	if strings.Contains(html, `v3.0`) {
