@@ -13,7 +13,7 @@ Status: implemented
 采用「两处零耦合内部包 + 中心默认内嵌权威 DNS + 节点按需三模式并存」架构：
 
 1. **纯 Go 权威 DNS 包（`v3/internal/nodedns`）与 `Provider` / `Publisher` 边界**：
-   - 仅依赖 Go 标准库实现 RFC 1035 UDP/TCP 权威 DNS，支持 `A`、`AAAA`、`NS`、`SOA`、`TXT`、`CAA`（`NODATA + Authority SOA`）、EDNS0 OPT 回显与 DNS 0x20 大小写保留，严格非递归（`RA=0`，区外查询返回 `REFUSED`）；
+   - 仅依赖 Go 标准库实现 RFC 1035 UDP/TCP 权威 DNS，支持 `A`、`AAAA`、`NS`、`SOA`、`TXT`、`CAA`（`NODATA + Authority SOA`）、EDNS0 OPT 回显与 DNS 0x20 大小写保留，严格非递归（`RA=0`，区外查询返回 `REFUSED`）；TCP 同时连接数上限为 128、每连接最多处理 32 个请求，UDP 瞬时写错误不会停止监听循环；
    - 通过 `Provider`（只读查区/节点/TXT）与 `Publisher`（`SyncZone`/`UpsertNode`/`DeleteNode`/`SetACMETXT`/`ClearACMETXT`）彻底隔离 `bp-center` 与具体 DNS 实现。当前由同进程 `MemoryStore` 实现两者并通过 `--dns-listen` 显式开启（默认关闭）；未来切换外部统一中心 DNS 时，只需向 `center.Config.DNSPublisher` 注入远端客户端即可零返工切换。
 2. **仅解析已注册节点且拒绝私网/回环地址**：
    - 默认节点子域前缀为 `n-<nodeID前8位>`（支持管理员在节点配置里可选覆写全局唯一的合法 DNS label），不随节点显示名改动失效且避免在公开 CT 日志暴露机器/业务名；
