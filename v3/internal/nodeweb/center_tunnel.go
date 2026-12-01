@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -13,6 +14,8 @@ import (
 	"sync"
 	"time"
 )
+
+var errTunnelAuthRejected = errors.New("center tunnel authentication rejected")
 
 type registeredTunnelConn struct {
 	net.Conn
@@ -74,23 +77,27 @@ func (l *singleTunnelListener) Close() error {
 func (l *singleTunnelListener) Addr() net.Addr { return l.conn.LocalAddr() }
 
 func (s *Server) startCenterTunnelPool() {
-	for range 6 {
+	for workerIndex := range 6 {
 		s.syncWG.Add(1)
-		go func() {
+		go func(workerIndex int) {
 			defer s.syncWG.Done()
-			s.centerTunnelLoop()
-		}()
+			s.centerTunnelLoop(workerIndex)
+		}(workerIndex)
 	}
 }
 
-func (s *Server) centerTunnelLoop() {
+func (s *Server) centerTunnelLoop(workerIndex int) {
+	backoff := time.Duration(0)
 	for s.syncCtx.Err() == nil {
 		enrollmentJSON, err := s.store.GetSetting("enrollment_json")
+		tunnelErr := err
 		if err == nil {
 			var enrollment centerEnrollment
 			if json.Unmarshal([]byte(enrollmentJSON), &enrollment) == nil && enrollment.MTLSURL != "" {
 				conn, reader, err := s.dialCenterTunnel(enrollment)
+				tunnelErr = err
 				if err == nil {
+					backoff = 0
 					s.tunnelMu.Lock()
 					if s.syncCtx.Err() != nil {
 						s.tunnelMu.Unlock()
@@ -103,15 +110,51 @@ func (s *Server) centerTunnelLoop() {
 						continue
 					}
 					conn.Close()
+					tunnelErr = net.ErrClosed
 				}
 			}
 		}
-		select {
-		case <-s.syncCtx.Done():
-			return
-		case <-time.After(time.Second):
+		retryDelay := nextTunnelBackoff(backoff, tunnelErr)
+		backoff = retryDelay
+		waitDuration := retryDelay + time.Duration(workerIndex)*200*time.Millisecond
+		waitStart := time.Now()
+		timer := time.NewTimer(min(waitDuration, 5*time.Second))
+		for {
+			select {
+			case <-s.syncCtx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			remaining := waitDuration - time.Since(waitStart)
+			if remaining <= 0 {
+				break
+			}
+			currentEnrollment, settingErr := s.store.GetSetting("enrollment_json")
+			if settingErr == nil && currentEnrollment != enrollmentJSON {
+				backoff = 0
+				break
+			}
+			timer.Reset(min(remaining, 5*time.Second))
 		}
+		timer.Stop()
 	}
+}
+
+func nextTunnelBackoff(current time.Duration, err error) time.Duration {
+	base := time.Second
+	maximum := time.Minute
+	if errors.Is(err, errTunnelAuthRejected) {
+		base = 30 * time.Second
+		maximum = 5 * time.Minute
+	}
+	if current < base {
+		return base
+	}
+	if current >= maximum || current > maximum/2 {
+		return maximum
+	}
+	return current * 2
 }
 
 func (s *Server) dialCenterTunnel(enrollment centerEnrollment) (*registeredTunnelConn, *bufio.Reader, error) {
@@ -139,6 +182,13 @@ func (s *Server) dialCenterTunnel(enrollment centerEnrollment) (*registeredTunne
 	tlsConn := tls.Client(rawConn, &tls.Config{MinVersion: tls.VersionTLS13, ServerName: "bp-center", Certificates: []tls.Certificate{certificate}, RootCAs: roots})
 	if err := tlsConn.HandshakeContext(s.syncCtx); err != nil {
 		rawConn.Close()
+		var unknownAuthority x509.UnknownAuthorityError
+		var invalidCertificate x509.CertificateInvalidError
+		var hostname x509.HostnameError
+		var alert tls.AlertError
+		if errors.As(err, &unknownAuthority) || errors.As(err, &invalidCertificate) || errors.As(err, &hostname) || errors.As(err, &alert) {
+			return nil, nil, fmt.Errorf("%w: %v", errTunnelAuthRejected, err)
+		}
 		return nil, nil, err
 	}
 	conn := &registeredTunnelConn{Conn: tlsConn, owner: s}
@@ -161,6 +211,9 @@ func (s *Server) dialCenterTunnel(enrollment centerEnrollment) (*registeredTunne
 	if response.StatusCode != http.StatusSwitchingProtocols || !strings.EqualFold(response.Header.Get("Upgrade"), "bp-node-tunnel") {
 		response.Body.Close()
 		conn.Close()
+		if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
+			return nil, nil, fmt.Errorf("%w: HTTP %d", errTunnelAuthRejected, response.StatusCode)
+		}
 		return nil, nil, fmt.Errorf("center tunnel upgrade rejected with HTTP %d", response.StatusCode)
 	}
 	return conn, reader, nil

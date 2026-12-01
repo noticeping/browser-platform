@@ -20,6 +20,7 @@ import (
 	"browser-platform/v3/internal/center"
 	"browser-platform/v3/internal/centerbackup"
 	"browser-platform/v3/internal/nodedns"
+	"browser-platform/v3/internal/osutil"
 	"browser-platform/v3/internal/selfupdate"
 )
 
@@ -81,14 +82,16 @@ func run(args []string, stdout io.Writer) error {
 	if password := service.InitialPassword(); password != "" {
 		fmt.Fprintln(os.Stderr, "Initial center administrator password:", password)
 	}
-	servers := []*http.Server{{Addr: *listen, Handler: service, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 2 * time.Minute}}
+	errorLog := osutil.NewRateLimitedErrorLog(os.Stderr, time.Minute, 1024)
+	servers := []*http.Server{{Addr: *listen, Handler: service, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 2 * time.Minute,
+		ErrorLog: errorLog}}
 	if *mtlsListen != "" {
 		tlsConfig, err := service.NodeTLSConfig()
 		if err != nil {
 			return err
 		}
 		servers = append(servers, &http.Server{Addr: *mtlsListen, Handler: service, TLSConfig: tlsConfig,
-			ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 6 * time.Minute})
+			ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 6 * time.Minute, ErrorLog: errorLog})
 	}
 	serveErrors := make(chan error, len(servers)+1)
 	shutdownContext, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

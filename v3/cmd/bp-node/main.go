@@ -118,14 +118,15 @@ func serve(ctx context.Context, args []string) error {
 	}
 	activeServers := make([]*http.Server, 0, 2)
 	serveResults := make(chan error, 2)
+	errorLog := osutil.NewRateLimitedErrorLog(os.Stderr, time.Minute, 1024)
 	if *listen != "" {
-		httpServer := &http.Server{Addr: *listen, Handler: server, ReadHeaderTimeout: 10 * time.Second}
+		httpServer := &http.Server{Addr: *listen, Handler: server, ReadHeaderTimeout: 10 * time.Second, ErrorLog: errorLog}
 		activeServers = append(activeServers, httpServer)
 		go func() { serveResults <- httpServer.ListenAndServe() }()
 	}
 	if *tlsListen != "" {
 		tlsServer := &http.Server{Addr: *tlsListen, Handler: server, TLSConfig: server.TLSConfig(),
-			ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10}
+			ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10, ErrorLog: errorLog}
 		activeServers = append(activeServers, tlsServer)
 		go func() { serveResults <- tlsServer.ListenAndServeTLS("", "") }()
 	}

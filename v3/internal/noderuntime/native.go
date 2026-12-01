@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"browser-platform/v3/internal/osutil"
 )
 
 type CommandConfig struct {
@@ -110,13 +112,13 @@ func (b *NativeBackend) Start(ctx context.Context, spec BackendStartSpec) (Insta
 		launchEnv["DISPLAY"] = display
 	}
 	displayCommand.Env = envSlice(displayEnv)
-	var displayLog *os.File
+	var displayLog *osutil.RotatingFileWriter
 	if spec.Display.SocketPath != "" {
 		displayDir := filepath.Dir(spec.Display.SocketPath)
 		if err := os.MkdirAll(displayDir, 0o700); err != nil {
 			return nil, err
 		}
-		logFile, err := os.OpenFile(filepath.Join(displayDir, "display.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		logFile, err := osutil.NewRotatingFileWriter(filepath.Join(displayDir, "display.log"), 2<<20)
 		if err != nil {
 			return nil, err
 		}
@@ -129,11 +131,14 @@ func (b *NativeBackend) Start(ctx context.Context, spec BackendStartSpec) (Insta
 		}
 		return nil, err
 	}
-	if displayLog != nil {
-		displayLog.Close()
-	}
 	displayWait := make(chan error, 1)
-	go func() { displayWait <- displayCommand.Wait() }()
+	go func() {
+		waitErr := displayCommand.Wait()
+		if displayLog != nil {
+			_ = displayLog.Close()
+		}
+		displayWait <- waitErr
+	}()
 	if os.Getenv("BP_WAIT_DISPLAY_SOCKET") == "1" && spec.Display.SocketPath != "" {
 		timer := time.NewTimer(15 * time.Second)
 		defer timer.Stop()

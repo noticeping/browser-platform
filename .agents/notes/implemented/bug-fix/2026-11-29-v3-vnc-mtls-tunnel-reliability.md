@@ -1,10 +1,10 @@
-# Agent Note: VNC WebSocket 帧完整性与中心隧道并发
+# Agent Note: VNC WebSocket、中心隧道与运行日志边界
 
 Status: implemented
 
 ## Problem
 
-`bp-display` 的 VNC 数据泵与 Ping/Pong 控制帧可同时写入同一个 WebSocket 连接，且分帧写入会使帧头和负载交错。客户端扩展长度解析在短扩展长度等于 `127` 时会再次按 64 位长度读取。中心节点看屏请求突发时，反向 mTLS 待命隧道补充速度不足，出现等待超时。Native 显示进程的错误输出也未按实例留存。
+`bp-display` 的 VNC 数据泵与 Ping/Pong 控制帧可同时写入同一个 WebSocket 连接，且分帧写入会使帧头和负载交错。客户端扩展长度解析在短扩展长度等于 `127` 时会再次按 64 位长度读取。中心节点看屏请求突发时，反向 mTLS 待命隧道补充速度不足，出现等待超时。HTTP Server 的 TLS 握手日志会按随机源端口重复输出，公网扫描可持续增加日志量。中心隧道失败后固定间隔重试，证书拒绝也会频繁拨号。Native 显示进程错误输出缺少磁盘大小上限。
 
 ## Decision
 
@@ -12,7 +12,11 @@ Status: implemented
 
 节点维持 6 个中心隧道工作循环。已认领隧道由内部 HTTP 服务接管后，工作循环立即补建下一条连接。中心保留最多 12 条待命隧道，认领等待为 15 秒，HTTP transport 的空闲连接上限为每节点 16 条、总计 32 条。
 
-Native 显示 socket 的父目录以 `0700` 创建，`display.log` 以 `0600` 打开并连接到显示进程标准错误。父进程在显示进程启动后立即关闭自己的日志文件句柄。
+Native 显示 socket 的父目录以 `0700` 创建，`display.log` 以 `0600` 打开并连接到显示进程标准错误。显示进程退出且 `Wait` 完成后关闭日志句柄。下一次写入将使当前日志超过 2 MiB 时，轮转到 `display.log.1` 并覆盖上一份备份。
+
+六路中心隧道工作循环分别按工作序号增加 200 毫秒错峰。普通连接错误从 1 秒开始指数退避，上限为 1 分钟；TLS 证书或隧道鉴权拒绝从 30 秒开始退避，上限为 5 分钟。等待超过 5 秒时，每 5 秒检查本地 enrollment 设置是否变化，变化后立即重试并重置退避。
+
+中心和节点 HTTP Server 共用每进程一个限频 ErrorLog。TLS 握手错误按远端主机与错误摘要聚合，忽略随机源端口；每分钟重复项合并为 suppressed 计数。键数量达到上限后，新增来源归并到固定溢出键。
 
 ## Alternatives considered
 
@@ -21,8 +25,8 @@ Native 显示 socket 的父目录以 `0700` 创建，`display.log` 以 `0600` �
 
 ## Consequences
 
-WebSocket 控制帧与 VNC 二进制帧通过同一写者保持完整，连接获得周期 Ping，浏览器侧 125、126、127、128 与 70000 字节帧覆盖扩展长度边界。增加的隧道待命容量与认领等待降低 24 路 HTTP 看屏请求加 WebSocket 升级时的连接饥饿。显示进程诊断输出按实例持久化，父进程不保留额外文件描述符。
+WebSocket 控制帧与 VNC 二进制帧通过同一写者保持完整，连接获得周期 Ping，浏览器侧 125、126、127、128 与 70000 字节帧覆盖扩展长度边界。增加的隧道待命容量与认领等待降低 24 路 HTTP 看屏请求加 WebSocket 升级时的连接饥饿。证书或鉴权拒绝降低了反复拨号频率，重新 enrollment 可打断长退避。Native 显示诊断输出按实例持久化并限制为当前日志和一份 2 MiB 备份。HTTP 错误日志在保留首次错误及窗口后摘要的同时，限制随机来源造成的日志量与去重键内存。
 
-每节点可保留 12 条待命套接字并维护 6 个拨号工作循环，会增加常驻连接与连接管理开销。`display.log` 每次启动会截断，保留该实例最近一次显示进程输出，并占用实例运行目录空间。
+每节点可保留 12 条待命套接字并维护 6 个拨号工作循环，会增加常驻连接与连接管理开销。显示输出超过 2 MiB 时，较旧日志会被覆盖；日志最多保留当前文件和 `.1` 备份。限频窗口内的重复 HTTP 错误不会逐条写出，去重键达到上限后的错误共享一个汇总计数。
 
-回环测试覆盖长度边界、并发 Ping 与 VNC 输出及服务端 Ping。中心集成测试并发执行 24 个看屏 GET 与一个 WebSocket 升级，并通过 mTLS 隧道验证响应。定向 race 验证命令为 `GOPATH=/tmp/bp-go-work GOMODCACHE=/tmp/bp-go-work/pkg/mod GOCACHE=/tmp/bp-go-cache go test -race -count=1 ./cmd/bp-display ./internal/center ./internal/nodeweb ./internal/noderuntime`。
+回环测试覆盖长度边界、并发 Ping 与 VNC 输出及服务端 Ping。中心集成测试并发执行 24 个看屏 GET 与一个 WebSocket 升级，并通过 mTLS 隧道验证响应。隧道单测覆盖普通错误与认证错误退避上限，以及真实 TLS 证书不匹配。日志单测覆盖握手随机端口聚合、键溢出和备份覆盖。定向验证使用 `go test ./internal/osutil ./internal/nodeweb ./internal/noderuntime ./cmd/bp-center ./cmd/bp-node`。
