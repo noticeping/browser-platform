@@ -51,6 +51,50 @@ func TestWriteControlStateNormalizesResinDefaultsAndPreservesInactive(t *testing
 	}
 }
 
+func TestCleanStaleProfileLocks(t *testing.T) {
+	profileDir := t.TempDir()
+	engineDataDir := filepath.Join(profileDir, "engine-data")
+	dirs := []string{profileDir, engineDataDir}
+	lockNames := []string{"SingletonLock", "SingletonCookie", "SingletonSocket", ".parentlock", "parent.lock", "lock"}
+	if err := os.MkdirAll(engineDataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	localStatePath := filepath.Join(engineDataDir, "Local State")
+	if err := os.WriteFile(localStatePath, []byte("retained profile data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, danglingSymlinks := range []bool{true, false} {
+		for _, dir := range dirs {
+			for _, lockName := range lockNames {
+				lockPath := filepath.Join(dir, lockName)
+				if danglingSymlinks {
+					if err := os.Symlink(filepath.Join(profileDir, "missing-target"), lockPath); err != nil {
+						t.Fatal(err)
+					}
+					continue
+				}
+				if err := os.WriteFile(lockPath, []byte("stale lock"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if err := cleanStaleProfileLocks(profileDir); err != nil {
+			t.Fatal(err)
+		}
+		for _, dir := range dirs {
+			for _, lockName := range lockNames {
+				if _, err := os.Lstat(filepath.Join(dir, lockName)); !os.IsNotExist(err) {
+					t.Errorf("stale lock %s remains or could not be checked: %v", filepath.Join(dir, lockName), err)
+				}
+			}
+		}
+	}
+	if data, err := os.ReadFile(localStatePath); err != nil || string(data) != "retained profile data" {
+		t.Fatalf("Local State = %q, %v", data, err)
+	}
+}
+
 type testPlugin struct{}
 
 func (testPlugin) Name() string { return "test" }
@@ -276,6 +320,70 @@ func TestRuntimeMatrixSealRestartAndDockerSafety(t *testing.T) {
 	if err == nil || err.Error() != "display driver selkies is not configured on this node" {
 		t.Fatalf("missing Docker display driver error = %v", err)
 	}
+}
+
+func TestDockerReattachDisplaySocketAndManagerRunningIDs(t *testing.T) {
+	root := t.TempDir()
+	store, err := sqlstore.OpenNodeStore(filepath.Join(root, "node"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	browserID := "reattached-browser"
+	if err := store.CreateBrowser(browserID, 1); err != nil {
+		t.Fatal(err)
+	}
+	_, signerKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault, err := capsule.GenerateVaultKey("enc-v1", "A-long-valid-passphrase-2026")
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault.PublicOnly()
+	script := "trap 'exit 0' INT TERM; while :; do sleep 0.05; done"
+	containerEngine := &testContainerEngine{script: script, processes: make(map[string]*testContainer)}
+	labels := map[string]string{BrowserIDLabel: browserID}
+	if _, err := containerEngine.Run(context.Background(), ContainerSpec{Name: "bp-v3-" + browserID, Labels: labels}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := containerEngine.Run(context.Background(), ContainerSpec{Name: "bp-v3-" + browserID + "-relay", Labels: labels, NetworkAlias: "profile-relay"}); err != nil {
+		t.Fatal(err)
+	}
+	backend, err := NewDockerBackend(DockerBackendConfig{
+		GuardRelayImage: "relay:test", WorkerImages: map[string]string{"xvnc": "worker:test"},
+		ContainerEngine: containerEngine, ContainerDataDir: root,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := NewManager(ManagerConfig{
+		Signer: capsule.Signer{SigKeyID: "sig-v1", PrivateKey: signerKey}, VaultPub: vault, EncKeyID: "enc-v1",
+		Store: store, Backend: backend, EngineRoot: filepath.Join(root, "engines"),
+		ProfileRoot: filepath.Join(root, "profiles"), RuntimeRoot: filepath.Join(root, "runtime"),
+		CapsulesDir: filepath.Join(root, "capsules"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	wantSocketPath := filepath.Join(root, "runtime", browserID, "display", "view.sock")
+	if got := manager.DisplaySocketPath(browserID); got != wantSocketPath {
+		t.Fatalf("reattached display socket path = %q, want %q", got, wantSocketPath)
+	}
+	if got := manager.RunningIDs(); len(got) != 1 || got[0] != browserID {
+		t.Fatalf("running IDs = %v, want [%s]", got, browserID)
+	}
+	manager.mu.Lock()
+	entry := manager.running[browserID]
+	manager.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := manager.Stop(ctx, browserID); err != nil {
+		t.Fatal(err)
+	}
+	<-entry.exited
 }
 
 func TestEphemeralUnlockPassphraseAndOwnerFence(t *testing.T) {

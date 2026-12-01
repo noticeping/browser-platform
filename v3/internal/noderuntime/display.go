@@ -29,6 +29,7 @@ func (SelkiesDriver) Prepare(spec DisplaySpec) (DisplayPlan, error) {
 	if err := os.Chmod(spec.RuntimeDir, 0o700); err != nil {
 		return DisplayPlan{}, err
 	}
+	_ = os.Remove(filepath.Join(spec.RuntimeDir, "view.sock"))
 	token := make([]byte, 32)
 	if _, err := rand.Read(token); err != nil {
 		return DisplayPlan{}, err
@@ -74,6 +75,7 @@ func (XvncDriver) Prepare(spec DisplaySpec) (DisplayPlan, error) {
 	if err := os.Chmod(spec.RuntimeDir, 0o700); err != nil {
 		return DisplayPlan{}, err
 	}
+	_ = os.Remove(filepath.Join(spec.RuntimeDir, "view.sock"))
 	return DisplayPlan{
 		Name:       "xvnc",
 		SocketPath: filepath.Join(spec.RuntimeDir, "view.sock"),

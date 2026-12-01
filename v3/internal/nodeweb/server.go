@@ -285,6 +285,9 @@ func New(cfg Config) (*Server, error) {
 			Containerized: cfg.SelfUpdateContainerized, RestartDelay: cfg.SelfUpdateRestartDelay, OnRestart: cfg.OnSelfRestart,
 		}),
 	}
+	for _, browserID := range manager.RunningIDs() {
+		server.registerDisplayBackend(browserID, manager.DisplaySocketPath(browserID))
+	}
 	if server.idleCheckInterval <= 0 {
 		server.idleCheckInterval = 15 * time.Second
 	}
@@ -410,6 +413,21 @@ func (s *Server) availableDisplayDrivers() []string {
 		return backend.AvailableDisplayDrivers()
 	}
 	return []string{}
+}
+
+func (s *Server) registerDisplayBackend(browserID, socketPath string) {
+	if socketPath == "" {
+		return
+	}
+	var masterToken string
+	if token, err := os.ReadFile(filepath.Join(s.cfg.Dir, "runtime", browserID, "display", "master-token")); err == nil {
+		masterToken = string(token)
+	}
+	var fingerprint noderuntime.FingerprintConfig
+	if browser, err := s.store.LoadBrowser(browserID); err == nil {
+		_ = json.Unmarshal([]byte(browser.Config.FingerprintJSON), &fingerprint)
+	}
+	s.display.SetBackend(browserID, displayauth.Backend{SocketPath: socketPath, MasterToken: masterToken, DPR: fingerprint.Display.DPR})
 }
 
 func loadSigner(path string) (capsule.Signer, error) {
@@ -768,17 +786,7 @@ func (s *Server) handleDirectViewerWidgetAPI(w http.ResponseWriter, r *http.Requ
 			http.Error(w, "round open failed", http.StatusConflict)
 			return
 		}
-		if socketPath := s.manager.DisplaySocketPath(browserID); socketPath != "" {
-			var masterToken string
-			if token, readErr := os.ReadFile(filepath.Join(s.cfg.Dir, "runtime", browserID, "display", "master-token")); readErr == nil {
-				masterToken = string(token)
-			}
-			var fingerprint noderuntime.FingerprintConfig
-			if browser, loadErr := s.store.LoadBrowser(browserID); loadErr == nil {
-				_ = json.Unmarshal([]byte(browser.Config.FingerprintJSON), &fingerprint)
-			}
-			s.display.SetBackend(browserID, displayauth.Backend{SocketPath: socketPath, MasterToken: masterToken, DPR: fingerprint.Display.DPR})
-		}
+		s.registerDisplayBackend(browserID, s.manager.DisplaySocketPath(browserID))
 		writeNodeJSON(w, http.StatusOK, st)
 	case "scaling":
 		s.centerScaling(w, r, browserID)
@@ -982,17 +990,11 @@ func (s *Server) startRuntime(ctx context.Context, browserID, passphrase string)
 			}
 		}
 	}
-	handle, err := s.manager.Start(ctx, browserID, unlock)
+	_, err = s.manager.Start(ctx, browserID, unlock)
 	if err != nil {
 		return err
 	}
-	var masterToken string
-	if token, err := os.ReadFile(filepath.Join(s.cfg.Dir, "runtime", browserID, "display", "master-token")); err == nil {
-		masterToken = string(token)
-	}
-	var fingerprint noderuntime.FingerprintConfig
-	_ = json.Unmarshal([]byte(browser.Config.FingerprintJSON), &fingerprint)
-	s.display.SetBackend(browserID, displayauth.Backend{SocketPath: handle.DisplaySocketPath(), MasterToken: masterToken, DPR: fingerprint.Display.DPR})
+	s.registerDisplayBackend(browserID, s.manager.DisplaySocketPath(browserID))
 	return nil
 }
 

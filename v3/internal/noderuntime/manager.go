@@ -289,6 +289,9 @@ func (m *Manager) Start(ctx context.Context, browserID string, unlock UnlockMate
 		}
 		launchProfileDir = roundProfileDir
 	}
+	if err := cleanStaleProfileLocks(launchProfileDir); err != nil {
+		return rollbackResources(err)
+	}
 	resin, err := parseResin(browser.Config.ResinJSON)
 	if err != nil {
 		return rollbackResources(err)
@@ -464,6 +467,16 @@ func (m *Manager) IsRunning(browserID string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.running[browserID] != nil
+}
+
+func (m *Manager) RunningIDs() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ids := make([]string, 0, len(m.running))
+	for browserID := range m.running {
+		ids = append(ids, browserID)
+	}
+	return ids
 }
 
 func (m *Manager) StartedAt(browserID string) time.Time {
@@ -1018,7 +1031,13 @@ func (m *Manager) DisplaySocketPath(browserID string) string {
 	if entry == nil || entry.handle == nil {
 		return ""
 	}
-	return entry.handle.DisplaySocketPath()
+	if socketPath := entry.handle.DisplaySocketPath(); socketPath != "" {
+		return socketPath
+	}
+	if entry.runtimeDir == "" {
+		return ""
+	}
+	return filepath.Join(entry.runtimeDir, "display", "view.sock")
 }
 
 func (m *Manager) DisplayEnv(browserID string) string {
@@ -1156,6 +1175,18 @@ func (m *Manager) restoreProfile(browser sqlstore.NodeBrowser, profileDir string
 	}
 	_, err = capsule.OpenWithPassphrase(file, unlock.Passphrase, profileDir, capsule.Limits{})
 	return err
+}
+
+func cleanStaleProfileLocks(profileDir string) error {
+	lockNames := []string{"SingletonLock", "SingletonCookie", "SingletonSocket", ".parentlock", "parent.lock", "lock"}
+	for _, dir := range []string{profileDir, filepath.Join(profileDir, "engine-data")} {
+		for _, lockName := range lockNames {
+			if err := os.Remove(filepath.Join(dir, lockName)); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (m *Manager) readProxy(ciphertext []byte) (proxyConfig, error) {

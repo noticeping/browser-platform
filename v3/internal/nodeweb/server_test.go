@@ -1,12 +1,17 @@
 package nodeweb
 
 import (
+	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"browser-platform/v3/internal/fptemplates"
 	"browser-platform/v3/internal/localrelay"
@@ -27,6 +32,115 @@ func startTestNode(t *testing.T) *Server {
 		}
 	})
 	return node
+}
+
+type reattachTestBackend struct {
+	handle noderuntime.InstanceHandle
+}
+
+func (*reattachTestBackend) Name() string       { return "docker" }
+func (*reattachTestBackend) IsolationTier() int { return 2 }
+func (*reattachTestBackend) Start(context.Context, noderuntime.BackendStartSpec) (noderuntime.InstanceHandle, error) {
+	return nil, nil
+}
+func (backend *reattachTestBackend) Reattach(context.Context) ([]noderuntime.InstanceHandle, error) {
+	return []noderuntime.InstanceHandle{backend.handle}, nil
+}
+
+type reattachTestHandle struct {
+	id         string
+	socketPath string
+	exitEvents chan noderuntime.ExitEvent
+	stopOnce   sync.Once
+}
+
+func (handle *reattachTestHandle) ID() string                             { return handle.id }
+func (handle *reattachTestHandle) DisplaySocketPath() string              { return handle.socketPath }
+func (*reattachTestHandle) DisplayEnv() string                            { return "" }
+func (*reattachTestHandle) AutomationSocketPath() string                  { return "" }
+func (handle *reattachTestHandle) WaitExit() <-chan noderuntime.ExitEvent { return handle.exitEvents }
+func (handle *reattachTestHandle) RequestGracefulStop(context.Context) error {
+	handle.stopOnce.Do(func() {
+		handle.exitEvents <- noderuntime.ExitEvent{BrowserID: handle.id}
+	})
+	return nil
+}
+
+func TestNewRegistersDisplayBackendForReattachedBrowser(t *testing.T) {
+	dir, err := os.MkdirTemp("", "bpn-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	store, err := sqlstore.OpenNodeStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	browserID := "br1"
+	if err := store.CreateBrowser(browserID, 1); err != nil {
+		t.Fatal(err)
+	}
+	display := fptemplates.BuiltinDisplays()[0]
+	fingerprintJSON, err := json.Marshal(noderuntime.FingerprintConfig{Display: display})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateBrowserConfig(browserID, func(config *sqlstore.BrowserConfig) error {
+		config.FingerprintJSON = string(fingerprintJSON)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runtimeDir := filepath.Join(dir, "runtime", browserID, "display")
+	if err := os.MkdirAll(runtimeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(runtimeDir, "master-token"), []byte("reattached-master-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	socketPath := filepath.Join(runtimeDir, "view.sock")
+	listener, err := net.Listen("unix", socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotToken string
+	unixServer := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotToken = r.Header.Get("master-token")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("reattached-ok"))
+	})}
+	go func() { _ = unixServer.Serve(listener) }()
+	t.Cleanup(func() { _ = unixServer.Close() })
+	backend := &reattachTestBackend{handle: &reattachTestHandle{
+		id: browserID, socketPath: socketPath, exitEvents: make(chan noderuntime.ExitEvent, 1),
+	}}
+	server, err := New(Config{
+		Dir: dir, PanelOrigin: "http://127.0.0.1", RecoveryPassphrase: "test-node-recovery-passphrase",
+		Backend: "docker", RuntimeBackend: backend, Store: store,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := server.Close(); err != nil {
+			t.Errorf("close node: %v", err)
+		}
+	})
+	code := server.display.IssueHandoff(browserID, "test-viewer", time.Minute)
+	session, err := server.display.ExchangeHandoff(code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/view/"+browserID+"/ping", nil)
+	req.AddCookie(&http.Cookie{Name: "bp_viewer", Value: session.SessionID})
+	rec := httptest.NewRecorder()
+	server.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.String() != "reattached-ok" {
+		t.Fatalf("reattached view proxy = %d %q", rec.Code, rec.Body.String())
+	}
+	if gotToken != "reattached-master-token" {
+		t.Fatalf("injected master token = %q", gotToken)
+	}
 }
 
 func TestRemoteBackupKeepCountValidationAndRestore(t *testing.T) {

@@ -272,7 +272,13 @@ func (b *DockerBackend) Reattach(ctx context.Context) ([]InstanceHandle, error) 
 	for _, worker := range workers {
 		browserID := worker.Labels[BrowserIDLabel]
 		prefix := "bp-v3-" + browserID
-		handle := newDockerHandle(BackendStartSpec{BrowserID: browserID}, b.config.ContainerEngine, worker.ID, relays[browserID], prefix+"-net")
+		spec := BackendStartSpec{BrowserID: browserID}
+		if b.config.ContainerDataDir != "" {
+			runtimeDir := filepath.Join(b.config.ContainerDataDir, "runtime", browserID)
+			spec.RuntimeDir = runtimeDir
+			spec.Display = DisplayPlan{SocketPath: filepath.Join(runtimeDir, "display", "view.sock")}
+		}
+		handle := newDockerHandle(spec, b.config.ContainerEngine, worker.ID, relays[browserID], prefix+"-net")
 		go handle.wait()
 		handles = append(handles, handle)
 	}
