@@ -80,6 +80,48 @@ func TestNodeDNSConfigPersistenceDisableAndStartupReload(t *testing.T) {
 	}
 }
 
+func TestNodeEnrollViewManagedDNS(t *testing.T) {
+	test := newCenterTest(t)
+	test.server.cfg.DNSListen = "127.0.0.1:5353"
+	client, _ := test.login(t)
+
+	for _, tc := range []struct {
+		cfg            NodeDNSConfig
+		wantEnabled    string
+		wantBuiltinChk bool
+	}{
+		{cfg: NodeDNSConfig{}, wantEnabled: `data-managed-dns-enabled="0"`, wantBuiltinChk: false},
+		{cfg: NodeDNSConfig{Enabled: true, Zone: "nodes.example.com", NSHost: "ns1.example.com"}, wantEnabled: `data-managed-dns-enabled="1"`, wantBuiltinChk: true},
+	} {
+		if err := test.server.SaveNodeDNSConfig(tc.cfg); err != nil {
+			t.Fatal(err)
+		}
+		response, err := client.Get(test.http.URL + "/nodes/enroll")
+		if err != nil {
+			t.Fatalf("GET /nodes/enroll: %v", err)
+		}
+		bodyBytes, readErr := io.ReadAll(response.Body)
+		response.Body.Close()
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("GET /nodes/enroll status = %d", response.StatusCode)
+		}
+		body := string(bodyBytes)
+		if !strings.Contains(body, tc.wantEnabled) || !strings.Contains(body, `data-wiz-tls-port`) || !strings.Contains(body, `value="managed_builtin"`) {
+			t.Fatalf("GET /nodes/enroll missing managed DNS wizard controls (want %s)", tc.wantEnabled)
+		}
+		hasBuiltinChk := strings.Contains(body, `data-wiz-builtin-tls`)
+		if hasBuiltinChk != tc.wantBuiltinChk {
+			t.Fatalf("data-wiz-builtin-tls present = %v, want %v", hasBuiltinChk, tc.wantBuiltinChk)
+		}
+		if tc.cfg.Zone != "" && !strings.Contains(body, `data-managed-dns-zone="nodes.example.com"`) {
+			t.Fatal("GET /nodes/enroll missing managed DNS zone attribute")
+		}
+	}
+}
+
 func TestManagedNodeDNSSettingsAndHeartbeat(t *testing.T) {
 	test := newCenterTest(t)
 	if err := test.server.SaveNodeDNSConfig(NodeDNSConfig{Enabled: true, Zone: "nodes.example.com", NSHost: "ns1.example.com"}); err != nil {

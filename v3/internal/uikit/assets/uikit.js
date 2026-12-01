@@ -427,6 +427,9 @@
   // 8. Visual Add-Node Command & Unit Generator Wizard ([data-node-wizard])
   document.querySelectorAll('[data-node-wizard]').forEach(wiz => {
     const centerOrigin = wiz.dataset.centerOrigin || location.origin;
+    const managedDNSEnabled = wiz.dataset.managedDnsEnabled === '1';
+    const managedDNSZone = (wiz.dataset.managedDnsZone || '').trim();
+    const defaultTLSPort = Number(wiz.dataset.defaultTlsPort) || 28443;
     const defaultMTLS = `https://${new URL(centerOrigin, location.origin).hostname}:29900`;
     const modeRadios = [...wiz.querySelectorAll('[data-wiz-mode]')];
     const displayRadios = [...wiz.querySelectorAll('[data-wiz-display]')];
@@ -440,6 +443,9 @@
     const nameInput = wiz.querySelector('[data-wiz-name]');
     const ingressSel = wiz.querySelector('[data-wiz-ingress]');
     const domainInput = wiz.querySelector('[data-wiz-domain]');
+    const tlsPortInput = wiz.querySelector('[data-wiz-tls-port]');
+    const builtinTLSChk = wiz.querySelector('[data-wiz-builtin-tls]');
+    const tlsPortPreview = wiz.querySelector('[data-wiz-tls-port-preview]');
     const mtlsInput = wiz.querySelector('[data-wiz-mtls]');
     const tokenInput = wiz.querySelector('[data-wiz-token]');
     const dirInput = wiz.querySelector('[data-wiz-dir]');
@@ -542,6 +548,12 @@
       if (dlLabel && filename) dlLabel.textContent = `下载 ${filename}`;
     };
 
+    const parseTLSPort = raw => {
+      const n = Number.parseInt(String(raw || '').trim(), 10);
+      if (n === 443 || (n >= 1024 && n <= 65535)) return n;
+      return defaultTLSPort;
+    };
+
     const renderCmd = () => {
       const mode = checkedValue(modeRadios, 'docker');
       const display = checkedValue(displayRadios, 'xvnc');
@@ -550,6 +562,7 @@
       const containerName = slugContainer(nodeName);
       const ingress = ingressSel?.value || 'tunnel';
       const domain = (domainInput?.value || 'https://node01.example.com').trim();
+      const tlsPort = parseTLSPort(tlsPortInput?.value);
       const mtlsURL = (mtlsInput?.value || defaultMTLS).trim();
       const token = (tokenInput?.value || 'bpenroll1.<请先点击第1步签发>').trim();
       const dataDir = trimSlash(dirInput?.value) || defaultDirs[currentDirKey()] || '/var/lib/bp-node';
@@ -558,27 +571,44 @@
       const mtlsFlag = mtlsURL ? ` --mtls-url ${mtlsURL}` : '';
       const isHeadless = ingress === 'headless';
       const isDirect = ingress === 'direct';
+      const isBuiltinTLS = ingress === 'managed_builtin';
       const portBind = '127.0.0.1:17980:17980';
-      const dockerPortsYaml = isHeadless ? [] : ['    ports:', `      - "${portBind}"`];
+      const dockerPortsYaml = isHeadless
+        ? []
+        : (isBuiltinTLS
+            ? ['    ports:', `      - "${portBind}"`, `      - "${tlsPort}:${tlsPort}"`]
+            : ['    ports:', `      - "${portBind}"`]);
       const dockerListenYaml = isHeadless ? ['      - --listen', '      - ""'] : ['      - --listen', '      - 0.0.0.0:17980'];
-      const dockerOriginYaml = isDirect ? ['      - --origin', `      - ${domain}`] : [];
+      const dockerOriginYaml = isDirect
+        ? ['      - --origin', `      - ${domain}`]
+        : (isBuiltinTLS ? ['      - --tls-listen', `      - :${tlsPort}`] : []);
       const dockerServeFlags = isHeadless
         ? '--listen ""'
-        : (isDirect ? `--listen 0.0.0.0:17980 --origin ${domain}` : '--listen 0.0.0.0:17980');
+        : (isDirect
+            ? `--listen 0.0.0.0:17980 --origin ${domain}`
+            : (isBuiltinTLS ? `--listen 0.0.0.0:17980 --tls-listen :${tlsPort}` : '--listen 0.0.0.0:17980'));
       const nativeServeFlags = isHeadless
         ? '--listen ""'
-        : (isDirect ? `--listen 127.0.0.1:17980 --origin ${domain}` : '--listen 127.0.0.1:17980');
+        : (isDirect
+            ? `--listen 127.0.0.1:17980 --origin ${domain}`
+            : (isBuiltinTLS ? `--listen 127.0.0.1:17980 --tls-listen :${tlsPort}` : '--listen 127.0.0.1:17980'));
       if (domainInput) domainInput.disabled = !isDirect;
+      if (tlsPortInput) tlsPortInput.disabled = !isBuiltinTLS;
+      if (builtinTLSChk) builtinTLSChk.checked = isBuiltinTLS;
+      if (tlsPortPreview) tlsPortPreview.textContent = String(tlsPort);
 
       if (advSummary) {
         const flags = [];
+        if (isBuiltinTLS) flags.push(`受管内置 HTTPS (--tls-listen :${tlsPort})`);
         if (isDirect) flags.push(`预配直连 (${domain})`);
         if (isHeadless) flags.push('纯出站零端口 (--listen="")');
         if (mtlsURL && mtlsURL !== defaultMTLS) flags.push(`mTLS: ${mtlsURL}`);
         if (replaceChk?.checked) flags.push('换绑旧中心');
         advSummary.textContent = flags.length
           ? `已修改：${flags.join(' · ')}`
-          : '默认通过中心转发看屏（本机仅回环监听 17980，后续在「节点管理」填直连域名即可免重启热切直连）';
+          : (managedDNSEnabled && managedDNSZone
+              ? `默认通过中心转发看屏（本机仅回环监听 17980；中心已启用受管 DNS *.${managedDNSZone}，可一键预开内置 HTTPS）`
+              : '默认通过中心转发看屏（本机仅回环监听 17980，后续在「节点管理」填直连域名即可免重启热切直连）');
       }
 
       const labels = mode === 'native'
@@ -611,11 +641,30 @@
       if (noteEl) { noteEl.hidden = true; noteEl.textContent = ''; }
       if (!outEl) return;
 
+      const builtinTLSNote = isNonRoot => {
+        if (!isBuiltinTLS) return '';
+        const zoneHint = managedDNSEnabled && managedDNSZone
+          ? `（当前委派区 <code>*.${managedDNSZone}</code>）`
+          : '（需先在「管理员设置 → 直连 DNS」启用委派区）';
+        const nonRootPortWarn = isNonRoot && tlsPort < 1024
+          ? ` <strong>注意：</strong>非 Root 进程无法直接监听 <code>${tlsPort}</code> 端口，请改用 <code>28443</code> 等大于 1024 的端口。`
+          : '';
+        return `<div><strong>受管内置直连 HTTPS 要点：</strong>`
+          + `① 请在节点宿主机放行公网 <code>TCP ${tlsPort}</code>（原有回环 <code>127.0.0.1:17980</code> 与宿主机 Caddy 保持零冲突）；`
+          + `② 执行 <code>enroll</code> 上线后，在「节点管理 → 配置直连」选择<strong>受管 DNS + 节点内置自动 HTTPS</strong>${zoneHint}并确认端口 <code>${tlsPort}</code>，节点即自动申请并热加载 Let's Encrypt 证书。${nonRootPortWarn}</div>`;
+      };
+      const showBuiltinTLSNote = () => {
+        if (!noteEl || !isBuiltinTLS) return;
+        noteEl.hidden = false;
+        noteEl.innerHTML = builtinTLSNote(false);
+      };
+
       const enrollTail = `--center ${centerOrigin}${mtlsFlag} --token ${token}${replaceFlag}`;
 
       if (mode === 'aio') {
         const aioTag = display === 'selkies' ? 'v3-selkies' : 'v3-xvnc';
         const image = `${IMAGE_PREFIX}/bp-node-aio:${aioTag}`;
+        showBuiltinTLSNote();
         if (activeTab === 'secondary') {
           const yaml = [
             'services:',
@@ -649,7 +698,9 @@
           }
           return;
         }
-        const aioBind = isHeadless ? '' : `-p ${portBind} `;
+        const aioBind = isHeadless
+          ? ''
+          : (isBuiltinTLS ? `-p ${portBind} -p ${tlsPort}:${tlsPort} ` : `-p ${portBind} `);
         outEl.textContent = [
           `docker run -d --name ${containerName} --restart unless-stopped --shm-size=1g \\`,
           `  ${aioBind}-v ${dataDir}:/data \\`,
@@ -726,7 +777,11 @@
               : '# 前提：宿主机已预装 Xvnc / openbox 与 /usr/share/novnc（可用 BP_NOVNC_DIR 改指自定义目录）';
             const nativeFlagLines = isHeadless
               ? ['  --listen "" \\']
-              : (isDirect ? ['  --listen 127.0.0.1:17980 \\', `  --origin ${domain} \\`] : ['  --listen 127.0.0.1:17980 \\']);
+              : (isDirect
+                  ? ['  --listen 127.0.0.1:17980 \\', `  --origin ${domain} \\`]
+                  : (isBuiltinTLS
+                      ? ['  --listen 127.0.0.1:17980 \\', `  --tls-listen :${tlsPort} \\`]
+                      : ['  --listen 127.0.0.1:17980 \\']));
             outEl.textContent = [
               `export BP_ROOT="${rootDir}"`,
               'mkdir -p "$BP_ROOT"/{bin,data,novnc,logs,tmp}',
@@ -754,13 +809,15 @@
             noteEl.innerHTML = '<div><strong>非 Root / 单目录部署要点：</strong>'
               + '① <code>bp-node</code> 与浏览器引擎（默认 <code>--no-sandbox</code>）均无需 root，全部状态收敛在 <code>$BP_ROOT/data</code>（需本地盘，不支持 NFS/SMB），执行 <code>enroll</code> 后约 2 秒自动入网无需重启；'
               + '② 该模式要求宿主机已由管理员安装显示运行时与浏览器共享库（如 <code>install-node.sh</code> 安装的 <code>Xvnc</code> / <code>openbox</code> / <code>/opt/selkies</code>），业务账号本身零 <code>sudo</code>；若目标机既无 root 也未装 X11，建议改用 <strong>AIO 单容器</strong>（Docker / Rootless Podman）；'
-              + '③ 使用 <code>systemd --user</code> 时，如需退出 SSH 后持续运行，需开启用户 linger（<code>loginctl enable-linger "$USER"</code>）或改用 <code>nohup</code> / <code>tmux</code>（前提为可写 <code>/tmp/.X11-unix</code>）。</div>';
+              + '③ 使用 <code>systemd --user</code> 时，如需退出 SSH 后持续运行，需开启用户 linger（<code>loginctl enable-linger "$USER"</code>）或改用 <code>nohup</code> / <code>tmux</code>（前提为可写 <code>/tmp/.X11-unix</code>）。</div>'
+              + builtinTLSNote(true);
           }
           return;
         }
 
         // mode === 'native' && priv === 'root'
         const binDir = `${installDir}/bin`;
+        showBuiltinTLSNote();
         if (activeTab === 'secondary') {
           const envLines = display === 'selkies'
             ? [
@@ -825,6 +882,7 @@
       }
 
       // mode === 'docker' (DooD Tier 1)
+      showBuiltinTLSNote();
       const workerKey = display === 'selkies' ? 'BP_DOCKER_WORKER_IMAGE_SELKIES' : 'BP_DOCKER_WORKER_IMAGE_XVNC';
       const workerImg = display === 'selkies'
         ? `${IMAGE_PREFIX}/bp-worker:v3-selkies`
@@ -867,7 +925,9 @@
         }
         return;
       }
-      const doodPortLine = isHeadless ? [] : [`  -p ${portBind} \\`];
+      const doodPortLine = isHeadless
+        ? []
+        : (isBuiltinTLS ? [`  -p ${portBind} \\`, `  -p ${tlsPort}:${tlsPort} \\`] : [`  -p ${portBind} \\`]);
       outEl.textContent = [
         `docker run -d --name ${containerName} --restart unless-stopped \\`,
         ...doodPortLine,
@@ -893,6 +953,11 @@
       renderCmd();
     }));
     displayRadios.forEach(radio => radio.addEventListener('change', renderCmd));
+    builtinTLSChk?.addEventListener('change', () => {
+      if (!ingressSel) return;
+      ingressSel.value = builtinTLSChk.checked ? 'managed_builtin' : 'tunnel';
+      renderCmd();
+    });
     dirInput?.addEventListener('input', () => {
       dirState[currentDirKey()] = dirInput.value;
       renderCmd();
@@ -913,7 +978,7 @@
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     });
-    [installDirInput, nameInput, ingressSel, domainInput, mtlsInput, tokenInput, replaceChk].forEach(el => {
+    [installDirInput, nameInput, ingressSel, domainInput, tlsPortInput, mtlsInput, tokenInput, replaceChk].forEach(el => {
       el?.addEventListener('input', renderCmd);
       el?.addEventListener('change', renderCmd);
     });

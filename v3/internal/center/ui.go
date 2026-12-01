@@ -328,6 +328,9 @@ type NodeEnrollView struct {
 	CSRF              string
 	CenterOrigin      string
 	MintedEnrollToken string
+	ManagedDNSEnabled bool
+	ManagedDNSZone    string
+	DefaultTLSPort    int
 }
 
 type GlobalTemplateRowView struct {

@@ -1736,7 +1736,7 @@
 </div>
 {{end}}
 
-<section class="panel" id="wizard" data-node-wizard data-center-origin="{{.CenterOrigin}}">
+<section class="panel" id="wizard" data-node-wizard data-center-origin="{{.CenterOrigin}}" data-managed-dns-enabled="{{if .ManagedDNSEnabled}}1{{else}}0{{end}}" data-managed-dns-zone="{{.ManagedDNSZone}}" data-default-tls-port="{{if gt .DefaultTLSPort 0}}{{.DefaultTLSPort}}{{else}}28443{{end}}">
   <div class="panel-heading">
     <div>
       <h2>接入新节点命令生成向导</h2>
@@ -1844,6 +1844,12 @@
         </label>
       </div>
       <p class="field-help" data-wiz-path-hint>容器内所有 SQLite、密钥、胶囊与内核统一写入宿主机数据目录（需本地磁盘，不支持 NFS/SMB）。</p>
+      {{if .ManagedDNSEnabled}}
+      <label class="check-label" style="margin-top:6px">
+        <input type="checkbox" data-wiz-builtin-tls>
+        <span>预开节点内置直连 HTTPS 监听（<code>--tls-listen :<span data-wiz-tls-port-preview>{{if gt .DefaultTLSPort 0}}{{.DefaultTLSPort}}{{else}}28443{{end}}</span></code>，配合受管 DNS <code>*.{{.ManagedDNSZone}}</code> 上线后一键直连）</span>
+      </label>
+      {{end}}
     </div>
 
     <div class="wiz-section">
@@ -1885,20 +1891,24 @@
           <label>看屏监听模式（默认推荐即可）
             <select data-wiz-ingress>
               <option value="tunnel">默认中心转发（推荐 · 仅回环监听 17980，后续可免重启热切直连）</option>
+              <option value="managed_builtin">受管直连 · 内置自动 HTTPS（--tls-listen · 自动 DNS-01 证书）</option>
               <option value="headless">纯出站零端口（--listen="" · 完全不监听本地端口，仅中心转发）</option>
-              <option value="direct">预配节点直连（节点已有独立 HTTPS 域名时预填 --origin）</option>
+              <option value="direct">预配独立域名直连（节点已有外部 HTTPS 反代时预填 --origin）</option>
             </select>
           </label>
         </div>
         <div class="form-two-col">
-          <label>节点独立 HTTPS 域名（仅预配直连时填写）
+          <label>内置直连 HTTPS 端口（仅受管内置 HTTPS 时生效）
+            <input type="number" min="443" max="65535" class="mono" data-wiz-tls-port value="{{if gt .DefaultTLSPort 0}}{{.DefaultTLSPort}}{{else}}28443{{end}}" disabled>
+          </label>
+          <label>节点独立 HTTPS 域名（仅预配独立域名直连时填写）
             <input type="url" class="mono" data-wiz-domain value="https://node01.example.com" disabled>
           </label>
-          <label class="check-label" style="align-self:end;padding-bottom:9px">
-            <input type="checkbox" data-wiz-replace>
-            <span>显式换绑中心 (<code>--replace-center</code>，仅迁移存量旧节点时勾选)</span>
-          </label>
         </div>
+        <label class="check-label">
+          <input type="checkbox" data-wiz-replace>
+          <span>显式换绑中心 (<code>--replace-center</code>，仅迁移存量旧节点时勾选)</span>
+        </label>
       </div>
     </details>
   </div>

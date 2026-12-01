@@ -143,3 +143,4 @@ if [ "$DISPLAY_MODE" = "selkies" ] || [ "$DISPLAY_MODE" = "both" ]; then
   echo "  BP_SELKIES_BIN=/opt/selkies/bin/selkies"
 fi
 echo "  BP_WAIT_DISPLAY_SOCKET=1"
+echo "Optional built-in direct HTTPS: pass --tls-listen :28443 to bp-node serve and allow TCP 28443."

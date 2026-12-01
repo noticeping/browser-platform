@@ -39,7 +39,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     xsettingsd \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /out/bp-node /usr/local/bin/bp-node
-EXPOSE 17980
+EXPOSE 17980 28443
 VOLUME ["/data"]
 
 FROM aio-base AS xvnc

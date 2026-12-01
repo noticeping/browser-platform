@@ -14,7 +14,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY --from=builder /out/bp-node /usr/local/bin/bp-node
 ENV BP_DOCKER_RELAY_IMAGE=bp-relay:v3 \
     BP_WAIT_DISPLAY_SOCKET=1
-EXPOSE 17980
+EXPOSE 17980 28443
 VOLUME ["/data"]
 ENTRYPOINT ["/usr/local/bin/bp-node"]
 CMD ["serve", "--dir", "/data", "--listen", "0.0.0.0:17980", "--backend", "docker"]

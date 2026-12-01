@@ -1074,7 +1074,15 @@ func commandActionLabel(action string) string {
 }
 
 func (s *Server) renderNodeEnroll(w http.ResponseWriter, csrf string, flash centerSession) {
-	view := NodeEnrollView{CSRF: csrf, CenterOrigin: s.cfg.PanelOrigin, MintedEnrollToken: flash.MintedEnroll}
+	dnsCfg := s.GetNodeDNSConfig()
+	view := NodeEnrollView{
+		CSRF:              csrf,
+		CenterOrigin:      s.cfg.PanelOrigin,
+		MintedEnrollToken: flash.MintedEnroll,
+		ManagedDNSEnabled: dnsCfg.Enabled && s.DNSListenAddr() != "",
+		ManagedDNSZone:    dnsCfg.Zone,
+		DefaultTLSPort:    DefaultManagedTLSPort,
+	}
 	meta := s.pageMeta(csrf, "nodes", "接入新节点向导", "签发一次性注册令牌并按环境生成部署与 mTLS 注册命令。", "/nodes/enroll", flash, nil)
 	if err := RenderNodeEnrollPage(w, http.StatusOK, meta, view); err != nil {
 		http.Error(w, "page render failed", http.StatusInternalServerError)
