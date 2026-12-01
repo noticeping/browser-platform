@@ -3277,20 +3277,20 @@
         <input type="hidden" name="csrf" value="{{.CSRF}}">
         <label style="max-width:460px">备份目标类型
           <select name="kind" data-backup-kind-select>
-            <option value="none" {{if eq .Backup.Kind "none"}}selected{{end}}>关闭备份目标（仅保留各节点本地最新胶囊）</option>
+            <option value="none" {{if eq .Backup.Kind "none"}}selected{{end}}>关闭外部存储目标（仅保留中心本地金库与节点最新胶囊）</option>
             <option value="s3" {{if eq .Backup.Kind "s3"}}selected{{end}}>S3 兼容对象存储（AWS S3 / Cloudflare R2 / MinIO）</option>
             <option value="local" {{if eq .Backup.Kind "local"}}selected{{end}}>宿主机本地挂载归档目录</option>
           </select>
         </label>
 
         <div class="notice" data-backup-kind-panel="none"{{if ne .Backup.Kind "none"}} hidden{{end}}>
-          当前未启用外部归档目标：仅保留各执行节点本机目录中的最新浏览器胶囊，不执行自动归档上传与中心定时热备。
+          当前未启用外部归档目标：浏览器停机后仍会强制同步至中心本地金库并保留各节点最新胶囊，但不向外部存储上传归档或执行中心定时热备。
         </div>
 
         <div class="stack-form" data-backup-kind-panel="local"{{if ne .Backup.Kind "local"}} hidden{{end}}>
           <label style="max-width:560px">宿主机本地归档目录
             <input type="text" name="local_dir" value="{{.Backup.LocalDir}}" placeholder="/mnt/backup/bp-capsules">
-            <span class="field-help">中心与各执行节点分别写入<strong>各自宿主机</strong>上的该目录（浏览器备份不会中转回中心）；跨机汇总需挂载同一 NFS / SMB 共享盘，多机异地灾备推荐使用 S3 / Cloudflare R2。</span>
+            <span class="field-help">中心与各执行节点分别写入<strong>各自宿主机</strong>上的该目录（开启浏览器外部备份时，节点直写本机且中心同步后也会兜底镜像）；跨机汇总需挂载同一 NFS / SMB 共享盘，多机异地灾备推荐使用 S3 / Cloudflare R2。</span>
           </label>
         </div>
 
