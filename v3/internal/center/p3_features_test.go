@@ -15,6 +15,83 @@ import (
 	"browser-platform/v3/internal/noderuntime"
 )
 
+func TestFingerprintHealthProxyAttribution(t *testing.T) {
+	test := newCenterTest(t)
+	proxyWithoutCountry := StructuredProxyInput{ID: "proxy-no-country", Name: "No country proxy", Protocol: "socks5", Auth: "none",
+		Host: "proxy-one.example", Port: 1080, ExitIPMode: "dynamic", State: "active"}
+	if _, err := test.server.SaveStructuredProxy(proxyWithoutCountry); err != nil {
+		t.Fatal(err)
+	}
+	proxyWithCountry := StructuredProxyInput{ID: "proxy-us", Name: "US proxy", Protocol: "http", Auth: "none",
+		Host: "proxy-two.example", Port: 8080, ExitIPMode: "dynamic", ExitCountry: "US", State: "active"}
+	if _, err := test.server.SaveStructuredProxy(proxyWithCountry); err != nil {
+		t.Fatal(err)
+	}
+
+	saveBrowser := func(browserID, proxySummary string, desired *centerDispatchedBrowser) {
+		t.Helper()
+		snapshotJSON, err := json.Marshal(browserSnapshot{Name: browserID, ProxySummary: proxySummary})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := test.server.store.RegisterNodeBrowser(browserID, "proxy-attribution-node", 1, "offline_autonomous", 0, string(snapshotJSON)); err != nil {
+			t.Fatal(err)
+		}
+		if desired == nil {
+			return
+		}
+		desiredJSON, err := json.Marshal(desired)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := test.server.store.SaveDesiredBrowserConfig(browserID, string(desiredJSON)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	saveBrowser("browser-proxy-no-country", "SOCKS5 proxy-one.example:1080", &centerDispatchedBrowser{GlobalProxyID: proxyWithoutCountry.ID})
+	saveBrowser("browser-proxy-restored", "HTTP proxy-two.example:8080", nil)
+	saveBrowser("browser-proxy-custom", "socks5://custom.example:9999", &centerDispatchedBrowser{ProxyURL: "socks5://custom.example:9999"})
+	saveBrowser("browser-proxy-direct", "direct", nil)
+
+	restoredBrowser, err := test.server.store.GetBrowser("browser-proxy-restored")
+	if err != nil {
+		t.Fatal(err)
+	}
+	globalProxy, err := test.server.GetStructuredProxy(proxyWithCountry.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !browserReferencesProxy(test.server, restoredBrowser, globalProxy) {
+		t.Fatal("restored browser did not match its global proxy from the snapshot summary")
+	}
+
+	health, err := test.server.BuildFingerprintHealth()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := make(map[string]FingerprintHealthRow, len(health.Rows))
+	for _, row := range health.Rows {
+		rows[row.BrowserID] = row
+	}
+	noCountry := rows["browser-proxy-no-country"]
+	if noCountry.ProxyName != proxyWithoutCountry.Name || noCountry.ProxyDeclaredCountry != "" || noCountry.ProxyDetectedCountry != "" {
+		t.Errorf("proxy without country attribution = %#v", noCountry)
+	}
+	restored := rows["browser-proxy-restored"]
+	if restored.ProxyName != proxyWithCountry.Name || restored.ProxyDeclaredCountry != "US" {
+		t.Errorf("restored proxy attribution = %#v", restored)
+	}
+	custom := rows["browser-proxy-custom"]
+	if custom.ProxyName != "" || custom.ProxySummary == "" {
+		t.Errorf("custom proxy attribution = %#v", custom)
+	}
+	direct := rows["browser-proxy-direct"]
+	if direct.ProxyName != "" || direct.ProxySummary != "" {
+		t.Errorf("direct proxy attribution = %#v", direct)
+	}
+}
+
 func TestP3MCPToolsCredentialFillZeroLeakCollabAndFleetHealth(t *testing.T) {
 	const topSecret = "SuperSecret-VW-Password-99!"
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

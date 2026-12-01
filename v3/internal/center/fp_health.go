@@ -48,6 +48,8 @@ type FingerprintHealthRow struct {
 	Region               string                 `json:"region"`
 	Timezone             string                 `json:"timezone"`
 	ExpectedCountry      string                 `json:"expected_country"`
+	ProxyName            string                 `json:"proxy_name,omitempty"`
+	ProxySummary         string                 `json:"proxy_summary,omitempty"`
 	ProxyDeclaredCountry string                 `json:"proxy_declared_country"`
 	ProxyDetectedCountry string                 `json:"proxy_detected_country"`
 	DriftReasons         []string               `json:"drift_reasons"`
@@ -286,6 +288,9 @@ func (s *Server) BuildFingerprintHealth() (FingerprintHealthReport, error) {
 			EngineVersion: snapshot.EngineVersion, OS: snapshot.OSPersona, Region: snapshot.RegionName,
 			Timezone: snapshot.Timezone, ExpectedCountry: expectedCountry(snapshot.RegionID, snapshot.Timezone),
 			DriftReasons: []string{}}
+		if proxySummary := strings.TrimSpace(snapshot.ProxySummary); proxySummary != "" && !strings.EqualFold(proxySummary, "direct") {
+			row.ProxySummary = proxySummary
+		}
 		if row.Engine == "" && len(browser.DesiredConfigCipher) != 0 {
 			plain, openErr := s.store.OpenDesiredBrowserConfig(browser.DesiredConfigCipher)
 			if openErr == nil {
@@ -303,6 +308,7 @@ func (s *Server) BuildFingerprintHealth() (FingerprintHealthReport, error) {
 			if !browserReferencesProxy(s, browser, proxy) {
 				continue
 			}
+			row.ProxyName = proxy.Name
 			row.ProxyDeclaredCountry = proxy.ExitCountry
 			if proxy.LatestProbe != nil {
 				row.ProxyDetectedCountry = proxy.LatestProbe.DetectedCountry

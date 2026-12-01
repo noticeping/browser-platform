@@ -280,25 +280,47 @@ func (s *Server) saveProxyMetadataMap(metadata map[string]proxyMetadata) error {
 }
 
 func browserReferencesProxy(s *Server, browser sqlstore.CenterBrowserRecord, proxy StructuredProxy) bool {
-	if len(browser.DesiredConfigCipher) == 0 {
+	var snapshot browserSnapshot
+	_ = json.Unmarshal([]byte(browser.SnapshotJSON), &snapshot)
+	if strings.EqualFold(strings.TrimSpace(snapshot.ProxySummary), "direct") {
 		return false
 	}
-	plain, err := s.store.OpenDesiredBrowserConfig(browser.DesiredConfigCipher)
-	if err != nil {
-		return false
+
+	proxyHost := net.JoinHostPort(proxy.Host, strconv.Itoa(proxy.Port))
+	if len(browser.DesiredConfigCipher) > 0 {
+		plain, err := s.store.OpenDesiredBrowserConfig(browser.DesiredConfigCipher)
+		if err == nil {
+			var desired centerDispatchedBrowser
+			if json.Unmarshal([]byte(plain), &desired) == nil {
+				if desired.GlobalProxyID == proxy.ID {
+					return true
+				}
+				if desired.ProxyURL != "" {
+					parsed, err := url.Parse(desired.ProxyURL)
+					if err == nil && parsed.Host == proxyHost {
+						return true
+					}
+				}
+			}
+		}
 	}
-	var desired centerDispatchedBrowser
-	if json.Unmarshal([]byte(plain), &desired) != nil {
-		return false
+
+	proxySummary := strings.TrimSpace(snapshot.ProxySummary)
+	parsed, err := url.Parse(proxySummary)
+	proxySummaryHost := ""
+	if err == nil {
+		proxySummaryHost = parsed.Host
 	}
-	if desired.GlobalProxyID == proxy.ID {
-		return true
+	if proxySummaryHost == "" {
+		parts := strings.Fields(proxySummary)
+		if len(parts) == 2 {
+			parsed, err := url.Parse("//" + parts[1])
+			if err == nil {
+				proxySummaryHost = parsed.Host
+			}
+		}
 	}
-	parsed, err := url.Parse(desired.ProxyURL)
-	if err != nil {
-		return false
-	}
-	return parsed.Host == net.JoinHostPort(proxy.Host, strconv.Itoa(proxy.Port))
+	return proxySummaryHost == proxyHost
 }
 
 func (s *Server) TestProxyViaNode(ctx context.Context, proxyID, nodeID string) (ProxyProbeResult, error) {

@@ -1985,11 +1985,15 @@
               <span class="cell-primary">{{if .Region}}{{.Region}}{{else}}默认区域{{end}}</span>
               <span class="cell-sub mono">{{.Timezone}}{{if .ExpectedCountry}} · 预期 {{.ExpectedCountry}}{{end}}</span>
             </td>
-            <td class="mono">
-              {{if or .ProxyDeclaredCountry .ProxyDetectedCountry}}
-              声明：{{if .ProxyDeclaredCountry}}{{.ProxyDeclaredCountry}}{{else}}—{{end}} / 实测：{{if .ProxyDetectedCountry}}{{.ProxyDetectedCountry}}{{else}}未测{{end}}
+            <td>
+              {{if or .ProxyName .ProxyDeclaredCountry .ProxyDetectedCountry}}
+              <span class="cell-primary">{{if .ProxyName}}{{.ProxyName}}{{else}}已关联代理{{end}}</span>
+              <span class="cell-sub mono">声明：{{if .ProxyDeclaredCountry}}{{.ProxyDeclaredCountry}}{{else}}未填{{end}} / 实测：{{if .ProxyDetectedCountry}}{{.ProxyDetectedCountry}}{{else}}未测{{end}}</span>
+              {{else if .ProxySummary}}
+              <span class="cell-primary">自定义代理</span>
+              <span class="cell-sub mono">{{.ProxySummary}}</span>
               {{else}}
-              <span class="cell-sub">直连 / 未关联代理</span>
+              <span class="cell-sub">直连 (Direct)</span>
               {{end}}
             </td>
             <td>
