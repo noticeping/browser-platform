@@ -116,7 +116,8 @@ func (s *Server) internalTunnelHandler() http.Handler {
 				return
 			}
 			var request struct {
-				DirectOrigin *string `json:"direct_origin"`
+				DirectOrigin *string           `json:"direct_origin"`
+				ManagedTLS   *ManagedTLSConfig `json:"managed_tls,omitempty"`
 			}
 			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&request); err != nil || request.DirectOrigin == nil {
 				http.Error(w, "invalid direct origin request", http.StatusBadRequest)
@@ -125,6 +126,12 @@ func (s *Server) internalTunnelHandler() http.Handler {
 			if err := s.applyDirectOrigin(*request.DirectOrigin); err != nil {
 				http.Error(w, "invalid direct origin", http.StatusBadRequest)
 				return
+			}
+			if request.ManagedTLS != nil {
+				if err := s.applyManagedTLS(*request.ManagedTLS); err != nil {
+					http.Error(w, "invalid managed TLS settings", http.StatusInternalServerError)
+					return
+				}
 			}
 			w.WriteHeader(http.StatusNoContent)
 			return

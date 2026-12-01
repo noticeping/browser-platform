@@ -91,6 +91,7 @@ func serve(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("bp-node serve", flag.ContinueOnError)
 	dir := flags.String("dir", "./bp-node-data", "node data directory")
 	listen := flags.String("listen", defaultListen, "direct viewer HTTP listen address (empty disables HTTP)")
+	tlsListen := flags.String("tls-listen", "", "optional built-in direct viewer HTTPS listen address (e.g. :28443; empty disables built-in TLS)")
 	origin := flags.String("origin", "", "allowed direct viewer origin")
 	backend := flags.String("backend", "native", "runtime backend: native or docker")
 	passphrase := flags.String("passphrase", "", "capsule recovery passphrase")
@@ -106,7 +107,7 @@ func serve(ctx context.Context, args []string) error {
 	}
 	restartCh := make(chan string, 1)
 	server, err := nodeweb.New(nodeweb.Config{Dir: *dir, PanelOrigin: viewerOrigin, Backend: *backend,
-		RecoveryPassphrase: *passphrase, OnSelfRestart: func(exePath string) {
+		RecoveryPassphrase: *passphrase, TLSListen: *tlsListen, OnSelfRestart: func(exePath string) {
 			select {
 			case restartCh <- exePath:
 			default:
@@ -115,7 +116,20 @@ func serve(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if *listen == "" {
+	activeServers := make([]*http.Server, 0, 2)
+	serveResults := make(chan error, 2)
+	if *listen != "" {
+		httpServer := &http.Server{Addr: *listen, Handler: server, ReadHeaderTimeout: 10 * time.Second}
+		activeServers = append(activeServers, httpServer)
+		go func() { serveResults <- httpServer.ListenAndServe() }()
+	}
+	if *tlsListen != "" {
+		tlsServer := &http.Server{Addr: *tlsListen, Handler: server, TLSConfig: server.TLSConfig(),
+			ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10}
+		activeServers = append(activeServers, tlsServer)
+		go func() { serveResults <- tlsServer.ListenAndServeTLS("", "") }()
+	}
+	if len(activeServers) == 0 {
 		select {
 		case <-ctx.Done():
 			return server.Close()
@@ -126,34 +140,42 @@ func serve(ctx context.Context, args []string) error {
 			return selfupdate.ExecSelf(exePath)
 		}
 	}
-	defer server.Close()
-	httpServer := &http.Server{Addr: *listen, Handler: server, ReadHeaderTimeout: 10 * time.Second}
-	serveErr := make(chan error, 1)
-	go func() { serveErr <- httpServer.ListenAndServe() }()
+	var restartPath string
+	var serveErr error
 	select {
-	case exePath := <-restartCh:
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		if err := httpServer.Shutdown(shutdownCtx); err != nil {
-			_ = httpServer.Close()
-		}
-		cancel()
-		if err := server.Close(); err != nil {
-			return err
-		}
-		return selfupdate.ExecSelf(exePath)
-	case err := <-serveErr:
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
-		}
-		return err
+	case restartPath = <-restartCh:
+	case serveErr = <-serveResults:
 	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		if err := httpServer.Shutdown(shutdownCtx); err != nil {
-			return err
-		}
-		return nil
 	}
+	timeout := 15 * time.Second
+	if restartPath != "" {
+		timeout = 3 * time.Second
+	}
+	shutdownErr := shutdownHTTPServers(activeServers, timeout)
+	closeErr := server.Close()
+	if restartPath != "" {
+		if closeErr != nil {
+			return closeErr
+		}
+		return selfupdate.ExecSelf(restartPath)
+	}
+	if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+		return errors.Join(serveErr, shutdownErr, closeErr)
+	}
+	return errors.Join(shutdownErr, closeErr)
+}
+
+func shutdownHTTPServers(servers []*http.Server, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	var shutdownErr error
+	for _, server := range servers {
+		if err := server.Shutdown(ctx); err != nil {
+			shutdownErr = errors.Join(shutdownErr, err)
+			_ = server.Close()
+		}
+	}
+	return shutdownErr
 }
 
 func resolveOrigin(origin, listen string) (string, error) {

@@ -31,6 +31,7 @@ import (
 	"browser-platform/v3/internal/localrelay"
 	"browser-platform/v3/internal/mcpserver"
 	"browser-platform/v3/internal/noderuntime"
+	"browser-platform/v3/internal/nodetls"
 	"browser-platform/v3/internal/osutil"
 	"browser-platform/v3/internal/selfupdate"
 	"browser-platform/v3/internal/sqlstore"
@@ -41,6 +42,9 @@ type Config struct {
 	Dir                     string
 	PanelOrigin             string
 	ListenPort              string
+	TLSListen               string
+	ACMEHTTPClient          *http.Client
+	ACMEPropagationDelay    time.Duration
 	Backend                 string
 	RecoveryPassphrase      string
 	EngineRoot              string
@@ -100,6 +104,7 @@ type Server struct {
 	idleCheckInterval        time.Duration
 	engineInstaller          *engines.Installer
 	updater                  *selfupdate.Updater
+	tlsManager               *nodetls.Manager
 }
 
 type persistedIdentity struct {
@@ -312,6 +317,30 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	server.mcp = mcp
+	if cfg.TLSListen != "" {
+		server.tlsManager, err = nodetls.NewManager(nodetls.Config{
+			CacheDir: filepath.Join(cfg.Dir, "acme"), DNS01: centerDNS01Client{server: server},
+			HTTPClient: cfg.ACMEHTTPClient, PropagationDelay: cfg.ACMEPropagationDelay,
+			OnStatusChange: func(nodetls.Status) { server.notifyCenterSync() },
+		})
+		if err != nil {
+			_ = server.Close()
+			return nil, err
+		}
+		managedTLSJSON, settingErr := store.GetSetting("managed_tls_json")
+		if settingErr == nil {
+			var managedTLS ManagedTLSConfig
+			if json.Unmarshal([]byte(managedTLSJSON), &managedTLS) == nil && strings.TrimSpace(managedTLS.Host) != "" {
+				managedTLS = normalizeManagedTLSConfig(managedTLS)
+				server.tlsManager.SetTarget(nodetls.Target{Host: managedTLS.Host, DirectoryURL: managedTLS.DirectoryURL, Email: managedTLS.Email})
+			}
+		}
+		if settingErr != nil && !errors.Is(settingErr, sql.ErrNoRows) {
+			_ = server.Close()
+			return nil, settingErr
+		}
+		server.tlsManager.Start(server.syncCtx)
+	}
 	server.startCenterSync()
 	if dockerBackend, ok := backend.(*noderuntime.DockerBackend); ok {
 		server.syncWG.Add(1)
@@ -482,6 +511,9 @@ func (s *Server) Close() error {
 	close(s.stopSync)
 	s.mu.Unlock()
 	s.syncCancel()
+	if s.tlsManager != nil {
+		s.tlsManager.Wait()
+	}
 	s.engineInstaller.Close()
 	s.closeCenterTunnels()
 	s.manager.Close()

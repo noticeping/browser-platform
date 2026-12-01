@@ -57,6 +57,11 @@ type centerNodeCapabilities struct {
 	BinDir              string                   `json:"bin_dir,omitempty"`
 	SelfUpdateSupported bool                     `json:"self_update_supported,omitempty"`
 	SelfUpdateReason    string                   `json:"self_update_reason,omitempty"`
+	TLSListenAddr       string                   `json:"tls_listen_addr,omitempty"`
+	TLSCertHost         string                   `json:"tls_cert_host,omitempty"`
+	TLSCertState        string                   `json:"tls_cert_state,omitempty"`
+	TLSCertNotAfter     int64                    `json:"tls_cert_not_after_unix,omitempty"`
+	TLSCertError        string                   `json:"tls_cert_error,omitempty"`
 }
 
 type InstalledEngineSummary struct {
@@ -81,6 +86,7 @@ type centerHeartbeatResponse struct {
 	PendingCert              *centerPendingCertificate `json:"pending_cert"`
 	CenterVaultPub           string                    `json:"center_vault_pub_hex"`
 	DirectOrigin             *string                   `json:"direct_origin,omitempty"`
+	ManagedTLS               *ManagedTLSConfig         `json:"managed_tls,omitempty"`
 	HeartbeatIntervalSeconds int                       `json:"heartbeat_interval_seconds,omitempty"`
 	NeedSnapshots            []string                  `json:"need_snapshots,omitempty"`
 }
@@ -238,8 +244,16 @@ func (s *Server) buildHeartbeatRequest(certSerial string, browsers []sqlstore.No
 			MemTotalMiB: stats.MemTotalMiB, MemUsedMiB: stats.MemUsedMiB, DiskTotalMiB: stats.DiskTotalMiB, DiskUsedMiB: stats.DiskUsedMiB,
 			NodeVersion: caps.Version, NodeCommit: caps.Commit, DeployMode: caps.DeployMode, BinDir: caps.BinDir,
 			SelfUpdateSupported: caps.Supported, SelfUpdateReason: caps.Reason,
+			TLSListenAddr: s.cfg.TLSListen,
 		},
 		Browsers: make([]centerHeartbeatBrowser, 0, len(browsers)),
+	}
+	if s.tlsManager != nil {
+		tlsStatus := s.TLSStatus()
+		request.Capabilities.TLSCertHost = tlsStatus.Host
+		request.Capabilities.TLSCertState = tlsStatus.State
+		request.Capabilities.TLSCertNotAfter = tlsStatus.NotAfter
+		request.Capabilities.TLSCertError = tlsStatus.LastError
 	}
 	currentSnapshots := make(map[string]struct{}, len(browsers))
 	sentSnapshots := make(map[string][32]byte)
@@ -337,6 +351,29 @@ func (s *Server) syncCenterOnce() error {
 		desiredOrigin := strings.TrimRight(strings.TrimSpace(*heartbeat.DirectOrigin), "/")
 		if desiredOrigin != currentOrigin {
 			if err := s.applyDirectOrigin(*heartbeat.DirectOrigin); err != nil {
+				return err
+			}
+		}
+	}
+	if heartbeat.ManagedTLS != nil {
+		currentTLS, settingErr := s.store.GetSetting("managed_tls_json")
+		if errors.Is(settingErr, sql.ErrNoRows) {
+			currentTLS = ""
+		}
+		if settingErr != nil && !errors.Is(settingErr, sql.ErrNoRows) {
+			return settingErr
+		}
+		desiredTLS := normalizeManagedTLSConfig(*heartbeat.ManagedTLS)
+		encodedTLS := ""
+		if desiredTLS.Host != "" {
+			encoded, err := json.Marshal(desiredTLS)
+			if err != nil {
+				return err
+			}
+			encodedTLS = string(encoded)
+		}
+		if encodedTLS != currentTLS {
+			if err := s.applyManagedTLS(desiredTLS); err != nil {
 				return err
 			}
 		}
