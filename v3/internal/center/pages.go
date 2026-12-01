@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"browser-platform/v3/internal/capsule"
 	"browser-platform/v3/internal/engines"
 	"browser-platform/v3/internal/fptemplates"
+	"browser-platform/v3/internal/nodedns"
 	"browser-platform/v3/internal/noderuntime"
 	"browser-platform/v3/internal/sqlstore"
 	"browser-platform/v3/internal/uikit"
@@ -526,6 +528,11 @@ func (s *Server) nodeSummary(node sqlstore.CenterNodeRecord, browserCount int) N
 		GOOS                string   `json:"goos"`
 		GOARCH              string   `json:"goarch"`
 		RemoteIP            string   `json:"remote_ip"`
+		TLSListenAddr       string   `json:"tls_listen_addr"`
+		TLSCertHost         string   `json:"tls_cert_host"`
+		TLSCertState        string   `json:"tls_cert_state"`
+		TLSCertNotAfterUnix int64    `json:"tls_cert_not_after_unix"`
+		TLSCertError        string   `json:"tls_cert_error"`
 		CertNotAfterUnix    int64    `json:"cert_not_after_unix"`
 		ActiveBrowsers      int      `json:"active_browsers"`
 		MemTotalMiB         uint64   `json:"mem_total_mib"`
@@ -579,6 +586,11 @@ func (s *Server) nodeSummary(node sqlstore.CenterNodeRecord, browserCount int) N
 		tone = "warning"
 	}
 	directCfg, _ := s.NodeDirectConfig(node.ID)
+	directMode := directCfg.DirectMode
+	if directMode == "" {
+		directMode = DirectModeManual
+	}
+	directOrigin, managedFQDN, resolvedIPv4, resolvedIPv6, _ := s.ResolveNodeDirect(node.ID, directCfg, capabilities.RemoteIP)
 	globalHeartbeatSeconds := noderuntime.DefaultHeartbeatIntervalSeconds
 	if defaults, err := s.GetBrowserDefaults(); err == nil {
 		globalHeartbeatSeconds = defaults.HeartbeatIntervalSeconds
@@ -589,11 +601,11 @@ func (s *Server) nodeSummary(node sqlstore.CenterNodeRecord, browserCount int) N
 		heartbeatSource = "节点覆写"
 	}
 	viewModeLabel := "默认中心转发"
-	if directCfg.DirectOrigin != "" && !directCfg.PreferDirect {
-		viewModeLabel = "中心转发（备选直连：" + directCfg.DirectOrigin + "）"
+	if directOrigin != "" && !directCfg.PreferDirect {
+		viewModeLabel = "中心转发（备选直连：" + directOrigin + "）"
 	}
-	if directCfg.DirectOrigin != "" && directCfg.PreferDirect {
-		viewModeLabel = "优先节点直连（" + directCfg.DirectOrigin + "）"
+	if directOrigin != "" && directCfg.PreferDirect {
+		viewModeLabel = "优先节点直连（" + directOrigin + "）"
 	}
 	certShort := node.CertSerial
 	if len(certShort) > 10 {
@@ -625,6 +637,10 @@ func (s *Server) nodeSummary(node sqlstore.CenterNodeRecord, browserCount int) N
 	}
 	memText, memPct, memTone := formatUsageMiB(capabilities.MemUsedMiB, capabilities.MemTotalMiB)
 	diskText, diskPct, diskTone := formatUsageMiB(capabilities.DiskUsedMiB, capabilities.DiskTotalMiB)
+	tlsCertNotAfterText := ""
+	if capabilities.TLSCertNotAfterUnix > 0 {
+		tlsCertNotAfterText = time.Unix(capabilities.TLSCertNotAfterUnix, 0).UTC().Format("2006-01-02 15:04:05 UTC")
+	}
 	tunnelStateText := "未建通道"
 	if tunnelOnline {
 		tunnelStateText = "mTLS 实时通道已连接"
@@ -655,12 +671,25 @@ func (s *Server) nodeSummary(node sqlstore.CenterNodeRecord, browserCount int) N
 		PendingCertSerial: node.PendingCertSerial, CertStatusText: certStatusText, CertStatusTone: certStatusTone,
 		CertNotAfterText: certNotAfterText, CertWarning: certWarning,
 		FreshnessText: freshness, FreshnessTone: tone, ContactDetails: strings.Join(contactLines, "\n"),
-		DirectOrigin: directCfg.DirectOrigin, PreferDirect: directCfg.PreferDirect, ViewModeLabel: viewModeLabel,
-		BrowserCount: browserCount, ActiveBrowsers: capabilities.ActiveBrowsers,
+		DirectOrigin: directOrigin, PreferDirect: directCfg.PreferDirect, DirectMode: directMode,
+		DNSLabel: directCfg.DNSLabel, DefaultDNSLabel: nodedns.DefaultNodeLabel(node.ID), ManagedFQDN: managedFQDN,
+		PublicIPv4: directCfg.PublicIPv4, PublicIPv6: directCfg.PublicIPv6,
+		ResolvedIPv4: resolvedAddressText(resolvedIPv4), ResolvedIPv6: resolvedAddressText(resolvedIPv6),
+		TLSPort: directCfg.TLSPort, TLSListenAddr: capabilities.TLSListenAddr, TLSCertHost: capabilities.TLSCertHost,
+		TLSCertState: capabilities.TLSCertState, TLSCertNotAfterText: tlsCertNotAfterText, TLSCertError: capabilities.TLSCertError,
+		ViewModeLabel: viewModeLabel,
+		BrowserCount:  browserCount, ActiveBrowsers: capabilities.ActiveBrowsers,
 		InstalledEngines: engines, DisplayDrivers: capabilities.DisplayDrivers, CapabilitiesMetaJSON: string(capsMeta),
 		MemText: memText, MemPct: memPct, MemTone: memTone,
 		DiskText: diskText, DiskPct: diskPct, DiskTone: diskTone,
 	}
+}
+
+func resolvedAddressText(address netip.Addr) string {
+	if !address.IsValid() {
+		return ""
+	}
+	return address.String()
 }
 
 func formatUsageMiB(used, total uint64) (string, int, string) {
@@ -1704,8 +1733,18 @@ func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, sessionI
 	}
 	nodes, _ := s.store.ListNodes()
 	nodeRows := make([]NodeSummaryRow, 0, len(nodes))
+	var nodeDNSRecords []NodeDNSRecordView
 	for _, n := range nodes {
-		nodeRows = append(nodeRows, s.nodeSummary(n, 0))
+		row := s.nodeSummary(n, 0)
+		nodeRows = append(nodeRows, row)
+		if row.ManagedFQDN == "" {
+			continue
+		}
+		nodeDNSRecords = append(nodeDNSRecords, NodeDNSRecordView{
+			NodeName: row.Name, FQDN: row.ManagedFQDN, IPv4: row.ResolvedIPv4, IPv6: row.ResolvedIPv6,
+			Mode: row.DirectMode, TLSCertState: row.TLSCertState,
+			TLSCertNotAfterText: row.TLSCertNotAfterText, TLSCertError: row.TLSCertError,
+		})
 	}
 	defaults, _ := s.GetBrowserDefaults()
 	brokerStatus := CredBrokerStatus{Status: "unconfigured"}
@@ -1797,6 +1836,9 @@ func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, sessionI
 		CenterStateLastSizeText: lastBackupSize,
 		CenterRestoreCmd:        buildCenterRestoreCommand(backup),
 		Nodes:                   nodeRows,
+		NodeDNS:                 s.GetNodeDNSConfig(),
+		DNSListenAddr:           s.DNSListenAddr(),
+		NodeDNSRecords:          nodeDNSRecords,
 		BrowserDefaults:         defaults,
 		CredBroker:              brokerStatus,
 		CredBrokerItems:         brokerItems,
@@ -1897,6 +1939,9 @@ func (s *Server) handlePagePost(w http.ResponseWriter, r *http.Request, sessionI
 		return
 	case "/settings/appearance":
 		s.saveAppearance(w, r, sessionID)
+		return
+	case "/settings/dns":
+		s.saveNodeDNSAction(w, r, sessionID)
 		return
 	case "/settings/password":
 		s.changeAdminPassword(w, r, sessionID)
@@ -2389,13 +2434,50 @@ func (s *Server) saveNodeDirect(w http.ResponseWriter, r *http.Request, sessionI
 	}
 	origin := strings.TrimRight(strings.TrimSpace(r.FormValue("direct_origin")), "/")
 	prefer := r.FormValue("prefer_direct") == "1"
-	if err := s.SaveNodeSettings(nodeID, origin, prefer, heartbeatSeconds); err != nil {
+	var err error
+	if r.Form.Has("direct_mode") {
+		tlsPort := 0
+		if raw := strings.TrimSpace(r.FormValue("tls_port")); raw != "" {
+			tlsPort, err = strconv.Atoi(raw)
+			if err != nil {
+				s.setFlash(sessionID, "TLS 端口格式无效", "danger")
+				http.Redirect(w, r, "/nodes", http.StatusSeeOther)
+				return
+			}
+		}
+		err = s.SaveNodeDirectSettings(nodeID, NodeDirectSettings{
+			DirectOrigin: origin, PreferDirect: prefer, HeartbeatIntervalSeconds: heartbeatSeconds,
+			DirectMode: strings.TrimSpace(r.FormValue("direct_mode")), DNSLabel: strings.TrimSpace(r.FormValue("dns_label")),
+			PublicIPv4: strings.TrimSpace(r.FormValue("public_ipv4")), PublicIPv6: strings.TrimSpace(r.FormValue("public_ipv6")),
+			TLSPort: tlsPort,
+		})
+	}
+	if !r.Form.Has("direct_mode") {
+		err = s.SaveNodeSettings(nodeID, origin, prefer, heartbeatSeconds)
+	}
+	if err != nil {
 		s.setFlash(sessionID, "节点设置保存失败："+err.Error(), "danger")
 		http.Redirect(w, r, "/nodes", http.StatusSeeOther)
 		return
 	}
 	s.setFlash(sessionID, "节点配置（名称、看屏与心跳策略）已更新", "success")
 	http.Redirect(w, r, "/nodes", http.StatusSeeOther)
+}
+
+func (s *Server) saveNodeDNSAction(w http.ResponseWriter, r *http.Request, sessionID string) {
+	cfg := NodeDNSConfig{
+		Enabled: r.FormValue("enabled") == "1" || strings.EqualFold(r.FormValue("enabled"), "true") || strings.EqualFold(r.FormValue("enabled"), "on"),
+		Zone:    strings.TrimSpace(r.FormValue("zone")), NSHost: strings.TrimSpace(r.FormValue("ns_host")),
+		NSIPv4: strings.TrimSpace(r.FormValue("ns_ipv4")), NSIPv6: strings.TrimSpace(r.FormValue("ns_ipv6")),
+		ACMEDirectoryURL: strings.TrimSpace(r.FormValue("acme_directory_url")), ACMEEmail: strings.TrimSpace(r.FormValue("acme_email")),
+	}
+	if err := s.SaveNodeDNSConfig(cfg); err != nil {
+		s.setFlash(sessionID, "托管 DNS 设置保存失败："+err.Error(), "danger")
+		http.Redirect(w, r, "/settings?tab=dns", http.StatusSeeOther)
+		return
+	}
+	s.setFlash(sessionID, "托管 DNS 设置已保存", "success")
+	http.Redirect(w, r, "/settings?tab=dns", http.StatusSeeOther)
 }
 
 func (s *Server) triggerNodeReportAction(w http.ResponseWriter, r *http.Request, sessionID, nodeID string) {

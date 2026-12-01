@@ -19,6 +19,7 @@ import (
 
 	"browser-platform/v3/internal/capsule"
 	"browser-platform/v3/internal/fptemplates"
+	"browser-platform/v3/internal/nodedns"
 	"browser-platform/v3/internal/noderuntime"
 	"browser-platform/v3/internal/sqlstore"
 )
@@ -59,6 +60,11 @@ type NodeDirectSettings struct {
 	DirectOrigin             string `json:"direct_origin"`
 	PreferDirect             bool   `json:"prefer_direct"`
 	HeartbeatIntervalSeconds int    `json:"heartbeat_interval_seconds,omitempty"`
+	DirectMode               string `json:"direct_mode,omitempty"`
+	DNSLabel                 string `json:"dns_label,omitempty"`
+	PublicIPv4               string `json:"public_ipv4,omitempty"`
+	PublicIPv6               string `json:"public_ipv6,omitempty"`
+	TLSPort                  int    `json:"tls_port,omitempty"`
 }
 
 type directViewTicket struct {
@@ -842,32 +848,139 @@ func (s *Server) SaveNodeDirectConfig(nodeID, directOrigin string, preferDirect 
 }
 
 func (s *Server) SaveNodeSettings(nodeID, directOrigin string, preferDirect bool, heartbeatSeconds int) error {
-	if heartbeatSeconds != 0 && (heartbeatSeconds < noderuntime.MinHeartbeatIntervalSeconds || heartbeatSeconds > noderuntime.MaxHeartbeatIntervalSeconds) {
-		return errors.New("invalid heartbeat interval")
-	}
-	if _, err := s.store.GetNode(nodeID); err != nil {
-		return err
-	}
-	if directOrigin != "" {
-		parsed, err := url.Parse(directOrigin)
-		if err != nil || (!strings.EqualFold(parsed.Scheme, "http") && !strings.EqualFold(parsed.Scheme, "https")) ||
-			parsed.Host == "" || parsed.Hostname() == "" || parsed.User != nil || parsed.Opaque != "" ||
-			parsed.Path != "" || parsed.RawPath != "" || parsed.RawQuery != "" || parsed.ForceQuery ||
-			parsed.Fragment != "" || strings.Contains(directOrigin, "#") {
-			return errors.New("invalid direct origin")
-		}
-	}
-	encoded, err := json.Marshal(NodeDirectSettings{DirectOrigin: directOrigin, PreferDirect: preferDirect,
-		HeartbeatIntervalSeconds: heartbeatSeconds})
+	settings, err := s.NodeDirectConfig(nodeID)
 	if err != nil {
 		return err
 	}
-	if err := s.store.SetSetting("node_direct_"+nodeID, string(encoded)); err != nil {
+	settings.DirectOrigin = directOrigin
+	settings.PreferDirect = preferDirect
+	settings.HeartbeatIntervalSeconds = heartbeatSeconds
+	return s.saveNodeDirectSettings(nodeID, settings, false)
+}
+
+func (s *Server) SaveNodeDirectSettings(nodeID string, settings NodeDirectSettings) error {
+	return s.saveNodeDirectSettings(nodeID, settings, true)
+}
+
+func (s *Server) saveNodeDirectSettings(nodeID string, settings NodeDirectSettings, defaultManual bool) error {
+	if settings.HeartbeatIntervalSeconds != 0 && (settings.HeartbeatIntervalSeconds < noderuntime.MinHeartbeatIntervalSeconds || settings.HeartbeatIntervalSeconds > noderuntime.MaxHeartbeatIntervalSeconds) {
+		return errors.New("invalid heartbeat interval")
+	}
+	node, err := s.store.GetNode(nodeID)
+	if err != nil {
+		return err
+	}
+	previous, err := s.NodeDirectConfig(nodeID)
+	if err != nil {
+		return err
+	}
+	previousLabel := s.EffectiveNodeDNSLabel(nodeID, previous)
+	if settings.DirectMode == "" && defaultManual {
+		settings.DirectMode = DirectModeManual
+	}
+	mode := settings.DirectMode
+	if mode == "" {
+		mode = DirectModeManual
+	}
+	if mode != DirectModeManual && mode != DirectModeManagedCaddy && mode != DirectModeManagedBuiltin {
+		return errors.New("invalid direct mode")
+	}
+	if settings.DNSLabel != "" {
+		label, err := nodedns.NormalizeLabel(settings.DNSLabel)
+		if err != nil {
+			return err
+		}
+		settings.DNSLabel = label
+		nodes, err := s.store.ListNodes()
+		if err != nil {
+			return err
+		}
+		for _, other := range nodes {
+			if other.ID == nodeID {
+				continue
+			}
+			otherSettings, err := s.NodeDirectConfig(other.ID)
+			if err != nil {
+				return err
+			}
+			if s.EffectiveNodeDNSLabel(other.ID, otherSettings) == label {
+				return errors.New("DNS label is already used by another node")
+			}
+		}
+	}
+	settings.PublicIPv4, err = normalizePublicIP(settings.PublicIPv4, true)
+	if err != nil {
+		return err
+	}
+	settings.PublicIPv6, err = normalizePublicIP(settings.PublicIPv6, false)
+	if err != nil {
+		return err
+	}
+	if mode == DirectModeManual {
+		if err := validateDirectOrigin(settings.DirectOrigin); err != nil {
+			return err
+		}
+		settings.TLSPort = 0
+	}
+	if mode == DirectModeManagedCaddy || mode == DirectModeManagedBuiltin {
+		dnsCfg := s.GetNodeDNSConfig()
+		if !dnsCfg.Enabled || dnsCfg.Zone == "" {
+			return errors.New("managed DNS is not enabled")
+		}
+		if mode == DirectModeManagedBuiltin {
+			if settings.TLSPort == 0 {
+				settings.TLSPort = DefaultManagedTLSPort
+			}
+			if settings.TLSPort != 443 && (settings.TLSPort < 1024 || settings.TLSPort > 65535) {
+				return errors.New("invalid managed TLS port")
+			}
+		}
+		if mode == DirectModeManagedCaddy {
+			settings.TLSPort = 0
+		}
+		settings.DirectOrigin, _, _, _, _ = s.ResolveNodeDirect(nodeID, settings, nodeRemoteIP(node))
+	}
+	if err := s.persistNodeDirectSettings(nodeID, settings); err != nil {
+		return err
+	}
+	label := s.EffectiveNodeDNSLabel(nodeID, settings)
+	if previousLabel != label {
+		if err := s.dnsPublisher.DeleteNode(previousLabel); err != nil {
+			return err
+		}
+	}
+	if err := s.syncNodeDNSRecord(nodeID, nodeRemoteIP(node)); err != nil {
 		return err
 	}
 	if !s.HasNodeTunnel(nodeID) {
 		return nil
 	}
+	return s.syncNodeDefaultsAndDirect(nodeID, settings, nodeRemoteIP(node))
+}
+
+func (s *Server) persistNodeDirectSettings(nodeID string, settings NodeDirectSettings) error {
+	encoded, err := json.Marshal(settings)
+	if err != nil {
+		return err
+	}
+	return s.store.SetSetting("node_direct_"+nodeID, string(encoded))
+}
+
+func validateDirectOrigin(directOrigin string) error {
+	if directOrigin == "" {
+		return nil
+	}
+	parsed, err := url.Parse(directOrigin)
+	if err != nil || (!strings.EqualFold(parsed.Scheme, "http") && !strings.EqualFold(parsed.Scheme, "https")) ||
+		parsed.Host == "" || parsed.Hostname() == "" || parsed.User != nil || parsed.Opaque != "" ||
+		parsed.Path != "" || parsed.RawPath != "" || parsed.RawQuery != "" || parsed.ForceQuery ||
+		parsed.Fragment != "" || strings.Contains(directOrigin, "#") {
+		return errors.New("invalid direct origin")
+	}
+	return nil
+}
+
+func (s *Server) syncNodeDefaultsAndDirect(nodeID string, settings NodeDirectSettings, observedRemoteIP string) error {
 	defaults, err := s.GetBrowserDefaults()
 	if err != nil {
 		return err
@@ -885,9 +998,11 @@ func (s *Server) SaveNodeSettings(nodeID, directOrigin string, preferDirect bool
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return errors.New("node browser defaults sync failed")
 	}
+	directOrigin, _, _, _, tlsCfg := s.ResolveNodeDirect(nodeID, settings, observedRemoteIP)
 	directOriginJSON, err := json.Marshal(struct {
-		DirectOrigin string `json:"direct_origin"`
-	}{DirectOrigin: directOrigin})
+		DirectOrigin string           `json:"direct_origin"`
+		ManagedTLS   ManagedTLSConfig `json:"managed_tls"`
+	}{DirectOrigin: directOrigin, ManagedTLS: tlsCfg})
 	if err != nil {
 		return err
 	}

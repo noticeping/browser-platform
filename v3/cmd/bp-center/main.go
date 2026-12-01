@@ -19,6 +19,7 @@ import (
 	"browser-platform/v3/internal/buildinfo"
 	"browser-platform/v3/internal/center"
 	"browser-platform/v3/internal/centerbackup"
+	"browser-platform/v3/internal/nodedns"
 	"browser-platform/v3/internal/selfupdate"
 )
 
@@ -46,6 +47,7 @@ func run(args []string, stdout io.Writer) error {
 	dir := flags.String("dir", "./bp-center-data", "center data directory")
 	listen := flags.String("listen", "127.0.0.1:17990", "HTTP listen address")
 	mtlsListen := flags.String("mtls-listen", "", "node mTLS listen address")
+	dnsListen := flags.String("dns-listen", "", "authoritative node DNS UDP/TCP listen address (empty disables DNS)")
 	origin := flags.String("origin", "", "public center origin")
 	adminPassword := flags.String("admin-password", "", "initial administrator password")
 	passphrase := flags.String("passphrase", "", "capsule recovery passphrase")
@@ -60,7 +62,7 @@ func run(args []string, stdout io.Writer) error {
 		panelOrigin = "http://" + *listen
 	}
 	restartCh := make(chan string, 1)
-	service, err := center.New(center.Config{Dir: *dir, PanelOrigin: panelOrigin, ListenPort: portOf(*listen), AdminPassword: *adminPassword,
+	service, err := center.New(center.Config{Dir: *dir, PanelOrigin: panelOrigin, ListenPort: portOf(*listen), DNSListen: *dnsListen, AdminPassword: *adminPassword,
 		RecoveryPassphrase: *passphrase, OnSelfRestart: func(exePath string) {
 			select {
 			case restartCh <- exePath:
@@ -88,9 +90,9 @@ func run(args []string, stdout io.Writer) error {
 		servers = append(servers, &http.Server{Addr: *mtlsListen, Handler: service, TLSConfig: tlsConfig,
 			ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 6 * time.Minute})
 	}
+	serveErrors := make(chan error, len(servers)+1)
 	shutdownContext, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	serveErrors := make(chan error, len(servers))
 	for index, server := range servers {
 		if index == 0 {
 			go func() { serveErrors <- server.ListenAndServe() }()
@@ -98,18 +100,34 @@ func run(args []string, stdout io.Writer) error {
 		}
 		go func() { serveErrors <- server.ListenAndServeTLS("", "") }()
 	}
+	var dnsDone chan struct{}
+	if *dnsListen != "" {
+		dnsDone = make(chan struct{})
+		go func() {
+			serveErrors <- nodedns.NewServer(service.DNSProvider()).Serve(shutdownContext, *dnsListen)
+			close(dnsDone)
+		}()
+	}
 	restartPath := ""
 	select {
 	case restartPath = <-restartCh:
 	case <-shutdownContext.Done():
 	case err := <-serveErrors:
+		stop()
 		if !errors.Is(err, http.ErrServerClosed) {
 			shutdownServers(servers)
+			if dnsDone != nil {
+				<-dnsDone
+			}
 			return err
 		}
 	}
 	if restartPath != "" {
+		stop()
 		shutdownServersForRestart(servers)
+		if dnsDone != nil {
+			<-dnsDone
+		}
 		if err := service.Close(); err != nil {
 			serviceClosed = true
 			return err
@@ -117,12 +135,16 @@ func run(args []string, stdout io.Writer) error {
 		serviceClosed = true
 		return selfupdate.ExecSelf(restartPath)
 	}
+	stop()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	for _, server := range servers {
 		if err := server.Shutdown(ctx); err != nil {
 			return err
 		}
+	}
+	if dnsDone != nil {
+		<-dnsDone
 	}
 	return nil
 }

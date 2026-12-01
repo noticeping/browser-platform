@@ -143,6 +143,20 @@ type NodeSummaryRow struct {
 	ContactDetails            string
 	DirectOrigin              string
 	PreferDirect              bool
+	DirectMode                string
+	DNSLabel                  string
+	DefaultDNSLabel           string
+	ManagedFQDN               string
+	PublicIPv4                string
+	PublicIPv6                string
+	ResolvedIPv4              string
+	ResolvedIPv6              string
+	TLSPort                   int
+	TLSListenAddr             string
+	TLSCertHost               string
+	TLSCertState              string
+	TLSCertNotAfterText       string
+	TLSCertError              string
 	ViewModeLabel             string
 	BrowserCount              int
 	ActiveBrowsers            int
@@ -554,6 +568,9 @@ type CenterSettingsView struct {
 	CenterStateLastSizeText string
 	CenterRestoreCmd        string
 	Nodes                   []NodeSummaryRow
+	NodeDNS                 NodeDNSConfig
+	DNSListenAddr           string
+	NodeDNSRecords          []NodeDNSRecordView
 	BrowserDefaults         noderuntime.BrowserDefaults
 	CredBroker              CredBrokerStatus
 	CredBrokerItems         []CredBrokerItem
@@ -564,6 +581,17 @@ type CenterSettingsView struct {
 	CredAuditTotalPages     int
 	CredAuditPrevPage       int
 	CredAuditNextPage       int
+}
+
+type NodeDNSRecordView struct {
+	NodeName            string
+	FQDN                string
+	IPv4                string
+	IPv6                string
+	Mode                string
+	TLSCertState        string
+	TLSCertNotAfterText string
+	TLSCertError        string
 }
 
 func CenterNavGroups(conflictBadge string) []uikit.NavGroup {

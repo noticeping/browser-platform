@@ -17,6 +17,7 @@ import (
 	"browser-platform/v3/internal/backupsink"
 	"browser-platform/v3/internal/capsule"
 	"browser-platform/v3/internal/engines"
+	"browser-platform/v3/internal/nodedns"
 	"browser-platform/v3/internal/osutil"
 	"browser-platform/v3/internal/selfupdate"
 	"browser-platform/v3/internal/sqlstore"
@@ -27,6 +28,8 @@ type Config struct {
 	Dir                     string
 	PanelOrigin             string
 	ListenPort              string
+	DNSListen               string
+	DNSPublisher            nodedns.Publisher
 	AdminPassword           string
 	RecoveryPassphrase      string
 	StateBackupTick         time.Duration
@@ -61,6 +64,8 @@ type centerMcpSession struct {
 type Server struct {
 	cfg               Config
 	store             *sqlstore.CenterStore
+	dnsStore          *nodedns.MemoryStore
+	dnsPublisher      nodedns.Publisher
 	ca                *certificateAuthority
 	vaultKey          capsule.VaultKeyPair
 	encKeyID          string
@@ -161,6 +166,13 @@ func New(cfg Config) (*Server, error) {
 			Containerized: cfg.SelfUpdateContainerized, RestartDelay: cfg.SelfUpdateRestartDelay, OnRestart: cfg.OnSelfRestart,
 		}),
 	}
+	if cfg.DNSPublisher == nil {
+		s.dnsStore = nodedns.NewMemoryStore()
+		s.dnsPublisher = s.dnsStore
+	}
+	if cfg.DNSPublisher != nil {
+		s.dnsPublisher = cfg.DNSPublisher
+	}
 	if cfg.RecoveryPassphrase != "" && !s.HasConfiguredRecoveryPassphrase() {
 		if vaultCreated {
 			err = s.store.SetSetting(recoveryPassphraseConfiguredSetting, "1")
@@ -182,9 +194,21 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	s.credBroker = NewCredBrokerClient(CredBrokerConfig{URL: cfg.CredBrokerURL, Token: cfg.CredBrokerToken})
+	if err := s.reconcileAllNodeDNS(); err != nil {
+		s.Close()
+		return nil, err
+	}
 	s.bgWG.Add(1)
 	go s.centerStateBackupLoop()
 	return s, nil
+}
+
+func (s *Server) DNSProvider() nodedns.Provider {
+	return s.dnsStore
+}
+
+func (s *Server) DNSListenAddr() string {
+	return s.cfg.DNSListen
 }
 
 func loadAdminPassword(store *sqlstore.CenterStore, configured string) (string, error) {

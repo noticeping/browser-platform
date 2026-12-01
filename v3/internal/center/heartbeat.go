@@ -81,6 +81,7 @@ type heartbeatResponse struct {
 	PendingCert              *pendingCertificate       `json:"pending_cert"`
 	CenterVaultPub           string                    `json:"center_vault_pub_hex,omitempty"`
 	DirectOrigin             *string                   `json:"direct_origin,omitempty"`
+	ManagedTLS               *ManagedTLSConfig         `json:"managed_tls,omitempty"`
 	HeartbeatIntervalSeconds int                       `json:"heartbeat_interval_seconds,omitempty"`
 	NeedSnapshots            []string                  `json:"need_snapshots,omitempty"`
 }
@@ -99,6 +100,8 @@ func (s *Server) handleNodeAPI(w http.ResponseWriter, r *http.Request) {
 		s.handleCertAck(w, r, nodeID)
 	case "tunnel":
 		s.handleNodeTunnel(w, r, nodeID)
+	case "acme-dns01":
+		s.handleNodeACMEDNS01(w, r, nodeID)
 	default:
 		http.NotFound(w, r)
 	}
@@ -142,7 +145,8 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request, nodeID 
 	for key, value := range currentCapabilities {
 		previousCapabilities[key] = value
 	}
-	ipJSON, _ := json.Marshal(requestIP(r.RemoteAddr))
+	observedIP := requestIP(r.RemoteAddr)
+	ipJSON, _ := json.Marshal(observedIP)
 	previousCapabilities["remote_ip"] = ipJSON
 	if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
 		certJSON, _ := json.Marshal(r.TLS.PeerCertificates[0].NotAfter.Unix())
@@ -155,6 +159,10 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request, nodeID 
 	}
 	if err := s.store.RecordNodeHeartbeat(nodeID, s.now().Unix(), string(capabilities)); err != nil {
 		http.Error(w, "heartbeat update failed", http.StatusInternalServerError)
+		return
+	}
+	if err := s.syncNodeDNSRecord(nodeID, observedIP); err != nil {
+		http.Error(w, "node DNS update failed", http.StatusInternalServerError)
 		return
 	}
 	effectiveInterval := s.EffectiveNodeHeartbeatSeconds(nodeID)
@@ -224,9 +232,10 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request, nodeID 
 		http.Error(w, "node settings unavailable", http.StatusInternalServerError)
 		return
 	}
-	directOrigin := settings.DirectOrigin
+	directOrigin, _, _, _, managedTLS := s.ResolveNodeDirect(nodeID, settings, observedIP)
 	response := heartbeatResponse{FencedBrowsers: fencedBrowsers, CenterVaultPub: hex.EncodeToString(s.vaultKey.PublicKey),
 		DirectOrigin:             &directOrigin,
+		ManagedTLS:               &managedTLS,
 		HeartbeatIntervalSeconds: effectiveInterval, NeedSnapshots: needSnapshots}
 	reports := make(map[string]bool, len(request.Browsers))
 	for _, report := range request.Browsers {
