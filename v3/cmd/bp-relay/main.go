@@ -90,15 +90,21 @@ func syncRelayFiles(relay *localrelay.Relay, controlDir, initialDeadline string,
 	resinPath := filepath.Join(controlDir, "resin-state.json")
 	encodedResin, err := os.ReadFile(resinPath)
 	if err == nil {
-		var resin struct {
+		resin := struct {
 			Sequence   uint64 `json:"sequence"`
 			Active     bool   `json:"active"`
 			RoundID    string `json:"round_id"`
 			AccountKey string `json:"account_key"`
-		}
+		}{Sequence: 1, Active: true}
 		if json.Unmarshal(encodedResin, &resin) == nil {
+			if resin.Sequence == 0 {
+				resin.Sequence = 1
+			}
 			relay.SetRound(resin.Sequence, resin.Active, resin.RoundID, resin.AccountKey)
 		}
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		relay.SetRound(1, true, "", "")
 	}
 	deadlineText := ""
 	encodedDeadline, err := os.ReadFile(filepath.Join(controlDir, "lease-deadline"))

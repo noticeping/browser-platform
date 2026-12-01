@@ -289,14 +289,21 @@ func (m *Manager) Start(ctx context.Context, browserID string, unlock UnlockMate
 		}
 		launchProfileDir = roundProfileDir
 	}
-	if err := writeControlState(controlDir, browser.Config.ResinJSON, time.Time{}); err != nil {
-		return rollbackResources(err)
-	}
-	launchConfig, err := parseFingerprint(browser.Config.FingerprintJSON)
+	resin, err := parseResin(browser.Config.ResinJSON)
 	if err != nil {
 		return rollbackResources(err)
 	}
-	resin, err := parseResin(browser.Config.ResinJSON)
+	activeResin := resin
+	activeResin.Active = true
+	encodedActiveResin, err := json.Marshal(activeResin)
+	if err != nil {
+		return rollbackResources(err)
+	}
+	activeResinJSON := string(encodedActiveResin)
+	if err := writeControlState(controlDir, activeResinJSON, time.Time{}); err != nil {
+		return rollbackResources(err)
+	}
+	launchConfig, err := parseFingerprint(browser.Config.FingerprintJSON)
 	if err != nil {
 		return rollbackResources(err)
 	}
@@ -396,7 +403,7 @@ func (m *Manager) Start(ctx context.Context, browserID string, unlock UnlockMate
 	if strictLease {
 		leaseDeadline = time.Now().Add(m.config.LeaseTTL)
 	}
-	if err := writeControlState(controlDir, browser.Config.ResinJSON, leaseDeadline); err != nil {
+	if err := writeControlState(controlDir, activeResinJSON, leaseDeadline); err != nil {
 		return rollbackResources(err)
 	}
 	handle, err := m.config.Backend.Start(ctx, BackendStartSpec{
@@ -1401,7 +1408,15 @@ func rawJSON(encoded string) []byte {
 func capsuleFileName(seq uint64) string { return fmt.Sprintf("seq-%020d.bpbundle", seq) }
 
 func writeControlState(dir, resin string, deadline time.Time) error {
-	if err := os.WriteFile(filepath.Join(dir, "resin-state.json"), rawJSON(resin), 0o600); err != nil {
+	encodedResin := rawJSON(resin)
+	state, err := parseResin(resin)
+	if err == nil {
+		encodedResin, err = json.Marshal(state)
+		if err != nil {
+			return err
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "resin-state.json"), encodedResin, 0o600); err != nil {
 		return err
 	}
 	return writeLeaseDeadline(dir, deadline)

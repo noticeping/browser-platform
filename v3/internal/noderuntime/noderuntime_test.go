@@ -21,6 +21,36 @@ import (
 	"browser-platform/v3/internal/sqlstore"
 )
 
+func TestWriteControlStateNormalizesResinDefaultsAndPreservesInactive(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		input    string
+		sequence uint64
+		active   bool
+	}{
+		{name: "defaults", input: `{"round_id":"","account_key":""}`, sequence: 1, active: true},
+		{name: "explicitly inactive", input: `{"sequence":2,"active":false}`, sequence: 2, active: false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := writeControlState(dir, test.input, time.Time{}); err != nil {
+				t.Fatal(err)
+			}
+			encoded, err := os.ReadFile(filepath.Join(dir, "resin-state.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var state resinState
+			if err := json.Unmarshal(encoded, &state); err != nil {
+				t.Fatal(err)
+			}
+			if state.Sequence != test.sequence || state.Active != test.active {
+				t.Fatalf("resin state = %#v", state)
+			}
+		})
+	}
+}
+
 type testPlugin struct{}
 
 func (testPlugin) Name() string { return "test" }
