@@ -1040,6 +1040,40 @@ func (m *Manager) DisplaySocketPath(browserID string) string {
 	return filepath.Join(entry.runtimeDir, "display", "view.sock")
 }
 
+func (m *Manager) AutomationSocketPath(browserID string) string {
+	m.mu.Lock()
+	entry := m.running[browserID]
+	m.mu.Unlock()
+	if entry == nil || entry.handle == nil {
+		return ""
+	}
+	if socketPath := entry.handle.AutomationSocketPath(); socketPath != "" {
+		return socketPath
+	}
+	if m.config.Backend.IsolationTier() != 1 || entry.runtimeDir == "" {
+		return ""
+	}
+	return filepath.Join(entry.runtimeDir, "display", "automation.sock")
+}
+
+func (m *Manager) ControlDir(browserID string) string {
+	m.mu.Lock()
+	entry := m.running[browserID]
+	m.mu.Unlock()
+	if entry == nil {
+		return ""
+	}
+	return entry.controlDir
+}
+
+func (m *Manager) DisplayDir(browserID string) string {
+	socketPath := m.DisplaySocketPath(browserID)
+	if socketPath == "" {
+		return ""
+	}
+	return filepath.Dir(socketPath)
+}
+
 func (m *Manager) DisplayEnv(browserID string) string {
 	m.mu.Lock()
 	entry := m.running[browserID]
@@ -1211,6 +1245,8 @@ func (m *Manager) watchExit(browserID string, entry *runningInstance) {
 	event, ok := <-entry.handle.WaitExit()
 	defer close(entry.exited)
 	_ = os.Remove(filepath.Join(entry.controlDir, "relay-config.json"))
+	_ = os.Remove(filepath.Join(entry.controlDir, "fp5-probe.addr"))
+	_ = os.Remove(filepath.Join(entry.controlDir, "fp5-probe.sock"))
 	if !ok {
 		return
 	}

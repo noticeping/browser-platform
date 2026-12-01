@@ -1075,6 +1075,12 @@ func (targets mcpTargets) Target(browserID string) (mcpserver.AutomationTarget, 
 	if display := targets.server.manager.DisplayEnv(browserID); display != "" {
 		return noderuntime.NewX11Target(display), nil
 	}
+	socketPath := targets.server.manager.AutomationSocketPath(browserID)
+	if socketPath != "" {
+		if _, err := os.Stat(socketPath); err == nil {
+			return noderuntime.NewSocketTarget(socketPath), nil
+		}
+	}
 	return unavailableTarget{}, nil
 }
 

@@ -2,15 +2,23 @@ package nodeweb
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"browser-platform/v3/internal/fptemplates"
+	"browser-platform/v3/internal/localrelay"
 	"browser-platform/v3/internal/mcpserver"
 	"browser-platform/v3/internal/noderuntime"
 	"browser-platform/v3/internal/sqlstore"
@@ -22,6 +30,7 @@ type probeTestTarget struct {
 	probeAcceptLanguage   string
 	observeUserAgent      string
 	observeAcceptLanguage string
+	probeHTTPClient       *http.Client
 	opened                bool
 	closed                bool
 }
@@ -61,7 +70,11 @@ func (target *probeTestTarget) Navigate(ctx context.Context, rawURL string) erro
 	if target.probeAcceptLanguage != "" {
 		request.Header.Set("Accept-Language", target.probeAcceptLanguage)
 	}
-	response, err := http.DefaultClient.Do(request)
+	client := target.probeHTTPClient
+	if client == nil {
+		client = http.DefaultClient
+	}
+	response, err := client.Do(request)
 	if err != nil {
 		return err
 	}
@@ -90,7 +103,7 @@ func (target *probeTestTarget) Navigate(ctx context.Context, rawURL string) erro
 	if target.observeAcceptLanguage != "" {
 		request.Header.Set("Accept-Language", target.observeAcceptLanguage)
 	}
-	response, err = http.DefaultClient.Do(request)
+	response, err = client.Do(request)
 	if err != nil {
 		return err
 	}
@@ -99,6 +112,151 @@ func (target *probeTestTarget) Navigate(ctx context.Context, rawURL string) erro
 		return io.ErrUnexpectedEOF
 	}
 	return nil
+}
+
+func TestRunDockerFingerprintProbeUsesWorkerBridgeAndCleansProbeFiles(t *testing.T) {
+	dir := shortFingerprintProbeDir(t)
+	displayDir := filepath.Join(dir, "display")
+	controlDir := filepath.Join(dir, "control")
+	if err := os.MkdirAll(displayDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(controlDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	automationPath := filepath.Join(displayDir, "automation.sock")
+	browser := &probeTestTarget{observed: noderuntime.FP5Observed{UserAgent: "camoufox-probe", Platform: "Linux x86_64"},
+		probeUserAgent: "camoufox-probe", probeAcceptLanguage: "en-US,en;q=0.9"}
+	server, err := noderuntime.NewAutomationServer(automationPath, browser, filepath.Join(displayDir, "fp5-probe.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	observed, err := runDockerFingerprintProbe(context.Background(), noderuntime.NewSocketTarget(automationPath), displayDir, controlDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if observed.UserAgent != "camoufox-probe" || observed.HTTPUserAgent != "camoufox-probe" ||
+		observed.HTTPAcceptLanguage != "en-US,en;q=0.9" || !browser.opened || !browser.closed {
+		t.Fatalf("worker-bridge fingerprint result = %#v, opened=%v closed=%v", observed, browser.opened, browser.closed)
+	}
+	assertFingerprintProbeFilesRemoved(t, displayDir, controlDir)
+}
+
+func TestRunDockerFingerprintProbeRoutesChromixThroughLocalRelayUnixSocket(t *testing.T) {
+	dir := shortFingerprintProbeDir(t)
+	displayDir := filepath.Join(dir, "display")
+	controlDir := filepath.Join(dir, "control")
+	if err := os.MkdirAll(displayDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(controlDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	relay, err := localrelay.New(localrelay.Config{ListenAddr: "127.0.0.1:0", Mode: localrelay.ModeDirect})
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay.SetRound(1, true, "fp5-probe", "")
+	relay.SetLoopbackUnixBypassResolver(func(target string) string {
+		address, err := os.ReadFile(filepath.Join(controlDir, "fp5-probe.addr"))
+		if err != nil || strings.TrimSpace(string(address)) != target {
+			return ""
+		}
+		socketPath := filepath.Join(controlDir, "fp5-probe.sock")
+		if _, err := os.Stat(socketPath); err != nil {
+			return ""
+		}
+		return socketPath
+	})
+	if err := relay.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer relay.Close()
+	browser := &probeTestTarget{observed: noderuntime.FP5Observed{UserAgent: "chromix-probe", Platform: "Linux x86_64"},
+		probeUserAgent: "chromix-probe", probeAcceptLanguage: "fr-FR,fr;q=0.9",
+		probeHTTPClient: socksProbeHTTPClient(relay.Addr().String())}
+	automationPath := filepath.Join(displayDir, "automation.sock")
+	server, err := noderuntime.NewAutomationServer(automationPath, browser, filepath.Join(displayDir, "fp5-probe.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	observed, err := runDockerFingerprintProbe(context.Background(), noderuntime.NewSocketTarget(automationPath), displayDir, controlDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if observed.UserAgent != "chromix-probe" || observed.HTTPUserAgent != "chromix-probe" ||
+		observed.HTTPAcceptLanguage != "fr-FR,fr;q=0.9" || !browser.opened || !browser.closed {
+		t.Fatalf("localrelay fingerprint result = %#v, opened=%v closed=%v", observed, browser.opened, browser.closed)
+	}
+	assertFingerprintProbeFilesRemoved(t, displayDir, controlDir)
+}
+
+func shortFingerprintProbeDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "bp-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+func assertFingerprintProbeFilesRemoved(t *testing.T, displayDir, controlDir string) {
+	t.Helper()
+	for _, path := range []string{filepath.Join(displayDir, "fp5-probe.sock"), filepath.Join(controlDir, "fp5-probe.sock"), filepath.Join(controlDir, "fp5-probe.addr")} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("temporary probe path remains: %s, %v", path, err)
+		}
+	}
+}
+
+func socksProbeHTTPClient(relayAddr string) *http.Client {
+	transport := &http.Transport{DialContext: func(ctx context.Context, _, target string) (net.Conn, error) {
+		connection, err := (&net.Dialer{}).DialContext(ctx, "tcp", relayAddr)
+		if err != nil {
+			return nil, err
+		}
+		if deadline, ok := ctx.Deadline(); ok {
+			_ = connection.SetDeadline(deadline)
+		}
+		if _, err := connection.Write([]byte{5, 1, 0}); err != nil {
+			connection.Close()
+			return nil, err
+		}
+		var greeting [2]byte
+		if _, err := io.ReadFull(connection, greeting[:]); err != nil || greeting != [2]byte{5, 0} {
+			connection.Close()
+			return nil, errors.New("localrelay SOCKS greeting failed")
+		}
+		host, portText, err := net.SplitHostPort(target)
+		if err != nil {
+			connection.Close()
+			return nil, err
+		}
+		address := net.ParseIP(host).To4()
+		port, err := strconv.Atoi(portText)
+		if err != nil || address == nil {
+			connection.Close()
+			return nil, errors.New("probe bridge address must be IPv4")
+		}
+		request := []byte{5, 1, 0, 1}
+		request = append(request, address...)
+		request = binary.BigEndian.AppendUint16(request, uint16(port))
+		if _, err := connection.Write(request); err != nil {
+			connection.Close()
+			return nil, err
+		}
+		var reply [10]byte
+		if _, err := io.ReadFull(connection, reply[:]); err != nil || reply[1] != 0 {
+			connection.Close()
+			return nil, errors.New("localrelay SOCKS CONNECT failed")
+		}
+		_ = connection.SetDeadline(time.Time{})
+		return connection, nil
+	}}
+	return &http.Client{Transport: transport}
 }
 
 func TestRunFingerprintProbeUsesLoopbackAndClosesProbeTab(t *testing.T) {

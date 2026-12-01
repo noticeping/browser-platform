@@ -1,6 +1,7 @@
 package localrelay
 
 import (
+	"bufio"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
@@ -9,6 +10,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -337,6 +340,219 @@ func TestSetRoundClosesExistingTunnel(t *testing.T) {
 	if _, err := conn.Read(probe[:]); err == nil {
 		t.Fatal("old tunnel remained open after round switch")
 	}
+}
+
+func TestLoopbackUnixBypassRoutesOnlyMatchingTargets(t *testing.T) {
+	for _, mode := range []Mode{ModeDirect, ModeSOCKS5} {
+		t.Run(string(mode), func(t *testing.T) {
+			probeSocket := startPrefixedUnixEcho(t, "unix:")
+			matchedTarget := startPrefixedTCPEcho(t, "tcp::")
+			unmatchedTarget := startPrefixedTCPEcho(t, "tcp::")
+			config := Config{ListenAddr: "127.0.0.1:0", Mode: mode}
+			if mode == ModeSOCKS5 {
+				config.UpstreamAddr = startPassThroughSOCKS(t).String()
+			}
+			relay, err := New(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			relay.SetRound(1, true, "round", "")
+			relay.SetLoopbackUnixBypassResolver(func(target string) string {
+				if target == matchedTarget {
+					return probeSocket
+				}
+				return ""
+			})
+			if err := relay.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = relay.Close() })
+			if got := socksRoundTrip(t, relay.Addr().String(), matchedTarget, "matched\n"); got != "unix:matched\n" {
+				t.Fatalf("matched loopback target response = %q", got)
+			}
+			if got := socksRoundTrip(t, relay.Addr().String(), unmatchedTarget, "unmatched\n"); got != "tcp::unmatched\n" {
+				t.Fatalf("unmatched loopback target response = %q", got)
+			}
+		})
+	}
+}
+
+func startPrefixedUnixEcho(t *testing.T, prefix string) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "bp-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	path := filepath.Join(dir, "probe.sock")
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go acceptPrefixedEcho(listener, prefix)
+	return path
+}
+
+func startPrefixedTCPEcho(t *testing.T, prefix string) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go acceptPrefixedEcho(listener, prefix)
+	return listener.Addr().String()
+}
+
+func acceptPrefixedEcho(listener net.Listener, prefix string) {
+	for {
+		connection, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		go func() {
+			defer connection.Close()
+			reader := bufio.NewReader(connection)
+			for {
+				line, err := reader.ReadString('\n')
+				if err != nil {
+					return
+				}
+				if _, err := io.WriteString(connection, prefix+line); err != nil {
+					return
+				}
+			}
+		}()
+	}
+}
+
+func startPassThroughSOCKS(t *testing.T) net.Addr {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			connection, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go handlePassThroughSOCKS(connection)
+		}
+	}()
+	return listener.Addr()
+}
+
+func handlePassThroughSOCKS(connection net.Conn) {
+	defer connection.Close()
+	var greeting [2]byte
+	if _, err := io.ReadFull(connection, greeting[:]); err != nil {
+		return
+	}
+	methods := make([]byte, greeting[1])
+	if _, err := io.ReadFull(connection, methods); err != nil {
+		return
+	}
+	if _, err := connection.Write([]byte{5, 0}); err != nil {
+		return
+	}
+	var request [4]byte
+	if _, err := io.ReadFull(connection, request[:]); err != nil || request[0] != 5 || request[1] != 1 {
+		return
+	}
+	host := ""
+	switch request[3] {
+	case 1:
+		var address [4]byte
+		if _, err := io.ReadFull(connection, address[:]); err != nil {
+			return
+		}
+		host = net.IP(address[:]).String()
+	case 3:
+		var length [1]byte
+		if _, err := io.ReadFull(connection, length[:]); err != nil {
+			return
+		}
+		address := make([]byte, length[0])
+		if _, err := io.ReadFull(connection, address); err != nil {
+			return
+		}
+		host = string(address)
+	case 4:
+		var address [16]byte
+		if _, err := io.ReadFull(connection, address[:]); err != nil {
+			return
+		}
+		host = net.IP(address[:]).String()
+	default:
+		return
+	}
+	var portBytes [2]byte
+	if _, err := io.ReadFull(connection, portBytes[:]); err != nil {
+		return
+	}
+	target, err := net.Dial("tcp", net.JoinHostPort(host, strconv.Itoa(int(binary.BigEndian.Uint16(portBytes[:])))))
+	if err != nil {
+		_, _ = connection.Write([]byte{5, 5, 0, 1, 0, 0, 0, 0, 0, 0})
+		return
+	}
+	defer target.Close()
+	if _, err := connection.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0}); err != nil {
+		return
+	}
+	finished := make(chan struct{}, 2)
+	go func() { _, _ = io.Copy(target, connection); finished <- struct{}{} }()
+	go func() { _, _ = io.Copy(connection, target); finished <- struct{}{} }()
+	<-finished
+}
+
+func socksRoundTrip(t *testing.T, relayAddr, targetAddr, payload string) string {
+	t.Helper()
+	connection, err := net.Dial("tcp", relayAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	if err := connection.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connection.Write([]byte{5, 1, 0}); err != nil {
+		t.Fatal(err)
+	}
+	var greeting [2]byte
+	if _, err := io.ReadFull(connection, greeting[:]); err != nil || greeting != [2]byte{5, 0} {
+		t.Fatalf("relay SOCKS greeting = %v, %v", greeting, err)
+	}
+	host, portText, err := net.SplitHostPort(targetAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := buildSocksConnectRequest(host, port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connection.Write(request); err != nil {
+		t.Fatal(err)
+	}
+	var reply [10]byte
+	if _, err := io.ReadFull(connection, reply[:]); err != nil || reply[1] != 0 {
+		t.Fatalf("relay SOCKS CONNECT = %v, %v", reply, err)
+	}
+	if _, err := io.WriteString(connection, payload); err != nil {
+		t.Fatal(err)
+	}
+	response := make([]byte, len(payload)+len("unix:"))
+	if _, err := io.ReadFull(connection, response); err != nil {
+		t.Fatal(err)
+	}
+	return string(response)
 }
 
 func TestStrictLeaseExpiresClosesAndRenewRestoresRelay(t *testing.T) {

@@ -36,24 +36,25 @@ type Config struct {
 }
 
 type Relay struct {
-	cfg            Config
-	tlsConfig      *tls.Config
-	mu             sync.Mutex
-	listener       net.Listener
-	conns          map[net.Conn]struct{}
-	started        bool
-	closed         bool
-	active         bool
-	seq            uint64
-	roundID        string
-	accountKey     string
-	stateVersion   uint64
-	strictLease    bool
-	leaseDeadline  time.Time
-	leaseExpired   chan struct{}
-	leaseNotified  bool
-	loopbackBypass string
-	cancel         context.CancelFunc
+	cfg                Config
+	tlsConfig          *tls.Config
+	mu                 sync.Mutex
+	listener           net.Listener
+	conns              map[net.Conn]struct{}
+	started            bool
+	closed             bool
+	active             bool
+	seq                uint64
+	roundID            string
+	accountKey         string
+	stateVersion       uint64
+	strictLease        bool
+	leaseDeadline      time.Time
+	leaseExpired       chan struct{}
+	leaseNotified      bool
+	loopbackBypass     string
+	loopbackUnixBypass func(string) string
+	cancel             context.CancelFunc
 }
 
 func New(config Config) (*Relay, error) {
@@ -320,6 +321,12 @@ func (r *Relay) SetLoopbackBypass(target string) {
 	r.mu.Unlock()
 }
 
+func (r *Relay) SetLoopbackUnixBypassResolver(resolver func(string) string) {
+	r.mu.Lock()
+	r.loopbackUnixBypass = resolver
+	r.mu.Unlock()
+}
+
 func (r *Relay) isLoopbackBypass(target string) bool {
 	r.mu.Lock()
 	allowed := r.loopbackBypass
@@ -327,6 +334,10 @@ func (r *Relay) isLoopbackBypass(target string) bool {
 	if allowed == "" || target != allowed {
 		return false
 	}
+	return isLoopbackTarget(target)
+}
+
+func isLoopbackTarget(target string) bool {
 	host, _, err := net.SplitHostPort(target)
 	if err != nil {
 		return false
@@ -335,9 +346,33 @@ func (r *Relay) isLoopbackBypass(target string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+func (r *Relay) loopbackUnixSocket(target string) string {
+	if !isLoopbackTarget(target) {
+		return ""
+	}
+	r.mu.Lock()
+	resolver := r.loopbackUnixBypass
+	r.mu.Unlock()
+	if resolver == nil {
+		return ""
+	}
+	return resolver(target)
+}
+
 func (r *Relay) connectTarget(target string, version uint64) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), r.cfg.DialTimeout)
 	defer cancel()
+	if unixSocket := r.loopbackUnixSocket(target); unixSocket != "" {
+		conn, err := (&net.Dialer{}).DialContext(ctx, "unix", unixSocket)
+		if err != nil {
+			return nil, err
+		}
+		if !r.registerConnection(version, conn) {
+			conn.Close()
+			return nil, errors.New("relay round changed")
+		}
+		return conn, nil
+	}
 	if r.cfg.Mode == ModeDirect || r.isLoopbackBypass(target) {
 		conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", target)
 		if err != nil {

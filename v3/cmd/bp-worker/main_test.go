@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"browser-platform/v3/internal/noderuntime"
 )
 
 func TestParseWorkerConfigAndResolvePaths(t *testing.T) {
@@ -25,14 +28,20 @@ func TestParseWorkerConfigAndResolvePaths(t *testing.T) {
 	}
 	if config.EnginePath != filepath.Join("/engines", "chromix/chrome") || config.Display != ":99" ||
 		config.DisplaySocket != "/run/bp-display/view.sock" || config.ProfileDir != "/profile" ||
+		config.AutomationSocket != "/run/bp-display/automation.sock" ||
 		!reflect.DeepEqual(config.DisplayArgs, []string{"--socket", "view.sock"}) ||
 		!reflect.DeepEqual(config.BrowserArgs, []string{"--private", "https://example.test"}) {
 		t.Fatalf("worker config = %#v", config)
 	}
+	values["BP_AUTOMATION_SOCKET"] = "/run/custom-automation.sock"
+	config, err = parseWorkerConfig([]string{"chromix/chrome"}, func(key string) string { return values[key] })
+	if err != nil || config.AutomationSocket != "/run/custom-automation.sock" {
+		t.Fatalf("configured automation socket = %q, %v", config.AutomationSocket, err)
+	}
 }
 
 func TestWorkerSignalStopsBrowserBeforeDisplay(t *testing.T) {
-	root := t.TempDir()
+	root := shortWorkerTempDir(t)
 	displaySocket := filepath.Join(root, "display", "view.sock")
 	profileDir := filepath.Join(root, "profile")
 	if err := os.MkdirAll(profileDir, 0o700); err != nil {
@@ -47,6 +56,10 @@ func TestWorkerSignalStopsBrowserBeforeDisplay(t *testing.T) {
 	browserDirectory := filepath.Join(root, "browser-directory")
 	t.Setenv("BP_TEST_DISPLAY_ARGUMENT", displayArgument)
 	t.Setenv("BP_TEST_BROWSER_DIRECTORY", browserDirectory)
+	binDir := filepath.Join(root, "bin")
+	writeExecutable(t, filepath.Join(binDir, "ffmpeg"), "#!/bin/sh\nprintf stable-image\n")
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("FONTCONFIG_FILE", "/etc/fonts/fonts.conf")
 	writeExecutable(t, displayPath, "#!/bin/sh\nprintf '%s' \"$1\" > \"$BP_TEST_DISPLAY_ARGUMENT\"\n: > \"$DISPLAY_SOCKET\"\ntrap 'test -f \"$BP_TEST_BROWSER_STOP\" && printf stopped > \"$BP_TEST_DISPLAY_STOP\" || printf premature > \"$BP_TEST_DISPLAY_STOP\"; exit 0' INT TERM\nwhile :; do sleep 0.02; done\n")
 	writeExecutable(t, enginePath, "#!/bin/sh\npwd > \"$BP_TEST_BROWSER_DIRECTORY\"\nprintf started > \"$BP_TEST_BROWSER_START\"\ntrap 'printf stopped > \"$BP_TEST_BROWSER_STOP\"; exit 0' INT TERM\nwhile :; do sleep 0.02; done\n")
 	t.Setenv("BP_TEST_DISPLAY_STOP", displayStopped)
@@ -54,12 +67,21 @@ func TestWorkerSignalStopsBrowserBeforeDisplay(t *testing.T) {
 	t.Setenv("BP_TEST_BROWSER_STOP", browserStopped)
 	config := workerConfig{
 		EnginePath: enginePath, DisplayLaunch: displayPath, Display: ":99", DisplaySocket: displaySocket,
-		DisplayArgs: []string{"--display-argument"}, EngineRoot: filepath.Dir(enginePath), ProfileDir: profileDir, OSPersona: "linux",
+		AutomationSocket: filepath.Join(root, "display", "automation.sock"),
+		DisplayArgs:      []string{"--display-argument"}, EngineRoot: filepath.Dir(enginePath), ProfileDir: profileDir, OSPersona: "linux",
 	}
 	signals := make(chan os.Signal, 1)
 	done := make(chan error, 1)
 	go func() { done <- runWorker(config, signals) }()
 	waitFile(t, browserStarted)
+	waitFile(t, config.AutomationSocket)
+	automationTarget := noderuntime.NewSocketTarget(config.AutomationSocket)
+	checkCtx, checkCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	if err := automationTarget.WaitStable(checkCtx); err != nil {
+		checkCancel()
+		t.Fatalf("automation socket wait_stable response: %v", err)
+	}
+	checkCancel()
 	waitFile(t, displayArgument)
 	if content, err := os.ReadFile(displayArgument); err != nil || string(content) != "--display-argument" {
 		t.Fatalf("display arguments = %q, %v", content, err)
@@ -84,7 +106,8 @@ func TestWorkerSignalStopsBrowserBeforeDisplay(t *testing.T) {
 }
 
 func TestWorkerChildExitStopsSiblingProcess(t *testing.T) {
-	root := t.TempDir()
+	root := shortWorkerTempDir(t)
+	t.Setenv("FONTCONFIG_FILE", "/etc/fonts/fonts.conf")
 	displaySocket := filepath.Join(root, "display", "view.sock")
 	profileDir := filepath.Join(root, "profile")
 	if err := os.MkdirAll(profileDir, 0o700); err != nil {
@@ -94,10 +117,12 @@ func TestWorkerChildExitStopsSiblingProcess(t *testing.T) {
 	displayPath := filepath.Join(root, "display.sh")
 	browserStopped := filepath.Join(root, "browser-stopped")
 	displayStopped := filepath.Join(root, "display-stopped")
+	browserStarted := filepath.Join(root, "browser-started")
+	t.Setenv("BP_TEST_BROWSER_START", browserStarted)
 	t.Setenv("BP_TEST_BROWSER_STOP", browserStopped)
 	t.Setenv("BP_TEST_DISPLAY_STOP", displayStopped)
-	writeExecutable(t, displayPath, "#!/bin/sh\n: > \"$DISPLAY_SOCKET\"\ntrap 'printf stopped > \"$BP_TEST_DISPLAY_STOP\"; exit 0' INT TERM\nsleep 0.15\nexit 7\n")
-	writeExecutable(t, enginePath, "#!/bin/sh\ntrap 'printf stopped > \"$BP_TEST_BROWSER_STOP\"; exit 0' INT TERM\nwhile :; do sleep 0.02; done\n")
+	writeExecutable(t, displayPath, "#!/bin/sh\n: > \"$DISPLAY_SOCKET\"\ntrap 'printf stopped > \"$BP_TEST_DISPLAY_STOP\"; exit 0' INT TERM\nwhile [ ! -f \"$BP_TEST_BROWSER_START\" ]; do sleep 0.01; done\nsleep 0.1\nexit 7\n")
+	writeExecutable(t, enginePath, "#!/bin/sh\ntrap 'printf stopped > \"$BP_TEST_BROWSER_STOP\"; exit 0' INT TERM\nprintf started > \"$BP_TEST_BROWSER_START\"\nwhile :; do sleep 0.02; done\n")
 	config := workerConfig{EnginePath: enginePath, DisplayLaunch: displayPath, Display: ":99", DisplaySocket: displaySocket,
 		EngineRoot: root, ProfileDir: profileDir, OSPersona: "linux"}
 	err := runWorker(config, make(chan os.Signal))
@@ -106,7 +131,7 @@ func TestWorkerChildExitStopsSiblingProcess(t *testing.T) {
 	}
 	waitFile(t, browserStopped)
 
-	root = t.TempDir()
+	root = shortWorkerTempDir(t)
 	displaySocket = filepath.Join(root, "display", "view.sock")
 	profileDir = filepath.Join(root, "profile")
 	if err := os.MkdirAll(profileDir, 0o700); err != nil {
@@ -127,6 +152,16 @@ func TestWorkerChildExitStopsSiblingProcess(t *testing.T) {
 		t.Fatalf("browser child exit result = %v", err)
 	}
 	waitFile(t, displayStopped)
+}
+
+func shortWorkerTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "bp-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
 }
 
 func writeExecutable(t *testing.T, path, content string) {

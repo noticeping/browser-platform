@@ -32,15 +32,16 @@ func main() {
 }
 
 type workerConfig struct {
-	EnginePath    string
-	BrowserArgs   []string
-	DisplayLaunch string
-	DisplayArgs   []string
-	Display       string
-	DisplaySocket string
-	EngineRoot    string
-	ProfileDir    string
-	OSPersona     string
+	EnginePath       string
+	BrowserArgs      []string
+	DisplayLaunch    string
+	DisplayArgs      []string
+	Display          string
+	DisplaySocket    string
+	AutomationSocket string
+	EngineRoot       string
+	ProfileDir       string
+	OSPersona        string
 }
 
 func parseWorkerConfig(arguments []string, lookup func(string) string) (workerConfig, error) {
@@ -53,13 +54,15 @@ func parseWorkerConfig(arguments []string, lookup func(string) string) (workerCo
 			return workerConfig{}, err
 		}
 	}
+	displaySocket := defaultValue(lookup("DISPLAY_SOCKET"), "/run/bp-display/view.sock")
+	automationSocket := defaultValue(lookup("BP_AUTOMATION_SOCKET"), filepath.Join(filepath.Dir(displaySocket), "automation.sock"))
 	config := workerConfig{
 		EnginePath:  filepath.Join(defaultValue(lookup("BP_ENGINE_ROOT"), "/engines"), filepath.Clean(arguments[0])),
 		BrowserArgs: append([]string(nil), arguments[1:]...), DisplayLaunch: lookup("BP_DISPLAY_LAUNCHER"),
 		DisplayArgs: displayArgs, Display: defaultValue(lookup("DISPLAY"), ":99"),
-		DisplaySocket: defaultValue(lookup("DISPLAY_SOCKET"), "/run/bp-display/view.sock"),
-		EngineRoot:    defaultValue(lookup("BP_ENGINE_ROOT"), "/engines"),
-		ProfileDir:    defaultValue(lookup("BP_PROFILE_DIR"), "/profile"), OSPersona: lookup("BP_OS_PERSONA"),
+		DisplaySocket: displaySocket, AutomationSocket: automationSocket,
+		EngineRoot: defaultValue(lookup("BP_ENGINE_ROOT"), "/engines"),
+		ProfileDir: defaultValue(lookup("BP_PROFILE_DIR"), "/profile"), OSPersona: lookup("BP_OS_PERSONA"),
 	}
 	if config.DisplayLaunch == "" {
 		return workerConfig{}, errors.New("BP_DISPLAY_LAUNCHER is required")
@@ -76,12 +79,16 @@ func defaultValue(value, fallback string) string {
 
 func runWorker(config workerConfig, signals <-chan os.Signal) error {
 	displayDir := filepath.Dir(config.DisplaySocket)
+	if config.AutomationSocket == "" {
+		config.AutomationSocket = filepath.Join(displayDir, "automation.sock")
+	}
 	if err := os.MkdirAll(displayDir, 0o700); err != nil {
 		return err
 	}
 	workerEnv := processEnvironment()
 	workerEnv["DISPLAY"] = config.Display
 	workerEnv["DISPLAY_SOCKET"] = config.DisplaySocket
+	workerEnv["BP_AUTOMATION_SOCKET"] = config.AutomationSocket
 	workerEnv["SELKIES_VIEW_SOCKET"] = config.DisplaySocket
 	workerEnv["PULSE_SERVER"] = "unix:" + filepath.Join(displayDir, "pulse.sock")
 	workerEnv["BP_PROFILE_DIR"] = config.ProfileDir
@@ -99,6 +106,12 @@ func runWorker(config workerConfig, signals <-chan os.Signal) error {
 	if err := waitForDisplaySocket(config.DisplaySocket, displayCommand, displayDone); err != nil {
 		return err
 	}
+	automationServer, err := noderuntime.NewAutomationServer(config.AutomationSocket, noderuntime.NewX11Target(config.Display), filepath.Join(displayDir, "fp5-probe.sock"))
+	if err != nil {
+		stopProcess(displayCommand, displayDone)
+		return err
+	}
+	defer automationServer.Close()
 	if workerEnv["FONTCONFIG_FILE"] == "" {
 		if err := noderuntime.ConfigureBundledFontconfig(config.EnginePath, displayDir, config.OSPersona, workerEnv); err != nil {
 			stopProcess(displayCommand, displayDone)

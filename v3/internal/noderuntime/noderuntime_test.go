@@ -372,18 +372,41 @@ func TestDockerReattachDisplaySocketAndManagerRunningIDs(t *testing.T) {
 	if got := manager.DisplaySocketPath(browserID); got != wantSocketPath {
 		t.Fatalf("reattached display socket path = %q, want %q", got, wantSocketPath)
 	}
+	wantAutomationPath := filepath.Join(root, "runtime", browserID, "display", "automation.sock")
+	if got := manager.AutomationSocketPath(browserID); got != wantAutomationPath {
+		t.Fatalf("reattached automation socket path = %q, want %q", got, wantAutomationPath)
+	}
+	if got := manager.DisplayDir(browserID); got != filepath.Dir(wantSocketPath) {
+		t.Fatalf("reattached display directory = %q", got)
+	}
+	if got := manager.ControlDir(browserID); got != filepath.Join(root, "runtime", browserID, "control") {
+		t.Fatalf("reattached control directory = %q", got)
+	}
 	if got := manager.RunningIDs(); len(got) != 1 || got[0] != browserID {
 		t.Fatalf("running IDs = %v, want [%s]", got, browserID)
 	}
 	manager.mu.Lock()
 	entry := manager.running[browserID]
 	manager.mu.Unlock()
+	if err := os.MkdirAll(entry.controlDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"fp5-probe.addr", "fp5-probe.sock"} {
+		if err := os.WriteFile(filepath.Join(entry.controlDir, name), []byte("probe"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := manager.Stop(ctx, browserID); err != nil {
 		t.Fatal(err)
 	}
 	<-entry.exited
+	for _, name := range []string{"fp5-probe.addr", "fp5-probe.sock"} {
+		if _, err := os.Stat(filepath.Join(entry.controlDir, name)); !os.IsNotExist(err) {
+			t.Fatalf("probe file remains after exit: %s, %v", name, err)
+		}
+	}
 }
 
 func TestEphemeralUnlockPassphraseAndOwnerFence(t *testing.T) {
@@ -712,7 +735,8 @@ func assertWorkerSpec(t *testing.T, e *testContainerEngine, id string) {
 		}
 		if len(spec.Mounts) != 3 || spec.Env["USER_DATA_DIR"] != "/profile/engine-data" ||
 			spec.Env["BP_PROFILE_DIR"] != "/profile" || spec.Env["BP_ENGINE_ROOT"] != "/engines" ||
-			spec.Env["DISPLAY_SOCKET"] != "/run/bp-display/view.sock" || spec.Env["SELKIES_VIEW_SOCKET"] != "/run/bp-display/view.sock" ||
+			spec.Env["DISPLAY_SOCKET"] != "/run/bp-display/view.sock" || spec.Env["BP_AUTOMATION_SOCKET"] != "/run/bp-display/automation.sock" ||
+			spec.Env["SELKIES_VIEW_SOCKET"] != "/run/bp-display/view.sock" ||
 			spec.Env["PULSE_SERVER"] != "unix:/run/bp-display/pulse.sock" {
 			t.Fatalf("worker environment or mounts = %#v", spec)
 		}

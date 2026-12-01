@@ -2,11 +2,16 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -98,6 +103,132 @@ func TestRelayConfigAndControlStateSync(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("relay did not stop after context cancellation")
 	}
+}
+
+func TestRelayControlProbeSocketRoutesSOCKSConnectAndStopsAfterAddressRemoval(t *testing.T) {
+	dir, err := os.MkdirTemp("", "bp-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	controlDir := filepath.Join(dir, "control")
+	if err := os.MkdirAll(controlDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	probeSocket := filepath.Join(controlDir, "fp5-probe.sock")
+	probeListener, err := net.Listen("unix", probeSocket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probeServer := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "unix-probe:"+r.URL.Path)
+	})}
+	go func() { _ = probeServer.Serve(probeListener) }()
+	t.Cleanup(func() { _ = probeServer.Close() })
+	targetListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetAddress := targetListener.Addr().String()
+	targetListener.Close()
+	if err := os.WriteFile(filepath.Join(controlDir, "fp5-probe.addr"), []byte(targetAddress), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	listen, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listenAddress := listen.Addr().String()
+	listen.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- runRelay(ctx, listenAddress, controlDir, "") }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("stop probe relay: %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Error("probe relay did not stop")
+		}
+	})
+
+	ready := waitRelay(t, listenAddress)
+	ready.Close()
+	connection := connectSOCKSTarget(t, listenAddress, targetAddress)
+	if _, err := io.WriteString(connection, "GET /probe HTTP/1.1\r\nHost: fp5-probe\r\nConnection: close\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	response, err := io.ReadAll(connection)
+	connection.Close()
+	if err != nil || !strings.Contains(string(response), "unix-probe:/probe") {
+		t.Fatalf("probe socket HTTP response = %q, %v", response, err)
+	}
+	if err := os.Remove(filepath.Join(controlDir, "fp5-probe.addr")); err != nil {
+		t.Fatal(err)
+	}
+	denied, err := connectSOCKSTargetResult(listenAddress, targetAddress)
+	if err == nil {
+		denied.Close()
+		t.Fatal("SOCKS CONNECT succeeded after probe address removal")
+	}
+}
+
+func connectSOCKSTarget(t *testing.T, relayAddress, targetAddress string) net.Conn {
+	t.Helper()
+	connection, err := connectSOCKSTargetResult(relayAddress, targetAddress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return connection
+}
+
+func connectSOCKSTargetResult(relayAddress, targetAddress string) (net.Conn, error) {
+	connection, err := net.DialTimeout("tcp", relayAddress, time.Second)
+	if err != nil {
+		return nil, err
+	}
+	_ = connection.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := connection.Write([]byte{5, 1, 0}); err != nil {
+		connection.Close()
+		return nil, err
+	}
+	var greeting [2]byte
+	if _, err := io.ReadFull(connection, greeting[:]); err != nil || greeting != [2]byte{5, 0} {
+		connection.Close()
+		return nil, errors.New("SOCKS greeting failed")
+	}
+	host, portText, err := net.SplitHostPort(targetAddress)
+	if err != nil {
+		connection.Close()
+		return nil, err
+	}
+	address := net.ParseIP(host).To4()
+	port, err := strconv.Atoi(portText)
+	if err != nil || address == nil {
+		connection.Close()
+		return nil, errors.New("test target must be an IPv4 address")
+	}
+	request := []byte{5, 1, 0, 1}
+	request = append(request, address...)
+	request = binary.BigEndian.AppendUint16(request, uint16(port))
+	if _, err := connection.Write(request); err != nil {
+		connection.Close()
+		return nil, err
+	}
+	var reply [10]byte
+	if _, err := io.ReadFull(connection, reply[:]); err != nil {
+		connection.Close()
+		return nil, err
+	}
+	if reply[1] != 0 {
+		connection.Close()
+		return nil, errors.New("SOCKS CONNECT was rejected")
+	}
+	_ = connection.SetDeadline(time.Time{})
+	return connection, nil
 }
 
 func TestRelayDefaultsActiveWhenResinStateOmitsActiveAndBlocksExplicitFalse(t *testing.T) {

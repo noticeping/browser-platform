@@ -32,6 +32,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libxkbcommon0 \
     libxtst6 \
     openbox \
+    scrot \
     x11-xserver-utils \
     xclip \
     xdotool \

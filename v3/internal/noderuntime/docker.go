@@ -172,6 +172,7 @@ func (b *DockerBackend) Start(ctx context.Context, spec BackendStartSpec) (Insta
 	workerEnv["BP_OS_PERSONA"] = spec.OSPersona
 	workerEnv["DISPLAY"] = ":99"
 	workerEnv["DISPLAY_SOCKET"] = "/run/bp-display/view.sock"
+	workerEnv["BP_AUTOMATION_SOCKET"] = "/run/bp-display/automation.sock"
 	workerEnv["SELKIES_VIEW_SOCKET"] = "/run/bp-display/view.sock"
 	workerEnv["PULSE_SERVER"] = "unix:/run/bp-display/pulse.sock"
 	workerEnv["BP_DISPLAY_ARGS"] = string(displayArgs)
@@ -300,8 +301,15 @@ type dockerHandle struct {
 }
 
 func newDockerHandle(spec BackendStartSpec, engine ContainerEngine, workerID, relayID, network string) *dockerHandle {
+	automationSocket := ""
+	if spec.Display.SocketPath != "" {
+		automationSocket = filepath.Join(filepath.Dir(spec.Display.SocketPath), "automation.sock")
+	}
+	if spec.Display.SocketPath == "" && spec.RuntimeDir != "" {
+		automationSocket = filepath.Join(spec.RuntimeDir, "display", "automation.sock")
+	}
 	return &dockerHandle{spec: spec, engine: engine, workerID: workerID, relayID: relayID, network: network,
-		display: spec.Display.SocketPath, automation: filepath.Join(spec.RuntimeDir, "automation.sock"), done: make(chan struct{}), events: make(chan ExitEvent, 1)}
+		display: spec.Display.SocketPath, automation: automationSocket, done: make(chan struct{}), events: make(chan ExitEvent, 1)}
 }
 
 func (h *dockerHandle) ID() string { return h.spec.BrowserID }

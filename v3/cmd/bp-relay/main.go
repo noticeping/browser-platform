@@ -56,6 +56,7 @@ func runRelay(ctx context.Context, listen, controlDir, initialDeadline string) e
 	if err != nil {
 		return err
 	}
+	relay.SetLoopbackUnixBypassResolver(controlProbeSocket(controlDir))
 	state := relaySyncState{}
 	if expired, err := syncRelayFiles(relay, controlDir, initialDeadline, &state); err != nil || expired {
 		return err
@@ -78,6 +79,20 @@ func runRelay(ctx context.Context, listen, controlDir, initialDeadline string) e
 				return err
 			}
 		}
+	}
+}
+
+func controlProbeSocket(controlDir string) func(string) string {
+	return func(target string) string {
+		address, err := os.ReadFile(filepath.Join(controlDir, "fp5-probe.addr"))
+		if err != nil || strings.TrimSpace(string(address)) != target {
+			return ""
+		}
+		socketPath := filepath.Join(controlDir, "fp5-probe.sock")
+		if _, err := os.Stat(socketPath); err != nil {
+			return ""
+		}
+		return socketPath
 	}
 }
 
