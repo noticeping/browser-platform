@@ -143,6 +143,19 @@ func TestFirstIssuanceUsesRealDNSAndServesTLS(t *testing.T) {
 	if err := certificate.Leaf.VerifyHostname(testHost); err != nil {
 		t.Fatal(err)
 	}
+	for _, hello := range []*tls.ClientHelloInfo{
+		nil,
+		{ServerName: ""},
+		{ServerName: "other.example.test"},
+	} {
+		_, err := manager.GetCertificate(hello)
+		if err == nil {
+			t.Fatalf("GetCertificate(%+v) succeeded without the configured SNI", hello)
+		}
+		if err.Error() != "no TLS certificate ready for host" {
+			t.Fatalf("GetCertificate(%+v) returned an unexpected error: %v", hello, err)
+		}
+	}
 	if got := fixture.store.LookupACMETXT(nodeLabel(testHost)); len(got) != 0 {
 		t.Fatalf("ACME TXT records remain after cleanup: %v", got)
 	}
@@ -165,6 +178,35 @@ func TestFirstIssuanceUsesRealDNSAndServesTLS(t *testing.T) {
 	server.TLS = &tls.Config{GetCertificate: manager.GetCertificate, MinVersion: tls.VersionTLS12}
 	server.StartTLS()
 	defer server.Close()
+	noSNListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer noSNListener.Close()
+	serverHandshake := make(chan error, 1)
+	go func() {
+		connection, err := noSNListener.Accept()
+		if err != nil {
+			serverHandshake <- err
+			return
+		}
+		defer connection.Close()
+		serverConnection := tls.Server(connection, &tls.Config{GetCertificate: manager.GetCertificate, MinVersion: tls.VersionTLS12})
+		serverHandshake <- serverConnection.Handshake()
+	}()
+	connection, err := net.Dial("tcp", noSNListener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	noSNIClient := tls.Client(connection, &tls.Config{ServerName: "", InsecureSkipVerify: true, MinVersion: tls.VersionTLS12})
+	clientHandshakeErr := noSNIClient.Handshake()
+	noSNIClient.Close()
+	if clientHandshakeErr == nil {
+		t.Fatal("TLS handshake without SNI succeeded")
+	}
+	if err := <-serverHandshake; err == nil {
+		t.Fatal("TLS server accepted a handshake without SNI")
+	}
 	transport := &http.Transport{
 		TLSClientConfig: &tls.Config{RootCAs: fixture.rootPool, ServerName: testHost, MinVersion: tls.VersionTLS12},
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -197,7 +239,7 @@ func TestRestartReusesCachedCertificate(t *testing.T) {
 	if err := first.EnsureNow(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	original, err := first.GetCertificate(nil)
+	original, err := first.GetCertificate(&tls.ClientHelloInfo{ServerName: testHost})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +278,7 @@ func TestClockDrivenRenewalHotSwapsCertificate(t *testing.T) {
 	if err := manager.EnsureNow(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	first, err := manager.GetCertificate(nil)
+	first, err := manager.GetCertificate(&tls.ClientHelloInfo{ServerName: testHost})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +309,7 @@ func TestRenewalFailurePreservesUnexpiredCertificate(t *testing.T) {
 	if err := manager.EnsureNow(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	original, err := manager.GetCertificate(nil)
+	original, err := manager.GetCertificate(&tls.ClientHelloInfo{ServerName: testHost})
 	if err != nil {
 		t.Fatal(err)
 	}

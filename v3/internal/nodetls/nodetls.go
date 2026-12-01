@@ -251,8 +251,8 @@ func (m *Manager) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, 
 	if active == nil || !m.cfg.Now().Before(active.certificate.Leaf.NotAfter) {
 		return nil, errors.New("no TLS certificate ready for host")
 	}
-	if hello != nil && hello.ServerName != "" && !strings.EqualFold(hello.ServerName, active.host) {
-		return nil, fmt.Errorf("no TLS certificate ready for host %q", hello.ServerName)
+	if hello == nil || !strings.EqualFold(hello.ServerName, active.host) {
+		return nil, errors.New("no TLS certificate ready for host")
 	}
 	return active.certificate, nil
 }
