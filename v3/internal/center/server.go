@@ -270,9 +270,27 @@ func (s *Server) NodeTLSConfig() (*tls.Config, error) {
 		MinVersion:   tls.VersionTLS13,
 		Time:         s.now,
 		Certificates: []tls.Certificate{serverCert},
-		ClientAuth:   tls.VerifyClientCertIfGiven,
+		ClientAuth:   tls.RequireAndVerifyClientCert,
 		ClientCAs:    pool,
 	}, nil
+}
+
+func (s *Server) NodeMTLSHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/v3/nodes/") {
+			s.handleNodeAPI(w, r)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/v3/capsules/") {
+			s.handleCapsuleAPI(w, r)
+			return
+		}
+		if r.URL.Path == "/api/v3/recovery-dek" {
+			s.handleRecoveryDEK(w, r)
+			return
+		}
+		http.NotFound(w, r)
+	})
 }
 
 func (s *Server) Close() error {
@@ -393,13 +411,13 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	s.loginMu.Lock()
 	defer s.loginMu.Unlock()
-	now, ip := s.now(), requestIP(r.RemoteAddr)
-	if s.rateLimitLogin(w, r, ip, now) {
+	now, ip := s.now(), clientIP(r)
+	if s.rateLimitKey(w, r, ip, "login_denied", now) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
 	if err := r.ParseForm(); err != nil {
-		s.failLogin(r, ip, "invalid_form", now)
+		s.failRateLimitKey(r, ip, "login_denied", "invalid_form", now)
 		s.renderLogin(w, "登录请求无效")
 		return
 	}
@@ -409,7 +427,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !checkPassword(r.PostForm.Get("password"), hash) {
-		s.failLogin(r, ip, "invalid_password", now)
+		s.failRateLimitKey(r, ip, "login_denied", "invalid_password", now)
 		s.renderLogin(w, "密码错误，请重试")
 		return
 	}
@@ -449,13 +467,13 @@ func (s *Server) handleLoginTOTP(w http.ResponseWriter, r *http.Request) {
 	}
 	s.loginMu.Lock()
 	defer s.loginMu.Unlock()
-	now, ip := s.now(), requestIP(r.RemoteAddr)
-	if s.rateLimitLogin(w, r, ip, now) {
+	now, ip := s.now(), clientIP(r)
+	if s.rateLimitKey(w, r, ip, "login_denied", now) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
 	if err := r.ParseForm(); err != nil {
-		s.failLogin(r, ip, "invalid_form", now)
+		s.failRateLimitKey(r, ip, "login_denied", "invalid_form", now)
 		http.Error(w, "invalid login", http.StatusBadRequest)
 		return
 	}
@@ -468,7 +486,7 @@ func (s *Server) handleLoginTOTP(w http.ResponseWriter, r *http.Request) {
 		if found && !now.Before(pending.expires) {
 			delete(s.pendingLogins, challenge)
 		}
-		s.failLogin(r, ip, "totp_expired", now)
+		s.failRateLimitKey(r, ip, "login_denied", "totp_expired", now)
 		s.renderLogin(w, "二次验证已超时，请重新登录")
 		return
 	}
@@ -479,7 +497,7 @@ func (s *Server) handleLoginTOTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if pending.passwordHash != hash {
 		delete(s.pendingLogins, challenge)
-		s.failLogin(r, ip, "credentials_changed", now)
+		s.failRateLimitKey(r, ip, "login_denied", "credentials_changed", now)
 		s.renderLogin(w, "请重新登录")
 		return
 	}
@@ -489,13 +507,13 @@ func (s *Server) handleLoginTOTP(w http.ResponseWriter, r *http.Request) {
 	}
 	method, err := s.VerifyAdminTOTP(code)
 	if errors.Is(err, errTOTPInvalid) {
-		s.failLogin(r, ip, "totp_invalid", now)
+		s.failRateLimitKey(r, ip, "login_denied", "totp_invalid", now)
 		s.renderLoginTOTP(w, challenge, "验证码或备用恢复码无效，请重试")
 		return
 	}
 	if errors.Is(err, errTOTPNotEnabled) {
 		delete(s.pendingLogins, challenge)
-		s.failLogin(r, ip, "credentials_changed", now)
+		s.failRateLimitKey(r, ip, "login_denied", "credentials_changed", now)
 		s.renderLogin(w, "请重新登录")
 		return
 	}
@@ -532,7 +550,9 @@ func (s *Server) completeLogin(w http.ResponseWriter, r *http.Request, next, met
 
 const loginFailureWindow = 15 * time.Minute
 
-func (s *Server) rateLimitLogin(w http.ResponseWriter, r *http.Request, ip string, now time.Time) bool {
+const maxLoginFailureKeys = 4096
+
+func (s *Server) rateLimitKey(w http.ResponseWriter, r *http.Request, key, event string, now time.Time) bool {
 	cutoff := now.Add(-loginFailureWindow)
 	if !now.Before(s.loginSweepAt) {
 		for address, failures := range s.loginFailures {
@@ -542,28 +562,39 @@ func (s *Server) rateLimitLogin(w http.ResponseWriter, r *http.Request, ip strin
 		}
 		s.loginSweepAt = now.Add(loginFailureWindow)
 	}
-	failures := s.loginFailures[ip]
+	if _, found := s.loginFailures[key]; !found && len(s.loginFailures) >= maxLoginFailureKeys {
+		oldestKey := ""
+		var oldestFailure time.Time
+		for address, failures := range s.loginFailures {
+			lastFailure := failures[len(failures)-1]
+			if oldestKey == "" || lastFailure.Before(oldestFailure) {
+				oldestKey, oldestFailure = address, lastFailure
+			}
+		}
+		delete(s.loginFailures, oldestKey)
+	}
+	failures := s.loginFailures[key]
 	for len(failures) > 0 && !failures[0].After(cutoff) {
 		failures = failures[1:]
 	}
 	if len(failures) == 0 {
-		delete(s.loginFailures, ip)
+		delete(s.loginFailures, key)
 	}
 	if len(failures) > 0 {
-		s.loginFailures[ip] = failures
+		s.loginFailures[key] = failures
 	}
 	if len(failures) < 8 {
 		return false
 	}
-	s.auditSecurity(r, "login_denied", "", "rate_limited", false)
+	s.auditSecurity(r, event, "", "rate_limited", false)
 	w.Header().Set("Retry-After", strconv.Itoa(int(failures[0].Add(loginFailureWindow).Sub(now)/time.Second)+1))
 	http.Error(w, "登录失败次数过多，请稍后再试", http.StatusTooManyRequests)
 	return true
 }
 
-func (s *Server) failLogin(r *http.Request, ip, reason string, now time.Time) {
-	s.loginFailures[ip] = append(s.loginFailures[ip], now)
-	s.auditSecurity(r, "login_denied", "", reason, false)
+func (s *Server) failRateLimitKey(r *http.Request, key, event, reason string, now time.Time) {
+	s.loginFailures[key] = append(s.loginFailures[key], now)
+	s.auditSecurity(r, event, "", reason, false)
 }
 
 func (s *Server) renderLoginTOTP(w http.ResponseWriter, challenge, message string) {

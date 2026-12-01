@@ -44,6 +44,19 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	now, ip := s.now(), clientIP(r)
+	key := "enroll:" + ip
+	s.loginMu.Lock()
+	limited := s.rateLimitKey(w, r, key, "enroll_denied", now)
+	s.loginMu.Unlock()
+	if limited {
+		return
+	}
+	recordEnrollFailure := func(reason string) {
+		s.loginMu.Lock()
+		s.failRateLimitKey(r, key, "enroll_denied", reason, s.now())
+		s.loginMu.Unlock()
+	}
 	var request enrollRequest
 	if err := decodeJSON(w, r, &request, 1<<20); err != nil {
 		http.Error(w, "invalid enrollment request", http.StatusBadRequest)
@@ -76,15 +89,22 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 	authorizations := r.Header.Values("Authorization")
 	if len(authorizations) != 1 || !strings.HasPrefix(authorizations[0], "Bearer bpenroll1.") {
+		reason := "authorization_invalid"
+		if len(authorizations) == 0 {
+			reason = "authorization_missing"
+		}
+		recordEnrollFailure(reason)
 		http.Error(w, "enrollment token required", http.StatusUnauthorized)
 		return
 	}
 	token := strings.TrimPrefix(authorizations[0], "Bearer ")
 	if len(token) <= len("bpenroll1.") {
+		recordEnrollFailure("token_rejected")
 		http.Error(w, "enrollment token rejected", http.StatusUnauthorized)
 		return
 	}
 	if err := s.store.ConsumeEnrollToken(token, s.now().Unix()); err != nil {
+		recordEnrollFailure("token_rejected")
 		http.Error(w, "enrollment token rejected", http.StatusUnauthorized)
 		return
 	}
@@ -93,7 +113,7 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "certificate issue failed", http.StatusInternalServerError)
 		return
 	}
-	capabilities, err = nodeCapabilitiesWithMetadata(capabilities, requestIP(r.RemoteAddr), s.now().AddDate(1, 0, 0).Unix())
+	capabilities, err = nodeCapabilitiesWithMetadata(capabilities, clientIP(r), s.now().AddDate(1, 0, 0).Unix())
 	if err != nil {
 		http.Error(w, "node capabilities encoding failed", http.StatusInternalServerError)
 		return

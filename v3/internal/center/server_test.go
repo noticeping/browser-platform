@@ -8,6 +8,8 @@ import (
 	"crypto/rand"
 	"crypto/sha1"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -1503,6 +1505,114 @@ func TestCenterLoginRateLimitSessionTTLAndAudit(t *testing.T) {
 	ttlTest.server.ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusSeeOther || recorder.Header().Get("Location") != "/login" {
 		t.Fatalf("expired session response = %d %q", recorder.Code, recorder.Header().Get("Location"))
+	}
+}
+
+func TestNodeMTLSHandlerRoutesAndRequiresClientCertificate(t *testing.T) {
+	test := newCenterTest(t)
+	handler := test.server.NodeMTLSHandler()
+	for _, path := range []string{"/login", "/assets/app.css", "/mcp", "/api/v3/enroll"} {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+		if recorder.Code != http.StatusNotFound {
+			t.Errorf("NodeMTLSHandler(%q) status = %d", path, recorder.Code)
+		}
+	}
+
+	serverTLS, err := test.server.NodeTLSConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mtlsServer := httptest.NewUnstartedServer(handler)
+	mtlsServer.TLS = serverTLS
+	mtlsServer.StartTLS()
+	defer mtlsServer.Close()
+
+	roots := x509.NewCertPool()
+	roots.AddCert(test.server.ca.certificate)
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots, ServerName: "bp-center"}}}
+	defer client.CloseIdleConnections()
+	resp, err := client.Get(mtlsServer.URL + "/api/v3/recovery-dek")
+	if err == nil {
+		resp.Body.Close()
+		t.Fatalf("mTLS request without a client certificate succeeded with HTTP %d", resp.StatusCode)
+	}
+}
+
+func TestClientIPUsesForwardedHeadersOnlyForLoopbackProxy(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.RemoteAddr = "127.0.0.1:1234"
+	request.Header.Set("X-Forwarded-For", "203.0.113.10, invalid, 198.51.100.20")
+	request.Header.Set("X-Real-IP", "192.0.2.8")
+	if got := clientIP(request); got != "198.51.100.20" {
+		t.Fatalf("clientIP(loopback proxy) = %q", got)
+	}
+
+	request.RemoteAddr = "203.0.113.44:1234"
+	if got := clientIP(request); got != "203.0.113.44" {
+		t.Fatalf("clientIP(non-loopback source) = %q", got)
+	}
+}
+
+func TestEnrollRateLimitUsesForwardedClientIP(t *testing.T) {
+	test := newCenterTest(t)
+	body, err := json.Marshal(enrollRequest{NodeID: "node-rate-limit", SigPubkey: hex.EncodeToString(bytes.Repeat([]byte{9}, 32))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	postEnroll := func(forwardedIP string) *http.Response {
+		request, err := http.NewRequest(http.MethodPost, test.http.URL+"/api/v3/enroll", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("X-Forwarded-For", forwardedIP)
+		response, err := test.client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response
+	}
+	for attempt := 0; attempt < 8; attempt++ {
+		response := postEnroll("198.51.100.31")
+		response.Body.Close()
+		if response.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("enrollment failure %d status = %d", attempt+1, response.StatusCode)
+		}
+	}
+	blocked := postEnroll("198.51.100.31")
+	blocked.Body.Close()
+	if blocked.StatusCode != http.StatusTooManyRequests || blocked.Header.Get("Retry-After") == "" {
+		t.Fatalf("ninth enrollment status/retry = %d/%q", blocked.StatusCode, blocked.Header.Get("Retry-After"))
+	}
+	otherIP := postEnroll("198.51.100.32")
+	otherIP.Body.Close()
+	if otherIP.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("other forwarded IP enrollment status = %d", otherIP.StatusCode)
+	}
+}
+
+func TestLoginFailureBucketsStayBounded(t *testing.T) {
+	test := newCenterTest(t)
+	now := test.now
+	test.server.loginSweepAt = now.Add(time.Hour)
+	for index := 0; index < maxLoginFailureKeys; index++ {
+		key := fmt.Sprintf("ip-%04d", index)
+		test.server.loginFailures[key] = []time.Time{now.Add(time.Duration(index) * time.Second)}
+	}
+	test.server.loginMu.Lock()
+	request := httptest.NewRequest(http.MethodPost, "/api/v3/enroll", nil)
+	recorder := httptest.NewRecorder()
+	if test.server.rateLimitKey(recorder, request, "enroll:new-ip", "enroll_denied", now) {
+		t.Fatal("new bucket was unexpectedly rate limited")
+	}
+	test.server.failRateLimitKey(request, "enroll:new-ip", "enroll_denied", "authorization_missing", now)
+	test.server.loginMu.Unlock()
+	if len(test.server.loginFailures) != maxLoginFailureKeys {
+		t.Fatalf("login failure bucket count = %d", len(test.server.loginFailures))
+	}
+	if _, found := test.server.loginFailures["ip-0000"]; found {
+		t.Fatal("oldest login failure bucket was retained")
 	}
 }
 

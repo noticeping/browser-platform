@@ -191,7 +191,7 @@ func (s *Server) recordMCPAudit(r *http.Request, request centerRPCRequest, token
 	}
 	_ = s.store.AppendMCPAudit(sqlstore.MCPAuditRecord{CreatedAt: s.now().Unix(), SessionID: r.Header.Get("Mcp-Session-Id"),
 		TokenID: tokenID, TokenLabel: tokenLabel, BrowserID: args.BrowserID, Tool: call.Name,
-		ArgsSummary: string(argsJSON), DurationMs: duration.Milliseconds(), RemoteIP: requestIP(r.RemoteAddr),
+		ArgsSummary: string(argsJSON), DurationMs: duration.Milliseconds(), RemoteIP: clientIP(r),
 		OK: ok, ErrorCode: errorCode, Summary: summary})
 }
 

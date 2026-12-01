@@ -84,14 +84,14 @@ func run(args []string, stdout io.Writer) error {
 	}
 	errorLog := osutil.NewRateLimitedErrorLog(os.Stderr, time.Minute, 1024)
 	servers := []*http.Server{{Addr: *listen, Handler: service, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 2 * time.Minute,
-		ErrorLog: errorLog}}
+		MaxHeaderBytes: 64 << 10, ErrorLog: errorLog}}
 	if *mtlsListen != "" {
 		tlsConfig, err := service.NodeTLSConfig()
 		if err != nil {
 			return err
 		}
-		servers = append(servers, &http.Server{Addr: *mtlsListen, Handler: service, TLSConfig: tlsConfig,
-			ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 6 * time.Minute, ErrorLog: errorLog})
+		servers = append(servers, &http.Server{Addr: *mtlsListen, Handler: service.NodeMTLSHandler(), TLSConfig: tlsConfig,
+			ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 6 * time.Minute, MaxHeaderBytes: 64 << 10, ErrorLog: errorLog})
 	}
 	serveErrors := make(chan error, len(servers)+1)
 	shutdownContext, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

@@ -3,6 +3,7 @@ package nodedns
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"net"
 	"net/netip"
 	"reflect"
@@ -494,6 +495,139 @@ func TestLoopbackServerAndGoResolverUDPAndTCP(t *testing.T) {
 	if !reflect.DeepEqual(txt, wantTXT) || udpCalls.Load() == 0 || tcpCalls.Load() == 0 {
 		t.Fatalf("LookupTXT() returned %d values, UDP calls=%d TCP calls=%d", len(txt), udpCalls.Load(), tcpCalls.Load())
 	}
+}
+
+func TestTCPConnectionLimitClosesAdditionalConnections(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracked := &countingTCPListener{Listener: listener}
+	server := NewServer(newConfiguredStore(t, "example.com"))
+	ctx, cancel := context.WithCancel(context.Background())
+	serverErr := make(chan error, 1)
+	go func() { serverErr <- server.serveTCP(ctx, tracked) }()
+	clients := make([]net.Conn, 0, maxTCPConnections+1)
+	defer func() {
+		cancel()
+		listener.Close()
+		for _, client := range clients {
+			client.Close()
+		}
+		if err := <-serverErr; err != nil {
+			t.Errorf("serveTCP() = %v", err)
+		}
+	}()
+
+	for index := 0; index < maxTCPConnections; index++ {
+		client, err := net.DialTimeout("tcp", listener.Addr().String(), time.Second)
+		if err != nil {
+			t.Fatalf("dial TCP client %d: %v", index, err)
+		}
+		clients = append(clients, client)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for tracked.accepted.Load() < maxTCPConnections && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if tracked.accepted.Load() != maxTCPConnections {
+		t.Fatalf("accepted TCP connections = %d", tracked.accepted.Load())
+	}
+	extra, err := net.DialTimeout("tcp", listener.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clients = append(clients, extra)
+	deadline = time.Now().Add(3 * time.Second)
+	for tracked.accepted.Load() < maxTCPConnections+1 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if tracked.accepted.Load() != maxTCPConnections+1 {
+		t.Fatalf("accepted TCP connections after overflow = %d", tracked.accepted.Load())
+	}
+	if err := extra.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var response [1]byte
+	if _, err := extra.Read(response[:]); err == nil {
+		t.Fatal("connection above the TCP limit remained open")
+	}
+}
+
+func TestUDPTransientWriteErrorDoesNotStopServing(t *testing.T) {
+	serverPacketConn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	packetConn := &failFirstWritePacketConn{PacketConn: serverPacketConn}
+	client, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		serverPacketConn.Close()
+		t.Fatal(err)
+	}
+	server := NewServer(newConfiguredStore(t, "example.com"))
+	ctx, cancel := context.WithCancel(context.Background())
+	serverErr := make(chan error, 1)
+	go func() { serverErr <- server.serveUDP(ctx, packetConn) }()
+	defer func() {
+		cancel()
+		serverPacketConn.Close()
+		client.Close()
+		if err := <-serverErr; err != nil {
+			t.Errorf("serveUDP() = %v", err)
+		}
+	}()
+
+	firstQuery := makeQuery(1, 0, "unknown.example.com", 1, 1, false)
+	if _, err := client.WriteTo(firstQuery, serverPacketConn.LocalAddr()); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for packetConn.writes.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if packetConn.writes.Load() != 1 {
+		t.Fatalf("first UDP response write count = %d", packetConn.writes.Load())
+	}
+	if _, err := client.WriteTo(makeQuery(2, 0, "unknown.example.com", 1, 1, false), serverPacketConn.LocalAddr()); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	response := make([]byte, 512)
+	n, _, err := client.ReadFrom(response)
+	if err != nil {
+		t.Fatalf("read response after transient write error: %v", err)
+	}
+	if binary.BigEndian.Uint16(response[:n]) != 2 || packetConn.writes.Load() != 2 {
+		t.Fatalf("UDP response id/write count = %d/%d", binary.BigEndian.Uint16(response[:n]), packetConn.writes.Load())
+	}
+}
+
+type countingTCPListener struct {
+	net.Listener
+	accepted atomic.Int32
+}
+
+func (listener *countingTCPListener) Accept() (net.Conn, error) {
+	connection, err := listener.Listener.Accept()
+	if err == nil {
+		listener.accepted.Add(1)
+	}
+	return connection, err
+}
+
+type failFirstWritePacketConn struct {
+	net.PacketConn
+	writes atomic.Int32
+}
+
+func (conn *failFirstWritePacketConn) WriteTo(packet []byte, address net.Addr) (int, error) {
+	if conn.writes.Add(1) == 1 {
+		return 0, errors.New("transient UDP write error")
+	}
+	return conn.PacketConn.WriteTo(packet, address)
 }
 
 type decodedRR struct {

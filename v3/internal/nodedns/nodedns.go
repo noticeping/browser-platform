@@ -372,6 +372,11 @@ type Server struct {
 	provider Provider
 }
 
+const (
+	maxTCPConnections     = 128
+	maxTCPRequestsPerConn = 32
+)
+
 func NewServer(provider Provider) *Server {
 	return &Server{provider: provider}
 }
@@ -433,7 +438,10 @@ func (s *Server) serveUDP(ctx context.Context, pc net.PacketConn) error {
 			if ctx.Err() != nil {
 				return nil
 			}
-			return err
+			if errors.Is(err, net.ErrClosed) {
+				return err
+			}
+			continue
 		}
 	}
 }
@@ -459,6 +467,11 @@ func (s *Server) serveTCP(ctx context.Context, ln net.Listener) error {
 			return err
 		}
 		connections.Lock()
+		if len(active) >= maxTCPConnections {
+			connections.Unlock()
+			conn.Close()
+			continue
+		}
 		active[conn] = struct{}{}
 		connections.Unlock()
 		handlers.Add(1)
@@ -475,7 +488,7 @@ func (s *Server) serveTCP(ctx context.Context, ln net.Listener) error {
 
 func (s *Server) handleTCPConn(ctx context.Context, conn net.Conn) {
 	var length [2]byte
-	for {
+	for range maxTCPRequestsPerConn {
 		conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 		if _, err := io.ReadFull(conn, length[:]); err != nil {
 			return

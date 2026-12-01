@@ -268,8 +268,14 @@ func TestNodeACMEDNS01ScopedMTLSAndRealDNSLookup(t *testing.T) {
 	if status := postACMEDNS01(t, clients[nodeA.NodeID], mtlsServer.URL, nodeB.NodeID, "present", "bravo.nodes.example.com", value); status != http.StatusUnauthorized {
 		t.Fatalf("mismatched certificate status = %d", status)
 	}
-	if status := postACMEDNS01(t, clients[""], mtlsServer.URL, nodeA.NodeID, "present", "alpha.nodes.example.com", value); status != http.StatusUnauthorized {
-		t.Fatalf("unauthenticated DNS-01 status = %d", status)
+	unauthBody := `{"action":"present","host":"alpha.nodes.example.com","value":"` + value + `"}`
+	unauthResp, unauthErr := clients[""].Post(mtlsServer.URL+"/api/v3/nodes/"+nodeA.NodeID+"/acme-dns01", "application/json", strings.NewReader(unauthBody))
+	if unauthErr == nil {
+		unauthResp.Body.Close()
+		t.Fatalf("unauthenticated mTLS DNS-01 succeeded with HTTP %d", unauthResp.StatusCode)
+	}
+	if status := postACMEDNS01(t, test.client, test.http.URL, nodeA.NodeID, "present", "alpha.nodes.example.com", value); status != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated HTTP DNS-01 status = %d", status)
 	}
 	if status := postACMEDNS01(t, clients[nodeA.NodeID], mtlsServer.URL, nodeA.NodeID, "cleanup", "alpha.nodes.example.com", value); status != http.StatusNoContent {
 		t.Fatalf("authorized cleanup status = %d", status)

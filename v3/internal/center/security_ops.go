@@ -10,9 +10,11 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"browser-platform/v3/internal/capsule"
@@ -306,10 +308,29 @@ func requestIP(remoteAddr string) string {
 	return remoteAddr
 }
 
+func clientIP(r *http.Request) string {
+	remote := requestIP(r.RemoteAddr)
+	if !remoteIsLoopback(r.RemoteAddr) {
+		return remote
+	}
+	forwarded := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
+	for index := len(forwarded) - 1; index >= 0; index-- {
+		address, err := netip.ParseAddr(strings.TrimSpace(forwarded[index]))
+		if err == nil {
+			return address.String()
+		}
+	}
+	address, err := netip.ParseAddr(strings.TrimSpace(r.Header.Get("X-Real-IP")))
+	if err == nil {
+		return address.String()
+	}
+	return remote
+}
+
 func (s *Server) auditSecurity(r *http.Request, event, method, reason string, ok bool) {
 	record := sqlstore.SecurityAuditRecord{CreatedAt: s.now().Unix(), Event: event, Actor: "admin", Method: method, Reason: reason, OK: ok}
 	if r != nil {
-		record.RemoteIP = requestIP(r.RemoteAddr)
+		record.RemoteIP = clientIP(r)
 		record.UserAgent = r.UserAgent()
 	}
 	if err := s.store.AppendSecurityAudit(record); err != nil {
