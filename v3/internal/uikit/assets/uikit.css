@@ -854,6 +854,7 @@ progress.res-progress.danger::-moz-progress-bar { background: #dc2626; }
 .stack-form input[type="password"],
 .stack-form input[type="number"],
 .stack-form input[type="url"],
+.stack-form input[type="email"],
 .stack-form input[type="search"],
 .stack-form input[type="file"],
 .stack-form select,
@@ -1444,6 +1445,25 @@ body.auth-page {
 }
 .restore-remote-bar strong { display: block; font-size: 13.5px; color: var(--text-primary); }
 .restore-remote-bar p { margin: 2px 0 0; font-size: 12px; color: var(--text-muted); }
+.dns-guide-card {
+  border-radius: var(--radius-md); overflow: hidden;
+  border: 1px solid var(--border-subtle); background: var(--bg-surface);
+}
+.dns-guide-head {
+  padding: 11px 14px; background: var(--bg-surface-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex; flex-direction: column; gap: 2px;
+}
+.dns-guide-head strong { font-size: 13px; font-weight: 650; color: var(--text-primary); }
+.dns-guide-head span { font-size: 12px; color: var(--text-muted); }
+.dns-guide-list { display: flex; flex-direction: column; }
+.dns-guide-row {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  padding: 10px 14px; font-size: 12.5px;
+}
+.dns-guide-row + .dns-guide-row { border-top: 1px solid var(--border-subtle); }
+.dns-guide-val { color: var(--text-primary); font-weight: 600; word-break: break-all; }
+.dns-guide-arrow { color: var(--text-muted); }
 .node-ver-link {
   padding: 0; border: 0; background: transparent; color: var(--accent-text);
   font-size: 11.5px; font-weight: 620; cursor: pointer; text-decoration: underline dotted;
@@ -1525,7 +1545,8 @@ body.auth-page {
   .restore-item-selects { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; width: 100%; }
   .restore-item-selects select { width: 100%; min-width: 0; height: 38px; font-size: 13px; }
   .restore-item-form > button { width: 100%; justify-content: center; min-height: 38px; }
-  .restore-item-controls:not(:has(.restore-item-delete)) .restore-item-form > button { grid-column: 1 / -1; }
+  .restore-item-controls:not(:has(.restore-item-delete)) .restore-item-form > button,
+  .restore-item-controls:not(:has(.restore-item-delete)) > a { grid-column: 1 / -1; width: 100%; justify-content: center; min-height: 38px; }
   .restore-item-delete { width: auto; }
   .restore-item-delete button { min-height: 38px; padding: 0 14px; white-space: nowrap; }
   .restore-remote-bar { flex-direction: column; align-items: stretch; }

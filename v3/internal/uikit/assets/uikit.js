@@ -223,6 +223,29 @@
     sync();
   });
 
+  // 2b2. Node Direct Mode Switcher ([data-node-direct-mode] + [data-node-direct-panel]) & Quick Fill
+  document.querySelectorAll('[data-node-direct-mode]').forEach(sel => {
+    const scope = sel.closest('form') || document;
+    const panels = [...scope.querySelectorAll('[data-node-direct-panel]')];
+    const sync = () => {
+      const mode = sel.value;
+      panels.forEach(panel => {
+        const targets = (panel.dataset.nodeDirectPanel || '').split(',').map(s => s.trim());
+        panel.hidden = !targets.includes(mode);
+      });
+    };
+    sel.addEventListener('change', sync);
+    sync();
+  });
+  document.addEventListener('click', ev => {
+    const btn = ev.target?.closest?.('[data-fill-target]');
+    if (!btn) return;
+    const input = document.getElementById(btn.dataset.fillTarget || '');
+    if (!input) return;
+    input.value = btn.dataset.fillValue || '';
+    input.focus();
+  });
+
   // 2c. Confirm Prompt on Sensitive Forms ([data-confirm])
   document.addEventListener('submit', ev => {
     const form = ev.target;

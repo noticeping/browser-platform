@@ -31,6 +31,12 @@
    - 无论单机还是多机集群，均按统一架构分别运行 `bp-center`（唯一控制台）与 `bp-node`（无头执行节点）；单机部署（Docker / 原生 Root / 原生非 Root）直接在同机运行两者并经回环端口接入（如 `127.0.0.1:29900`）。
    - 全集群默认仅需为 `bp-center` 配置唯一 HTTPS 域名，边缘节点无需域名与公网 Web 端口即可经主动 `mTLS (:29900)` 反向通道由中心统一转发看屏；`bp-node serve` 默认仅绑定本机回环 `127.0.0.1:17980`（仅处理 `/view/center-handoff` 与 `/view/<id>/*`，单节点单端口单域名复用给全部浏览器实例），也支持 `--listen ""` 彻底关闭入站监听。
    - 若跨洲远端节点需更低桌面延迟，在宿主机配置 HTTPS 反代指向 `127.0.0.1:17980` 并在中心「节点管理 → 配置」保存该直连域名即可：中心经反向 `mTLS` 实时推送 `DirectOrigin` 并由心跳兜底收敛，**无需重启 `bp-node` 也不中断运行中浏览器**（清空域名即立即热回退至中心转发）。
+5. **自建受管节点直连 DNS 与双模式 HTTPS（替代第三方 `sslip.io`）**：
+   - **一次性子域委派**：主域继续留在 Cloudflare（原有网站/邮箱/代理零影响），仅添加 `A`（如 `ns1.example.com` → 中心公网 IP，灰云 DNS only）与 `NS`（如 `n.example.com` → `ns1.example.com`）两条记录；`bp-center` 追加 `--dns-listen :53`（systemd 加 `AmbientCapabilities=CAP_NET_BIND_SERVICE`）并放行公网 `UDP/TCP 53`，在 **管理员设置 → 直连 DNS** 开启委派区即可。
+   - **单节点三模式并存（`/nodes → 配置`）**：
+     - `手动直连域名 / 仅中心转发`：沿用自定义域名或纯中心转发；
+     - `受管 DNS + 节点 Caddy 反代 (443)`：中心自动分配默认 `n-<节点ID前8位>.<zone>`（支持可选自定义前缀，同机回环/NAT 节点可填公网 IP 覆写），直接复制弹窗给出的 3 行 Caddyfile 片段即可共享 443；
+     - `受管 DNS + 节点内置自动 HTTPS (DNS-01)`：节点显式增加 `--tls-listen :28443` 并放行该 TCP 端口（零冲突保留现有 `17980` 与节点 Caddy）；`bp-node` 经 mTLS 限权接口 `POST /api/v3/nodes/<id>/acme-dns01` 自动申请并热加载 Let's Encrypt 证书，私钥 `0600` 存于 `<dir>/acme/` 永不外泄，到期前 30 天自动热续期。
 
 ---
 

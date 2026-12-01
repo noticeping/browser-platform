@@ -1126,8 +1126,9 @@
       </div>
     </div>
     <div class="panel-heading-actions">
+      <a class="button btn-quiet btn-sm" href="/settings?tab=dns">{{icon "proxy"}}直连 DNS</a>
       <form method="post" action="/settings/system/check" style="margin:0">
-        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
         <input type="hidden" name="return" value="/nodes">
         <button type="submit" class="btn-quiet btn-sm">{{icon "refresh"}}检查版本</button>
       </form>
@@ -1179,8 +1180,14 @@
               <div id="contact-{{.ID}}" class="node-contact-popover" role="tooltip" popover>{{.ContactDetails}}</div>
               <span class="status-sub{{if eq .CertStatusTone "danger"}} danger{{else if eq .CertStatusTone "warning"}} warn{{end}}" title="{{if .CertNotAfterText}}到期 {{.CertNotAfterText}} · {{end}}序列号 {{.CertSerial}}">
                 <span class="inline-dot {{if eq .CertStatusTone "danger"}}danger{{else if eq .CertStatusTone "warning"}}warn{{else}}online{{end}}" aria-hidden="true"></span>
-                <span>证书 {{.CertStatusText}}</span>
+                <span>mTLS {{.CertStatusText}}</span>
               </span>
+              {{if and (eq .DirectMode "managed_builtin") .ManagedFQDN}}
+              <span class="status-sub{{if eq .TLSCertState "error"}} danger{{else if or (not .TLSListenAddr) (ne .TLSCertState "ready")}} warn{{end}}" title="{{.ManagedFQDN}}{{if .TLSCertError}} · {{.TLSCertError}}{{end}}">
+                <span class="inline-dot {{if eq .TLSCertState "error"}}danger{{else if eq .TLSCertState "ready"}}online{{else}}warn{{end}}" aria-hidden="true"></span>
+                <span>{{if not .TLSListenAddr}}内置 HTTPS 未启监听{{else if eq .TLSCertState "ready"}}HTTPS 就绪{{if .TLSCertNotAfterText}} ({{.TLSCertNotAfterText}}){{end}}{{else if eq .TLSCertState "issuing"}}HTTPS 签发中…{{else if eq .TLSCertState "error"}}HTTPS 签发异常{{else}}HTTPS 等待签发{{end}}</span>
+              </span>
+              {{end}}
             </div>
           </td>
           <td>
@@ -1241,17 +1248,93 @@
                   <button type="button" class="btn-quiet btn-sm" data-modal-close>关闭</button>
                 </div>
                 <div class="modal-body stack-form">
-                  <label>节点名称<input type="text" name="node_name" value="{{.Name}}" maxlength="64" required></label>
-                  <label>节点心跳间隔覆写（秒 · 留空或 0 表示跟随全局默认 {{.GlobalHeartbeatSeconds}}s，支持 10–300）
-                    <input type="number" name="heartbeat_interval_seconds" min="0" max="300" value="{{if gt .HeartbeatIntervalSeconds 0}}{{.HeartbeatIntervalSeconds}}{{end}}" placeholder="留空跟随全局（当前生效 {{.EffectiveHeartbeatSeconds}}s）">
+                  <div class="form-two-col">
+                    <label>节点名称<input type="text" name="node_name" value="{{.Name}}" maxlength="64" required></label>
+                    <label>心跳间隔覆写（秒 · 留空跟随全局 {{.GlobalHeartbeatSeconds}}s）
+                      <input type="number" name="heartbeat_interval_seconds" min="0" max="300" value="{{if gt .HeartbeatIntervalSeconds 0}}{{.HeartbeatIntervalSeconds}}{{end}}" placeholder="留空跟随（当前 {{.EffectiveHeartbeatSeconds}}s）">
+                    </label>
+                  </div>
+                  <label>节点直连看屏方式
+                    <select name="direct_mode" data-node-direct-mode>
+                      <option value="manual" {{if or (eq .DirectMode "") (eq .DirectMode "manual")}}selected{{end}}>手动直连域名 / 仅中心转发</option>
+                      <option value="managed_caddy" {{if eq .DirectMode "managed_caddy"}}selected{{end}}{{if not $.NodeDNS.Enabled}} disabled{{end}}>受管 DNS + 节点 Caddy 反代 (443){{if not $.NodeDNS.Enabled}}（需先启用直连 DNS）{{end}}</option>
+                      <option value="managed_builtin" {{if eq .DirectMode "managed_builtin"}}selected{{end}}{{if not $.NodeDNS.Enabled}} disabled{{end}}>受管 DNS + 节点内置自动 HTTPS (DNS-01){{if not $.NodeDNS.Enabled}}（需先启用直连 DNS）{{end}}</option>
+                    </select>
                   </label>
-                  <label>可选节点独立直连域名（留空则仅使用中心转发）
-                    <input type="url" name="direct_origin" value="{{.DirectOrigin}}" placeholder="例如：https://node01.example.com">
-                  </label>
-                  <p class="field-help">保存后立即经反向 mTLS 通道热同步至在线节点（免重启 <code>bp-node</code>，不中断运行中浏览器；离线节点重连心跳自动补齐）。宿主机反代指向本机 <code>17980</code> 端口后，中心签发 45 秒一次性 Ed25519 票据免密直连看屏。</p>
+                  {{if not $.NodeDNS.Enabled}}
+                  <p class="field-help">如需零手工 DNS 自动分配节点域名或免 Caddy 自动 HTTPS，请先前往 <a href="/settings?tab=dns" style="font-weight:600">管理员设置 → 直连 DNS</a> 启用委派子域。</p>
+                  {{end}}
+
+                  <div class="stack-form" data-node-direct-panel="manual"{{if and (ne .DirectMode "") (ne .DirectMode "manual")}} hidden{{end}}>
+                    <label>可选节点独立直连域名（留空则仅使用中心转发）
+                      <input type="url" name="direct_origin" value="{{if or (eq .DirectMode "") (eq .DirectMode "manual")}}{{.DirectOrigin}}{{end}}" placeholder="例如：https://node01.example.com">
+                    </label>
+                    <p class="field-help">保存后经反向 mTLS 热同步至节点（免重启 <code>bp-node</code>）；宿主机反代指向本机 <code>17980</code> 后，中心签发 45 秒一次性 Ed25519 票据免密直连看屏。</p>
+                  </div>
+
+                  <div class="stack-form" data-node-direct-panel="managed_caddy,managed_builtin"{{if and (ne .DirectMode "managed_caddy") (ne .DirectMode "managed_builtin")}} hidden{{end}}>
+                    <div class="form-two-col">
+                      <label>子域前缀（留空默认 <code class="mono">{{.DefaultDNSLabel}}</code>）
+                        <input type="text" name="dns_label" value="{{.DNSLabel}}" placeholder="{{.DefaultDNSLabel}}" autocomplete="off">
+                        <span class="field-help">仅限小写字母、数字和短横线；默认前缀不随节点改名失效，且 CT 日志不暴露节点名。</span>
+                      </label>
+                      <div data-node-direct-panel="managed_builtin"{{if ne .DirectMode "managed_builtin"}} hidden{{end}}>
+                        <label>内置 HTTPS 端口（默认 28443）
+                          <input type="number" name="tls_port" min="443" max="65535" value="{{if gt .TLSPort 0}}{{.TLSPort}}{{else}}28443{{end}}" placeholder="28443">
+                          <span class="field-help">填 <code>443</code> 或 <code>1024–65535</code>，需与节点启动参数 <code>--tls-listen</code> 端口一致。</span>
+                        </label>
+                      </div>
+                    </div>
+                    <div class="form-two-col">
+                      <label>公网 IPv4 覆写（同机回环/NAT 节点必填）
+                        <input type="text" name="public_ipv4" value="{{.PublicIPv4}}" placeholder="留空自动取心跳公网 IP{{if .RemoteIP}}（当前 {{.RemoteIP}}）{{end}}">
+                      </label>
+                      <label>公网 IPv6 覆写（可选）
+                        <input type="text" name="public_ipv6" value="{{.PublicIPv6}}" placeholder="留空不发布 AAAA">
+                      </label>
+                    </div>
+                    {{if .ManagedFQDN}}
+                    <div class="restore-meta-bar">
+                      <div class="restore-meta-path">
+                        <span>分配域名</span>
+                        <code class="mono">{{.ManagedFQDN}}</code>
+                        <button type="button" class="id-hover-badge" data-copy-text="{{.ManagedFQDN}}" title="复制节点域名">复制</button>
+                      </div>
+                      <span class="restore-meta-note">{{if or .ResolvedIPv4 .ResolvedIPv6}}解析：{{if .ResolvedIPv4}}{{.ResolvedIPv4}}{{end}}{{if and .ResolvedIPv4 .ResolvedIPv6}} / {{end}}{{if .ResolvedIPv6}}{{.ResolvedIPv6}}{{end}}{{else}}未发布（需公网 IP）{{end}}</span>
+                    </div>
+                    {{end}}
+                    <div class="stack-form" data-node-direct-panel="managed_caddy"{{if ne .DirectMode "managed_caddy"}} hidden{{end}}>
+                      <div class="sys-cmd-card">
+                        <div class="sys-cmd-head">
+                          <div class="sys-cmd-title">
+                            <strong>节点 Caddy 反代参考配置（共享 443）</strong>
+                            <span>将下方片段加入该节点宿主机 Caddyfile 并 reload，即可使用标准 443 端口直连</span>
+                          </div>
+                          <button type="button" class="btn-quiet btn-sm" data-copy-text="{{if .ManagedFQDN}}{{.ManagedFQDN}}{{else}}{{if .DNSLabel}}{{.DNSLabel}}{{else}}{{.DefaultDNSLabel}}{{end}}.{{$.NodeDNS.Zone}}{{end}} {
+    reverse_proxy 127.0.0.1:17980
+}">复制片段</button>
+                        </div>
+                        <pre class="sys-cmd-body"><code>{{if .ManagedFQDN}}{{.ManagedFQDN}}{{else}}{{if .DNSLabel}}{{.DNSLabel}}{{else}}{{.DefaultDNSLabel}}{{end}}.{{$.NodeDNS.Zone}}{{end}} {
+    reverse_proxy 127.0.0.1:17980
+}</code></pre>
+                      </div>
+                    </div>
+                    <div class="stack-form" data-node-direct-panel="managed_builtin"{{if ne .DirectMode "managed_builtin"}} hidden{{end}}>
+                      {{if not .TLSListenAddr}}
+                      <div class="notice warning">该节点尚未启用内置 HTTPS 监听。请在节点启动参数追加 <code>--tls-listen :{{if gt .TLSPort 0}}{{.TLSPort}}{{else}}28443{{end}}</code> 并放行对应 TCP 端口（不影响现有 <code>17980</code> 与宿主机 Caddy）。</div>
+                      {{else if eq .TLSCertState "error"}}
+                      <div class="notice danger">内置证书签发失败（监听 <code>{{.TLSListenAddr}}</code>）：{{.TLSCertError}}</div>
+                      {{else if eq .TLSCertState "ready"}}
+                      <div class="notice success">内置 HTTPS 证书已就绪（监听 <code>{{.TLSListenAddr}}</code>，域名 <code>{{.TLSCertHost}}</code>{{if .TLSCertNotAfterText}}，有效至 {{.TLSCertNotAfterText}}{{end}}），将到期前 30 天自动热续期。</div>
+                      {{else}}
+                      <div class="notice">节点已监听 <code>{{.TLSListenAddr}}</code>，保存后将经 mTLS 自动申请 DNS-01 证书并热加载（无需重启 <code>bp-node</code>）。</div>
+                      {{end}}
+                    </div>
+                  </div>
+
                   <label class="check-label">
                     <input type="checkbox" name="prefer_direct" value="1" {{if .PreferDirect}}checked{{end}}>
-                    <span>点击主列表「打开」时默认优先走此节点直连域名（不勾选则默认走中心转发，「更多 ⋯」菜单中仍可随时切换）</span>
+                    <span>点击主列表「打开」时默认优先走此节点直连（不勾选则默认走中心转发，「更多 ⋯」菜单仍可随时切换）</span>
                   </label>
                 </div>
                 <div class="modal-footer">
@@ -3026,6 +3109,7 @@
   <button type="button" class="section-tab" data-tab-target="credentials" role="tab" aria-selected="false">凭据服务</button>
   <button type="button" class="section-tab" data-tab-target="security" role="tab" aria-selected="false">安全与审计</button>
   <button type="button" class="section-tab" data-tab-target="backup" role="tab" aria-selected="false">备份与灾备</button>
+  <button type="button" class="section-tab" data-tab-target="dns" role="tab" aria-selected="false">直连 DNS</button>
   <button type="button" class="section-tab" data-tab-target="password" role="tab" aria-selected="false">密码与主口令</button>
   <button type="button" class="section-tab" data-tab-target="appearance" role="tab" aria-selected="false">界面外观</button>
   <button type="button" class="section-tab" data-tab-target="system" role="tab" aria-selected="false">系统与更新{{if .CenterUpdateAvailable}} <span class="badge warning" style="margin-left:4px">新版</span>{{end}}</button>
@@ -3665,6 +3749,179 @@
           <div class="form-actions"><button type="submit" class="btn-primary">{{icon "upload"}}上传并恢复到节点</button></div>
         </form>
       </div>
+    </div>
+  </div>
+</section>
+
+<section class="panel tab-pane" data-tab-pane="admin-settings" data-pane-name="dns" hidden>
+  <div class="panel-tabs">
+    <div class="panel-tab-list" data-tab-group="admin-dns-tabs" data-tab-param="subtab" role="tablist">
+      <button type="button" class="panel-tab active" data-tab-target="config" role="tab" aria-selected="true">{{icon "proxy"}}权威 DNS 配置</button>
+      <button type="button" class="panel-tab" data-tab-target="records" role="tab" aria-selected="false">{{icon "node"}}节点解析清单 ({{len .NodeDNSRecords}})</button>
+    </div>
+    <span class="badge {{if and .NodeDNS.Enabled .DNSListenAddr}}success{{else if .NodeDNS.Enabled}}warning{{end}}">{{if and .NodeDNS.Enabled .DNSListenAddr}}监听 {{.DNSListenAddr}}{{else if .NodeDNS.Enabled}}已配置 · 未启监听{{else}}未启用{{end}}</span>
+  </div>
+
+  <div class="tab-pane" data-tab-pane="admin-dns-tabs" data-pane-name="config">
+    <div class="panel-body stack-form">
+      <div class="sys-hero">
+        <div class="sys-hero-main">
+          <span class="sys-hero-icon">{{icon "proxy"}}</span>
+          <div class="sys-hero-body">
+            <span class="sys-hero-kicker">自建受管节点权威 DNS（内嵌 Provider · 预留统一中心 DNS 发布边界）</span>
+            <div class="sys-ver-row">
+              <span class="sys-ver-big mono">{{if .NodeDNS.Enabled}}{{.NodeDNS.Zone}}{{else}}未启用托管直连 DNS{{end}}</span>
+              {{if and .NodeDNS.Enabled .DNSListenAddr}}
+              <span class="badge success"><span class="badge-dot"></span>UDP/TCP 权威服务运行中</span>
+              {{else if .NodeDNS.Enabled}}
+              <span class="badge warning">需传 --dns-listen 启动监听</span>
+              {{else}}
+              <span class="badge">当前关闭</span>
+              {{end}}
+            </div>
+            <p class="sys-hero-sub">仅对已注册节点返回公网 <code>A/AAAA</code> 与单节点限权 <code>_acme-challenge TXT</code>；非委派区查询一律 <code>REFUSED</code>，严格拒绝私网与回环地址，同时兼容节点 Caddy 443 反代与 <code>bp-node</code> 内置高位端口自动 HTTPS。</p>
+          </div>
+        </div>
+        <div class="sys-hero-actions">
+          <a class="button btn-quiet btn-sm" href="/nodes">前往节点管理配置模式 →</a>
+        </div>
+      </div>
+
+      {{if and .NodeDNS.Enabled (not .DNSListenAddr)}}
+      <div class="notice warning">托管 DNS 已启用，但当前 <code>bp-center</code> 启动时未传入 <code>--dns-listen</code> 参数。请在 <code>bp-center.service</code> 追加 <code>--dns-listen :53</code>（并设置 <code>AmbientCapabilities=CAP_NET_BIND_SERVICE</code>）及放行宿主机公网 <code>UDP/TCP 53</code> 后重启中心生效。</div>
+      {{end}}
+
+      <div class="sys-meta-grid">
+        <div class="sys-meta-item">
+          <span class="sys-meta-label">权威 DNS 监听</span>
+          <span class="sys-meta-val mono">{{if .DNSListenAddr}}{{.DNSListenAddr}}{{else}}未启动{{end}}</span>
+        </div>
+        <div class="sys-meta-item">
+          <span class="sys-meta-label">委派子域 (Zone)</span>
+          <span class="sys-meta-val mono">{{if .NodeDNS.Zone}}{{.NodeDNS.Zone}}{{else}}—{{end}}</span>
+        </div>
+        <div class="sys-meta-item">
+          <span class="sys-meta-label">权威 NS 主机名</span>
+          <span class="sys-meta-val mono">{{if .NodeDNS.NSHost}}{{.NodeDNS.NSHost}}{{else}}—{{end}}</span>
+        </div>
+        <div class="sys-meta-item">
+          <span class="sys-meta-label">受管节点数</span>
+          <span class="sys-meta-val tabular">{{len .NodeDNSRecords}} 台</span>
+        </div>
+      </div>
+
+      <form class="dr-schedule-card stack-form" method="post" action="/settings/dns">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <label class="check-label">
+          <input type="checkbox" name="enabled" value="1" {{if .NodeDNS.Enabled}}checked{{end}}>
+          <span><strong>启用受管节点直连 DNS</strong>（允许在「节点管理」为各节点开启受管子域、Caddy 443 反代或内置 DNS-01 自动 HTTPS）</span>
+        </label>
+        <div class="form-two-col">
+          <label>委派子域 (Zone)
+            <input type="text" name="zone" value="{{.NodeDNS.Zone}}" placeholder="例如：n.example.com" autocomplete="off">
+            <span class="field-help">建议使用短而中性的二级子域（主域仍可继续托管在 Cloudflare，互不影响）。</span>
+          </label>
+          <label>权威 NS 主机名 (NSHost)
+            <input type="text" name="ns_host" value="{{.NodeDNS.NSHost}}" placeholder="例如：ns1.example.com" autocomplete="off">
+            <span class="field-help">需在主域 DNS 中配置指向本中心公网 IP 的 <code>A</code> 记录（Cloudflare 务必关闭代理 / 灰云）。</span>
+          </label>
+        </div>
+        <div class="form-two-col">
+          <label>中心公网 IPv4（可选 · 用于 Cloudflare 引导与域内胶水）
+            <input type="text" name="ns_ipv4" value="{{.NodeDNS.NSIPv4}}" placeholder="例如：203.0.113.10（留空不填）" autocomplete="off">
+          </label>
+          <label>中心公网 IPv6（可选）
+            <input type="text" name="ns_ipv6" value="{{.NodeDNS.NSIPv6}}" placeholder="留空不填" autocomplete="off">
+          </label>
+        </div>
+        <div class="form-two-col">
+          <label>ACME 证书目录 URL（仅节点内置 HTTPS 模式使用）
+            <input type="url" id="dns-acme-directory" name="acme_directory_url" value="{{.NodeDNS.ACMEDirectoryURL}}" placeholder="留空默认 Let's Encrypt 正式环境">
+            <div class="inline-chips" style="margin-top:4px">
+              <button type="button" class="tag-pill" data-fill-target="dns-acme-directory" data-fill-value="">Let's Encrypt 正式</button>
+              <button type="button" class="tag-pill" data-fill-target="dns-acme-directory" data-fill-value="https://acme-staging-v02.api.letsencrypt.org/directory">Let's Encrypt Staging 测试</button>
+            </div>
+          </label>
+          <label>ACME 联系邮箱（可选）
+            <input type="email" name="acme_email" value="{{.NodeDNS.ACMEEmail}}" placeholder="留空即可（Let's Encrypt 不强制要求）" autocomplete="off">
+          </label>
+        </div>
+        <div class="form-actions">
+          <button type="submit" class="btn-primary btn-sm">{{icon "proxy"}}保存直连 DNS 配置</button>
+        </div>
+      </form>
+
+      <div class="dns-guide-card">
+        <div class="dns-guide-head">
+          <strong>Cloudflare / 上游域名商一次性委派记录</strong>
+          <span>仅需添加以下 2 条记录，主域原有网站、邮箱与代理完全不受影响</span>
+        </div>
+        <div class="dns-guide-list">
+          <div class="dns-guide-row">
+            <span class="spec-tag accent">A</span>
+            <code class="mono dns-guide-val">{{if .NodeDNS.NSHost}}{{.NodeDNS.NSHost}}{{else}}ns1.example.com{{end}}</code>
+            <span class="dns-guide-arrow">→</span>
+            <code class="mono dns-guide-val">{{if .NodeDNS.NSIPv4}}{{.NodeDNS.NSIPv4}}{{else}}&lt;中心机公网 IPv4&gt;{{end}}</code>
+            <span class="badge">仅 DNS（灰云）</span>
+          </div>
+          <div class="dns-guide-row">
+            <span class="spec-tag accent">NS</span>
+            <code class="mono dns-guide-val">{{if .NodeDNS.Zone}}{{.NodeDNS.Zone}}{{else}}n.example.com{{end}}</code>
+            <span class="dns-guide-arrow">→</span>
+            <code class="mono dns-guide-val">{{if .NodeDNS.NSHost}}{{.NodeDNS.NSHost}}{{else}}ns1.example.com{{end}}</code>
+            <span class="badge info">子域委派</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="tab-pane" data-tab-pane="admin-dns-tabs" data-pane-name="records" hidden>
+    <div class="panel-body stack-form">
+      {{if .NodeDNSRecords}}
+      <div class="restore-list">
+        {{range .NodeDNSRecords}}
+        <div class="restore-item">
+          <div class="restore-item-info">
+            <div class="restore-item-head">
+              <div class="restore-item-title">
+                <strong class="restore-item-name">{{.NodeName}}</strong>
+                <span class="spec-tag">{{if eq .Mode "managed_builtin"}}内置 HTTPS{{else}}Caddy 443{{end}}</span>
+              </div>
+              {{if and (eq .Mode "managed_builtin") (eq .TLSCertState "ready")}}
+              <span class="badge success"><span class="badge-dot"></span>证书就绪</span>
+              {{else if and (eq .Mode "managed_builtin") (eq .TLSCertState "error")}}
+              <span class="badge danger" title="{{.TLSCertError}}">证书异常</span>
+              {{else if eq .Mode "managed_builtin"}}
+              <span class="badge warning">{{if eq .TLSCertState "issuing"}}签发中…{{else}}待签发{{end}}</span>
+              {{else if or .IPv4 .IPv6}}
+              <span class="badge info">已发布</span>
+              {{else}}
+              <span class="badge warning">缺公网 IP</span>
+              {{end}}
+            </div>
+            <div class="restore-item-meta">
+              <code class="mono">{{.FQDN}}</code>
+              <button type="button" class="id-hover-badge" data-copy-text="{{.FQDN}}" title="复制节点域名">复制</button>
+              {{if .IPv4}}<span class="mono">A: {{.IPv4}}</span>{{end}}
+              {{if .IPv6}}<span class="mono">AAAA: {{.IPv6}}</span>{{end}}
+              {{if and (eq .Mode "managed_builtin") .TLSCertNotAfterText}}<span>有效至 {{.TLSCertNotAfterText}}</span>{{end}}
+              {{if and (not .IPv4) (not .IPv6)}}<span style="color:var(--warning-text)">同机回环/私网 IP 不会发布，请前往节点配置填写公网 IP 覆写</span>{{end}}
+              {{if .TLSCertError}}<span style="color:var(--danger-text)">{{.TLSCertError}}</span>{{end}}
+            </div>
+          </div>
+          <div class="restore-item-controls">
+            <a class="button btn-quiet btn-sm" href="/nodes">编辑节点 →</a>
+          </div>
+        </div>
+        {{end}}
+      </div>
+      {{else}}
+      <div class="empty-state">
+        <strong>暂无使用受管直连 DNS 的节点</strong>
+        <p>启用上方受管直连 DNS 后，可前往 <a href="/nodes" style="font-weight:600">节点管理</a> 点击节点的「配置」，将直连方式切换为「受管 DNS + Caddy 443」或「受管 DNS + 节点内置自动 HTTPS」。</p>
+      </div>
+      {{end}}
     </div>
   </div>
 </section>

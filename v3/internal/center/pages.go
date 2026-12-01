@@ -925,7 +925,8 @@ func (s *Server) renderNodes(w http.ResponseWriter, csrf string, flash centerSes
 		counts[browser.OwnerNodeID]++
 	}
 	latest := s.CachedPlatformRelease()
-	view := NodesPageView{CSRF: csrf, CenterCertAlert: s.CenterCertStatus().Alert, CenterVersion: buildinfo.Short(), LatestRelease: latest}
+	view := NodesPageView{CSRF: csrf, CenterCertAlert: s.CenterCertStatus().Alert, CenterVersion: buildinfo.Short(),
+		LatestRelease: latest, NodeDNS: s.GetNodeDNSConfig(), DNSListenAddr: s.DNSListenAddr()}
 	for _, node := range nodes {
 		summary := s.nodeSummary(node, counts[node.ID])
 		if summary.CertWarning {

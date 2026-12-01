@@ -8,6 +8,7 @@
 2. **无头执行节点（`bp-node`）**：持有本地 `node.db`（SQLite WAL）、`localrelay`、看屏网关与 22 项底层执行能力，不提供独立 Web 管理面板、管理员密码或外部 `/mcp` 接口；默认仅回环监听 `127.0.0.1:17980`（仅处理 `/view/center-handoff` 与 `/view/<id>/*`，其余路径一律 `404`，亦支持 `--listen ""` 关闭入站监听），入网后主动向中心维持双向 `mTLS` 心跳与反向连接池（`offline_autonomous` 实例在中心短时维护时仍可持续本地运行）。
 3. **统一管理中心（`bp-center`）**：持有 `center.db`（SQLite WAL），作为系统唯一的 Web 管理控制台与统一 `/mcp` 入口，经反向 `mTLS` 通道向归属节点下发新建/启停/改配/批量运维/命名快照回滚/多账号轮转/FP5 实时指纹体检/直连域名热同步与删除指令，默认转发远程看屏流并统一注入双悬浮窗（可选配节点直连域名免密换票与免重启同步），同时提供 `owner_epoch` 单写防双开裁决、四步受控跨节点在线搬家、失联节点异地复活、全局 OAuth 2.0 PKCE + `/mcp` 路由、结构化加密代理池（Resin 粘性 + 离线 GeoIP MMDB）及实时 `cred-broker.service` 凭据解析。
 4. **异地归档（`BackupSink`）**：支持节点本地 `capsules/`、中心金库与标准 S3 兼容对象存储（AWS S3 / Cloudflare R2 / MinIO），消除中心与节点同机部署时的单盘损毁风险。
+5. **受管直连 DNS 与可选内置 HTTPS（`v3/internal/nodedns` + `v3/internal/nodetls`）**：纯 Go 标准库权威 DNS 引擎通过正交的 `Provider` / `Publisher` 接口与 `bp-center` 解耦（当前默认内嵌于 `bp-center` 并通过 `--dns-listen` 显式开启，未来可零返工切换为独立统一中心 DNS）；仅对已注册节点发布公网 `A/AAAA`（严格拒绝私网与回环地址）与单节点限权 `_acme-challenge TXT`（经 `POST /api/v3/nodes/<id>/acme-dns01` 双向 mTLS 校验节点身份），支持按节点并存「手动域名 / 受管 DNS + 节点 Caddy 443 反代 / 受管 DNS + `bp-node --tls-listen` 内置 DNS-01 自动 HTTPS」。
 
 > **单点配置归属与最小化下发**：12 国区域与 6 档显示内置模板由代码包 `v3/internal/fptemplates` 提供；自定义模板、加密代理池与 MCP 令牌全部单一收口在 `center.db` 中维护（`node.db` 不再持有本地模板/代理/令牌池表）。中心选用全局代理创建或编辑某实例时，仅将该实例展开后的连接串经 `mTLS` 发往其归属节点（节点离线时以主密钥加密存于 `desired_config_cipher` 待心跳补发），节点上报仅带脱敏代理摘要；导入外部 `.bpbundle` 原样直跑，零目录污染。
 

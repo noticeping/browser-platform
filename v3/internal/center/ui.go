@@ -274,6 +274,8 @@ type NodesPageView struct {
 	CenterVersion   string
 	LatestRelease   selfupdate.ReleaseInfo
 	OutdatedCount   int
+	NodeDNS         NodeDNSConfig
+	DNSListenAddr   string
 	Nodes           []NodeSummaryRow
 }
 
