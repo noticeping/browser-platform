@@ -1,0 +1,442 @@
+package center
+
+import (
+	"browser-platform/v3/internal/sqlstore"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+func parseTokenScopeUI(scopesJSON string, browsers []PresetChoice) (string, string, []TokenBrowserCheck, string, string, []string) {
+	nameByID := make(map[string]string, len(browsers))
+	for _, b := range browsers {
+		nameByID[b.ID] = b.Name
+	}
+	mode, singleID := "all", ""
+	selectedIDs := make(map[string]bool)
+	var tags []string
+	var list []string
+	if json.Unmarshal([]byte(scopesJSON), &list) == nil {
+		for _, item := range list {
+			if item == "*" {
+				mode = "all"
+			}
+			if item != "*" {
+				selectedIDs[item] = true
+			}
+		}
+		if len(selectedIDs) > 0 {
+			mode = "browsers"
+		}
+	}
+	var scope tokenScope
+	if len(list) == 0 && json.Unmarshal([]byte(scopesJSON), &scope) == nil {
+		if scope.Mode != "" {
+			mode = scope.Mode
+		}
+		if scope.BrowserID == "*" {
+			mode = "all"
+		}
+		if scope.BrowserID != "" && scope.BrowserID != "*" {
+			if mode == "all" {
+				mode = "single"
+			}
+			singleID = scope.BrowserID
+			selectedIDs[scope.BrowserID] = true
+		}
+		for _, id := range append(append([]string{}, scope.BrowserIDs...), scope.Browsers...) {
+			if id == "*" {
+				mode = "all"
+			}
+			if id != "*" && id != "" {
+				selectedIDs[id] = true
+			}
+		}
+		if len(scope.Tags) > 0 {
+			mode = "tags"
+			tags = scope.Tags
+		}
+		if mode == "all" && len(selectedIDs) > 0 && scope.Mode == "" {
+			mode = "browsers"
+		}
+	}
+	checks := make([]TokenBrowserCheck, 0, len(browsers))
+	for _, b := range browsers {
+		checks = append(checks, TokenBrowserCheck{ID: b.ID, Name: b.Name, Checked: selectedIDs[b.ID]})
+	}
+	summary := "全部浏览器 (*)"
+	var chips []string
+	if mode == "single" {
+		label := nameByID[singleID]
+		if label == "" {
+			label = singleID
+		}
+		summary = "单实例"
+		chips = []string{label}
+	}
+	if mode == "browsers" {
+		summary = fmt.Sprintf("指定 %d 个浏览器", len(selectedIDs))
+		for id := range selectedIDs {
+			label := nameByID[id]
+			if label == "" {
+				label = id
+			}
+			chips = append(chips, label)
+		}
+		sort.Strings(chips)
+	}
+	if mode == "tags" {
+		summary = "按标签动态匹配"
+		for _, t := range tags {
+			chips = append(chips, "#"+t)
+		}
+	}
+	return mode, singleID, checks, strings.Join(tags, ", "), summary, chips
+}
+
+func buildTokenScopeJSON(mode, singleID string, multiIDs []string, tagsCSV string) (string, error) {
+	switch mode {
+	case "all", "":
+		return `{"mode":"all"}`, nil
+	case "single":
+		id := strings.TrimSpace(singleID)
+		if id == "" || id == "*" {
+			return `{"mode":"all"}`, nil
+		}
+		encoded, err := json.Marshal(tokenScope{Mode: "single", BrowserID: id})
+		return string(encoded), err
+	case "browsers":
+		cleaned := make([]string, 0, len(multiIDs))
+		for _, id := range multiIDs {
+			id = strings.TrimSpace(id)
+			if id != "" {
+				cleaned = append(cleaned, id)
+			}
+		}
+		if len(cleaned) == 0 {
+			return "", errors.New("请至少选择一个授权浏览器")
+		}
+		encoded, err := json.Marshal(tokenScope{Mode: "browsers", BrowserIDs: cleaned})
+		return string(encoded), err
+	case "tags":
+		tags := splitTags(tagsCSV)
+		if len(tags) == 0 {
+			return "", errors.New("请至少填写一个授权标签")
+		}
+		encoded, err := json.Marshal(tokenScope{Mode: "tags", Tags: tags})
+		return string(encoded), err
+	}
+	return "", errors.New("不支持的授权范围模式")
+}
+
+func (s *Server) renderTokens(w http.ResponseWriter, csrf string, flash centerSession) {
+	browsers, allTags := s.browserChoicesAndTags()
+	manualTokens, err := s.store.ListMCPTokensRich()
+	if err != nil {
+		http.Error(w, "MCP token list unavailable", http.StatusInternalServerError)
+		return
+	}
+	oauthGrants, _ := s.store.ListOAuthGrants()
+	endpoint := strings.TrimRight(s.cfg.PanelOrigin, "/") + "/mcp"
+	discovery := strings.TrimRight(s.cfg.PanelOrigin, "/") + "/.well-known/oauth-protected-resource/mcp"
+	view := TokensPageView{
+		CSRF: csrf, MintedToken: flash.MintedToken, MCPEndpoint: endpoint, OAuthDiscoveryURL: discovery,
+		MCPSnippet: `{"url":"` + endpoint + `","headers":{"Authorization":"Bearer bpai1.<token>"}}`,
+		Browsers:   browsers, AllTags: allTags,
+	}
+	nowUnix := s.now().Unix()
+	for _, token := range manualTokens {
+		short := token.TokenHash
+		if len(short) > 12 {
+			short = short[:12]
+		}
+		label := token.Label
+		if label == "" {
+			label = "未命名令牌 (" + short + ")"
+		}
+		mode, singleID, checks, tagsCSV, summary, chips := parseTokenScopeUI(token.Scopes, browsers)
+		expText, expDate := "永久有效", ""
+		if token.ExpiresAt > 0 {
+			t := time.Unix(token.ExpiresAt, 0).UTC()
+			expText = t.Format("2006-01-02 15:04 UTC")
+			expDate = t.Format("2006-01-02")
+		}
+		lastUsed := "从未使用"
+		if token.LastUsedAt > 0 {
+			lastUsed = time.Unix(token.LastUsedAt, 0).UTC().Format("2006-01-02 15:04")
+		}
+		createdText := "—"
+		if token.CreatedAt > 0 {
+			createdText = time.Unix(token.CreatedAt, 0).UTC().Format("2006-01-02 15:04")
+		}
+		status, tone, active := "有效", "success", true
+		if token.RevokedAt > 0 {
+			status, tone, active = "已吊销", "danger", false
+		}
+		if active && token.ExpiresAt > 0 && nowUnix >= token.ExpiresAt {
+			status, tone, active = "已过期", "warning", false
+		}
+		view.Tokens = append(view.Tokens, TokenSummaryRow{
+			Kind: "manual", ID: token.TokenHash, ShortID: short, Label: label, SourceLabel: "手动创建",
+			SecretPlain: token.SecretPlain, ScopeMode: mode, ScopeBrowserID: singleID,
+			ScopeBrowserChecks: checks, ScopeTagsCSV: tagsCSV, ScopeSummary: summary, ScopeChips: chips,
+			AllowCredentialFill: token.AllowCredentialFill, ExpiresDate: expDate, ExpiresText: expText,
+			LastUsedText: lastUsed, CreatedText: createdText, StatusText: status, StatusTone: tone,
+			Revoked: token.RevokedAt > 0, Active: active,
+		})
+	}
+	for _, grant := range oauthGrants {
+		short := grant.GrantID
+		if len(short) > 12 {
+			short = short[:12]
+		}
+		label := grant.ClientName
+		if label == "" {
+			label = "OAuth 客户端 (" + short + ")"
+		}
+		mode, singleID, checks, tagsCSV, summary, chips := parseTokenScopeUI(grant.ScopesJSON, browsers)
+		expText := "永久有效"
+		if grant.ExpiresAt > 0 {
+			expText = time.Unix(grant.ExpiresAt, 0).UTC().Format("2006-01-02 15:04 UTC")
+		}
+		lastUsed := "从未使用"
+		if grant.LastUsedAt > 0 {
+			lastUsed = time.Unix(grant.LastUsedAt, 0).UTC().Format("2006-01-02 15:04")
+		}
+		createdText := "—"
+		if grant.CreatedAt > 0 {
+			createdText = time.Unix(grant.CreatedAt, 0).UTC().Format("2006-01-02 15:04")
+		}
+		status, tone, active := "有效", "success", true
+		if grant.RevokedAt > 0 {
+			status, tone, active = "已吊销", "danger", false
+		}
+		if active && grant.ExpiresAt > 0 && nowUnix >= grant.ExpiresAt {
+			status, tone, active = "已过期", "warning", false
+		}
+		view.Tokens = append(view.Tokens, TokenSummaryRow{
+			Kind: "oauth", ID: grant.GrantID, ShortID: short, Label: label, SourceLabel: "OAuth 2.0",
+			ScopeMode: mode, ScopeBrowserID: singleID, ScopeBrowserChecks: checks, ScopeTagsCSV: tagsCSV,
+			ScopeSummary: summary, ScopeChips: chips, AllowCredentialFill: grant.AllowCredentialFill,
+			ExpiresText: expText, LastUsedText: lastUsed, CreatedText: createdText,
+			StatusText: status, StatusTone: tone, Revoked: grant.RevokedAt > 0, Active: active,
+		})
+	}
+	meta := s.pageMeta(csrf, "tokens", "令牌管理", "统一管理手动 `bpai1.*` 令牌与 OAuth 2.0 PKCE 授权，支持按单实例/多实例/标签动态授权与随时编辑。", "/tokens", flash, nil)
+	if err := RenderTokensPage(w, http.StatusOK, meta, view); err != nil {
+		http.Error(w, "page render failed", http.StatusInternalServerError)
+	}
+}
+
+func (s *Server) renderMCPAudit(w http.ResponseWriter, r *http.Request, csrf string, flash centerSession) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit <= 0 || limit > 500 {
+		limit = 50
+	}
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	if page < 1 {
+		page = 1
+	}
+	filter := sqlstore.MCPAuditFilter{
+		BrowserID: strings.TrimSpace(r.URL.Query().Get("browser_id")),
+		TokenID:   strings.TrimSpace(r.URL.Query().Get("token_id")),
+		Tool:      strings.TrimSpace(r.URL.Query().Get("tool")),
+		Result:    strings.TrimSpace(r.URL.Query().Get("result")),
+		Query:     strings.TrimSpace(r.URL.Query().Get("q")),
+	}
+	total, err := s.store.CountMCPAudits(filter)
+	if err != nil {
+		http.Error(w, "MCP audit count unavailable", http.StatusInternalServerError)
+		return
+	}
+	totalPages := 0
+	if total > 0 {
+		totalPages = (total + limit - 1) / limit
+	}
+	if totalPages > 0 && page > totalPages {
+		page = totalPages
+	}
+	filter.Limit = limit
+	pageFilter := filter
+	pageFilter.Offset = (page - 1) * limit
+	records, err := s.store.ListMCPAudits(pageFilter)
+	if err != nil {
+		http.Error(w, "MCP audit list unavailable", http.StatusInternalServerError)
+		return
+	}
+	summary := MCPAuditSummary{}
+	if total <= limit && page == 1 {
+		summary = SummarizeMCPAudits(records)
+	}
+	if total > limit || page > 1 {
+		allFilter := filter
+		allFilter.Limit = 0
+		allFilter.Offset = 0
+		allRecords, err := s.store.ListMCPAudits(allFilter)
+		if err != nil {
+			http.Error(w, "MCP audit list unavailable", http.StatusInternalServerError)
+			return
+		}
+		summary = SummarizeMCPAudits(allRecords)
+	}
+	browsers, _ := s.browserChoicesAndTags()
+	browserNames := make(map[string]string, len(browsers))
+	for _, b := range browsers {
+		browserNames[b.ID] = b.Name
+	}
+	tokenChoices := make([]PresetChoice, 0)
+	if manual, listErr := s.store.ListMCPTokensRich(); listErr == nil {
+		for _, tok := range manual {
+			lbl := tok.Label
+			if lbl == "" && len(tok.TokenHash) >= 12 {
+				lbl = tok.TokenHash[:12]
+			}
+			tokenChoices = append(tokenChoices, PresetChoice{ID: tok.TokenHash, Name: lbl})
+		}
+	}
+	if grants, listErr := s.store.ListOAuthGrants(); listErr == nil {
+		for _, grant := range grants {
+			tokenChoices = append(tokenChoices, PresetChoice{ID: grant.GrantID, Name: grant.ClientName + " (OAuth)"})
+		}
+	}
+	rows := make([]MCPAuditRowView, 0, len(records))
+	for _, rec := range records {
+		tokLabel := rec.TokenLabel
+		if tokLabel == "" {
+			tokLabel = rec.TokenID
+			if len(tokLabel) > 12 {
+				tokLabel = tokLabel[:12]
+			}
+		}
+		rows = append(rows, MCPAuditRowView{
+			ID: rec.ID, TimeText: time.Unix(rec.CreatedAt, 0).UTC().Format("2006-01-02 15:04:05"),
+			TokenID: rec.TokenID, TokenLabel: tokLabel, BrowserID: rec.BrowserID,
+			BrowserName: browserNames[rec.BrowserID], Tool: rec.Tool, ArgsSummary: rec.ArgsSummary,
+			DurationMs: rec.DurationMs, RemoteIP: rec.RemoteIP, OK: rec.OK,
+			ErrorCode: rec.ErrorCode, Summary: rec.Summary,
+		})
+	}
+	rateText := "—"
+	if summary.Total > 0 {
+		rateText = fmt.Sprintf("%.1f%%", summary.SuccessRate*100)
+	}
+	view := MCPAuditPageView{
+		CSRF: csrf, Summary: summary, SuccessRateText: rateText, Filter: filter,
+		Total: total, Page: page, TotalPages: totalPages,
+		Browsers: browsers, Tokens: tokenChoices, Rows: rows,
+	}
+	if page > 1 {
+		view.FirstURL = mcpAuditPageURL(filter, 1)
+		view.PrevURL = mcpAuditPageURL(filter, page-1)
+	}
+	if page < totalPages {
+		view.NextURL = mcpAuditPageURL(filter, page+1)
+		view.LastURL = mcpAuditPageURL(filter, totalPages)
+	}
+	meta := s.pageMeta(csrf, "audit_mcp", "MCP 调用审计", "追踪所有通过手动令牌或 OAuth 发起的 AI MCP 工具调用、耗时分布与错误码。", "/audit/mcp", flash, nil)
+	if err := RenderMCPAuditPage(w, http.StatusOK, meta, view); err != nil {
+		http.Error(w, "page render failed", http.StatusInternalServerError)
+	}
+}
+
+func mcpAuditPageURL(filter sqlstore.MCPAuditFilter, page int) string {
+	values := make(url.Values)
+	if filter.BrowserID != "" {
+		values.Set("browser_id", filter.BrowserID)
+	}
+	if filter.TokenID != "" {
+		values.Set("token_id", filter.TokenID)
+	}
+	if filter.Tool != "" {
+		values.Set("tool", filter.Tool)
+	}
+	if filter.Result != "" {
+		values.Set("result", filter.Result)
+	}
+	if filter.Query != "" {
+		values.Set("q", filter.Query)
+	}
+	values.Set("limit", strconv.Itoa(filter.Limit))
+	if page > 1 {
+		values.Set("page", strconv.Itoa(page))
+	}
+	return "/audit/mcp?" + values.Encode()
+}
+
+func parseTokenExpiry(mode, dateStr string) (int64, error) {
+	if mode != "date" || strings.TrimSpace(dateStr) == "" {
+		return 0, nil
+	}
+	parsed, err := time.Parse("2006-01-02", strings.TrimSpace(dateStr))
+	if err != nil {
+		return 0, errors.New("过期日期格式须为 YYYY-MM-DD")
+	}
+	return parsed.Add(24*time.Hour - time.Second).Unix(), nil
+}
+
+func (s *Server) mintMCPToken(w http.ResponseWriter, r *http.Request, sessionID string) {
+	suffix, err := randomToken(32)
+	if err != nil {
+		http.Error(w, "token generation failed", http.StatusInternalServerError)
+		return
+	}
+	token := "bpai1." + suffix
+	mode := strings.TrimSpace(r.FormValue("scope_mode"))
+	singleID := strings.TrimSpace(r.FormValue("scope_browser_id"))
+	if mode == "" {
+		mode = "all"
+		if singleID != "" && singleID != "*" {
+			mode = "single"
+		}
+	}
+	scopeJSON, err := buildTokenScopeJSON(mode, singleID, r.Form["scope_browser_ids"], r.FormValue("scope_tags"))
+	if err != nil {
+		s.setFlash(sessionID, "签发令牌失败："+err.Error(), "danger")
+		http.Redirect(w, r, "/tokens", http.StatusSeeOther)
+		return
+	}
+	expiresAt, err := parseTokenExpiry(r.FormValue("expiry_mode"), r.FormValue("expires_date"))
+	if err != nil {
+		s.setFlash(sessionID, "签发令牌失败："+err.Error(), "danger")
+		http.Redirect(w, r, "/tokens", http.StatusSeeOther)
+		return
+	}
+	label := strings.TrimSpace(r.FormValue("label"))
+	allowCred := r.FormValue("allow_credential_fill") == "1" || r.FormValue("allow_credential_fill") == "true"
+	if err := s.store.SaveMCPTokenRich(token, label, scopeJSON, expiresAt, allowCred); err != nil {
+		http.Error(w, "token persistence failed", http.StatusInternalServerError)
+		return
+	}
+	s.setMCPFlash(sessionID, token)
+	http.Redirect(w, r, "/tokens", http.StatusSeeOther)
+}
+
+func (s *Server) editMCPTokenAction(w http.ResponseWriter, r *http.Request, sessionID, tokenHash string) {
+	scopeJSON, err := buildTokenScopeJSON(strings.TrimSpace(r.FormValue("scope_mode")), r.FormValue("scope_browser_id"), r.Form["scope_browser_ids"], r.FormValue("scope_tags"))
+	if err != nil {
+		s.setFlash(sessionID, "更新令牌失败："+err.Error(), "danger")
+		http.Redirect(w, r, "/tokens", http.StatusSeeOther)
+		return
+	}
+	expiresAt, err := parseTokenExpiry(r.FormValue("expiry_mode"), r.FormValue("expires_date"))
+	if err != nil {
+		s.setFlash(sessionID, "更新令牌失败："+err.Error(), "danger")
+		http.Redirect(w, r, "/tokens", http.StatusSeeOther)
+		return
+	}
+	label := strings.TrimSpace(r.FormValue("label"))
+	allowCred := r.FormValue("allow_credential_fill") == "1" || r.FormValue("allow_credential_fill") == "true"
+	if err := s.store.UpdateMCPToken(tokenHash, label, scopeJSON, expiresAt, allowCred); err != nil {
+		s.setFlash(sessionID, "更新令牌失败："+err.Error(), "danger")
+		http.Redirect(w, r, "/tokens", http.StatusSeeOther)
+		return
+	}
+	s.setFlash(sessionID, "MCP 令牌配置已更新", "success")
+	http.Redirect(w, r, "/tokens", http.StatusSeeOther)
+}

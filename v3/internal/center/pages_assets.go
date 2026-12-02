@@ -1,0 +1,323 @@
+package center
+
+import (
+	"browser-platform/v3/internal/fptemplates"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+func (s *Server) renderFingerprints(w http.ResponseWriter, csrf string, flash centerSession) {
+	records, err := s.store.ListGlobalTemplates()
+	if err != nil {
+		http.Error(w, "template list unavailable", http.StatusInternalServerError)
+		return
+	}
+	builtinRegions := fptemplates.BuiltinRegions()
+	customRegions := s.CustomRegions()
+	allRegions := append(append([]fptemplates.RegionTemplate{}, builtinRegions...), customRegions...)
+	builtinDisplays := fptemplates.BuiltinDisplays()
+	customDisplays := s.CustomDisplays()
+	allDisplays := append(append([]fptemplates.DisplayTemplate{}, builtinDisplays...), customDisplays...)
+	regionNames := make(map[string]string, len(allRegions))
+	regionRows := make([]RegionRowView, 0, len(allRegions))
+	for _, item := range builtinRegions {
+		regionNames[item.ID] = item.Name + " (" + item.Timezone + ")"
+		regionRows = append(regionRows, RegionRowView{ID: item.ID, Name: item.Name, Timezone: item.Timezone, LanguagesCSV: strings.Join(item.Languages, ", ")})
+	}
+	for _, item := range customRegions {
+		regionNames[item.ID] = item.Name + " (" + item.Timezone + ")"
+		regionRows = append(regionRows, RegionRowView{ID: item.ID, Name: item.Name, Timezone: item.Timezone, LanguagesCSV: strings.Join(item.Languages, ", "), IsCustom: true})
+	}
+	displayNames := make(map[string]string, len(allDisplays))
+	displayRows := make([]DisplayRowView, 0, len(allDisplays))
+	for _, item := range builtinDisplays {
+		displayNames[item.ID] = item.Name
+		displayRows = append(displayRows, DisplayRowView{ID: item.ID, Name: item.Name, Mode: item.Mode, Width: item.Width, Height: item.Height, DPR: item.DPR})
+	}
+	for _, item := range customDisplays {
+		displayNames[item.ID] = item.Name
+		displayRows = append(displayRows, DisplayRowView{ID: item.ID, Name: item.Name, Mode: item.Mode, Width: item.Width, Height: item.Height, DPR: item.DPR, IsCustom: true})
+	}
+	view := FingerprintsPageView{CSRF: csrf, RegionRows: regionRows, DisplayRows: displayRows, Regions: allRegions, Displays: allDisplays}
+	for _, record := range records {
+		var cfg globalTemplateConfig
+		_ = json.Unmarshal([]byte(record.ConfigJSON), &cfg)
+		osLabel := map[string]string{"windows": "Windows", "macos": "macOS", "linux": "Linux"}[cfg.OSPersona]
+		if osLabel == "" {
+			osLabel = "Windows"
+		}
+		regLabel := regionNames[cfg.RegionID]
+		if regLabel == "" {
+			regLabel = cfg.RegionID
+		}
+		dispLabel := displayNames[cfg.DisplayID]
+		if dispLabel == "" {
+			dispLabel = cfg.DisplayID
+		}
+		view.Templates = append(view.Templates, GlobalTemplateRowView{
+			ID: record.ID, Name: record.Name, RegionName: regLabel, DisplayName: dispLabel,
+			OSPersona: osLabel, UpdatedText: time.Unix(record.UpdatedAt, 0).UTC().Format("2006-01-02 15:04"),
+		})
+	}
+	meta := s.pageMeta(csrf, "fingerprints", "指纹模板", "管理中心全局自定义指纹模板，并新增或维护自定义地区与屏幕规格预设。", "/fingerprints", flash, nil)
+	if err := RenderFingerprintsPage(w, http.StatusOK, meta, view); err != nil {
+		http.Error(w, "page render failed", http.StatusInternalServerError)
+	}
+}
+
+func proxyCountryOptions() []PresetChoice {
+	return []PresetChoice{
+		{ID: "", Name: "不指定 / 自动检测"},
+		{ID: "US", Name: "US · 美国"}, {ID: "GB", Name: "GB · 英国"}, {ID: "DE", Name: "DE · 德国"},
+		{ID: "FR", Name: "FR · 法国"}, {ID: "NL", Name: "NL · 荷兰"}, {ID: "CA", Name: "CA · 加拿大"},
+		{ID: "AU", Name: "AU · 澳大利亚"}, {ID: "JP", Name: "JP · 日本"}, {ID: "SG", Name: "SG · 新加坡"},
+		{ID: "KR", Name: "KR · 韩国"}, {ID: "HK", Name: "HK · 中国香港"}, {ID: "TW", Name: "TW · 中国台湾"},
+		{ID: "BR", Name: "BR · 巴西"}, {ID: "IN", Name: "IN · 印度"}, {ID: "IT", Name: "IT · 意大利"},
+		{ID: "ES", Name: "ES · 西班牙"}, {ID: "SE", Name: "SE · 瑞典"}, {ID: "CH", Name: "CH · 瑞士"},
+	}
+}
+
+func (s *Server) renderProxies(w http.ResponseWriter, csrf string, flash centerSession) {
+	records, err := s.ListStructuredProxies()
+	if err != nil {
+		http.Error(w, "proxy list unavailable", http.StatusInternalServerError)
+		return
+	}
+	nodes, _ := s.store.ListNodes()
+	nodeRows := make([]NodeSummaryRow, 0, len(nodes))
+	for _, n := range nodes {
+		nodeRows = append(nodeRows, s.nodeSummary(n, 0))
+	}
+	geoEnabled, geoSource, geoDefault := s.GeoIPStatus()
+	view := ProxiesPageView{
+		CSRF: csrf, Nodes: nodeRows, GeoIPEnabled: geoEnabled, GeoIPSource: geoSource,
+		GeoIPDefault: geoDefault, CountryOptions: proxyCountryOptions(),
+	}
+	for _, rec := range records {
+		protoLabel := strings.ToUpper(rec.Protocol)
+		authLabel := "无认证"
+		if rec.Auth == "username_password" {
+			authLabel = "用户名/密码"
+		}
+		if rec.Auth == "basic" {
+			authLabel = "Basic 认证"
+		}
+		exitLabel := "动态 IP"
+		if rec.ExitIPMode == "fixed" {
+			exitLabel = "固定 IP"
+		}
+		row := GlobalProxyRowView{
+			ID: rec.ID, Name: rec.Name, Protocol: rec.Protocol, ProtocolLabel: protoLabel,
+			Auth: rec.Auth, AuthLabel: authLabel, Host: rec.Host, Port: rec.Port, Server: rec.Server,
+			Username: rec.Username, HasPassword: rec.HasPassword, ExitIPMode: rec.ExitIPMode,
+			ExitIPModeLabel: exitLabel, ExitCountry: rec.ExitCountry,
+			UsernameSuffixMode: rec.UsernameSuffixMode, IsStickyResin: rec.UsernameSuffixMode == "dot",
+			CAPEM: rec.CAPEM, State: rec.State, IsActive: rec.State != "disabled",
+			UpdatedText:         time.Unix(rec.UpdatedAt, 0).UTC().Format("2006-01-02 15:04"),
+			ReferencingBrowsers: rec.ReferencingBrowsers,
+		}
+		if rec.LatestProbe != nil {
+			row.HasProbe = true
+			row.ProbeOK = rec.LatestProbe.OK
+			row.ProbeLatencyMs = rec.LatestProbe.LatencyMs
+			row.ProbeExitIP = rec.LatestProbe.ExitIP
+			row.ProbeCountry = rec.LatestProbe.DetectedCountry
+			row.ProbeMismatch = rec.LatestProbe.CountryMismatch
+			row.ProbeNodeName = rec.LatestProbe.NodeName
+			if rec.LatestProbe.ObservedAt > 0 {
+				row.ProbeTimeText = time.Unix(rec.LatestProbe.ObservedAt, 0).UTC().Format("01-02 15:04")
+			}
+			row.ProbeError = rec.LatestProbe.Error
+		}
+		view.Proxies = append(view.Proxies, row)
+	}
+	meta := s.pageMeta(csrf, "proxies", "网络代理", "集中管理加密存储的结构化代理池（支持 SOCKS5/HTTP/HTTPS、Resin 粘性账号及多节点实测巡检与 GeoIP 核验）。", "/proxies", flash, nil)
+	if err := RenderProxiesPage(w, http.StatusOK, meta, view); err != nil {
+		http.Error(w, "page render failed", http.StatusInternalServerError)
+	}
+}
+
+func (s *Server) saveGlobalTemplate(w http.ResponseWriter, r *http.Request, sessionID string) {
+	region, regionOK := s.FindRegion(r.FormValue("region_id"))
+	display, displayOK := s.FindDisplay(r.FormValue("display_id"))
+	if strings.TrimSpace(r.FormValue("name")) == "" || !regionOK || !displayOK {
+		s.setFlash(sessionID, "模板名称或预设无效", "danger")
+		http.Redirect(w, r, "/fingerprints", http.StatusSeeOther)
+		return
+	}
+	osPersona := r.FormValue("os_persona")
+	if osPersona != "macos" && osPersona != "linux" {
+		osPersona = "windows"
+	}
+	configJSON, _ := json.Marshal(globalTemplateConfig{RegionID: region.ID, DisplayID: display.ID, OSPersona: osPersona})
+	id, err := randomToken(12)
+	if err != nil {
+		http.Error(w, "template ID generation failed", http.StatusInternalServerError)
+		return
+	}
+	if err := s.store.SaveGlobalTemplate(id, strings.TrimSpace(r.FormValue("name")), string(configJSON)); err != nil {
+		http.Error(w, "template save failed", http.StatusInternalServerError)
+		return
+	}
+	s.setFlash(sessionID, "全局指纹模板已保存", "success")
+	http.Redirect(w, r, "/fingerprints", http.StatusSeeOther)
+}
+
+func (s *Server) saveCustomRegionAction(w http.ResponseWriter, r *http.Request, sessionID string) {
+	region := fptemplates.RegionTemplate{
+		ID:        strings.TrimSpace(r.FormValue("id")),
+		Name:      strings.TrimSpace(r.FormValue("name")),
+		Timezone:  strings.TrimSpace(r.FormValue("timezone")),
+		Languages: splitTags(r.FormValue("languages")),
+	}
+	if err := s.SaveCustomRegion(region); err != nil {
+		s.setFlash(sessionID, "保存自定义地区失败（ID 须为小写字母开头的 2-64 位字母数字横杠，且不能与内置 ID 冲突）："+err.Error(), "danger")
+		http.Redirect(w, r, "/fingerprints?tab=regions", http.StatusSeeOther)
+		return
+	}
+	s.setFlash(sessionID, fmt.Sprintf("自定义地区「%s」已保存，新建或编辑浏览器时可立即选用", region.Name), "success")
+	http.Redirect(w, r, "/fingerprints?tab=regions", http.StatusSeeOther)
+}
+
+func (s *Server) saveCustomDisplayAction(w http.ResponseWriter, r *http.Request, sessionID string) {
+	width, _ := strconv.Atoi(strings.TrimSpace(r.FormValue("width")))
+	height, _ := strconv.Atoi(strings.TrimSpace(r.FormValue("height")))
+	mode := strings.TrimSpace(r.FormValue("mode"))
+	dpr := strings.TrimSpace(r.FormValue("dpr"))
+	if mode == "auto" {
+		dpr = "system"
+	}
+	display := fptemplates.DisplayTemplate{
+		ID:     strings.TrimSpace(r.FormValue("id")),
+		Name:   strings.TrimSpace(r.FormValue("name")),
+		Mode:   mode,
+		Width:  width,
+		Height: height,
+		DPR:    dpr,
+	}
+	if err := s.SaveCustomDisplay(display); err != nil {
+		s.setFlash(sessionID, "保存自定义屏幕失败（宽 640-3840、高 480-2160，自适应模式须为 system，固定模式须为 fixed-1/2/3）："+err.Error(), "danger")
+		http.Redirect(w, r, "/fingerprints?tab=displays", http.StatusSeeOther)
+		return
+	}
+	s.setFlash(sessionID, fmt.Sprintf("自定义屏幕「%s」已保存，新建或编辑浏览器时可立即选用", display.Name), "success")
+	http.Redirect(w, r, "/fingerprints?tab=displays", http.StatusSeeOther)
+}
+
+func (s *Server) saveGlobalProxy(w http.ResponseWriter, r *http.Request, sessionID string) {
+	input := StructuredProxyInput{
+		ID:                 strings.TrimSpace(r.FormValue("id")),
+		Name:               strings.TrimSpace(r.FormValue("name")),
+		Protocol:           strings.ToLower(strings.TrimSpace(r.FormValue("protocol"))),
+		Auth:               strings.TrimSpace(r.FormValue("auth")),
+		Host:               strings.TrimSpace(r.FormValue("host")),
+		Username:           strings.TrimSpace(r.FormValue("username")),
+		Password:           r.FormValue("password"),
+		ExitIPMode:         strings.TrimSpace(r.FormValue("exit_ip_mode")),
+		ExitCountry:        strings.ToUpper(strings.TrimSpace(r.FormValue("exit_country"))),
+		UsernameSuffixMode: strings.TrimSpace(r.FormValue("username_suffix_mode")),
+		CAPEM:              strings.TrimSpace(r.FormValue("ca_pem")),
+		State:              strings.TrimSpace(r.FormValue("state")),
+	}
+	input.Port, _ = strconv.Atoi(strings.TrimSpace(r.FormValue("port")))
+	if rawServer := strings.TrimSpace(r.FormValue("server")); rawServer != "" && input.Host == "" {
+		if parsed, err := url.Parse(rawServer); err == nil && parsed.Hostname() != "" {
+			input.Protocol = strings.ToLower(parsed.Scheme)
+			input.Host = parsed.Hostname()
+			input.Port, _ = strconv.Atoi(parsed.Port())
+		}
+	}
+	if input.Auth == "" {
+		input.Auth = "none"
+		if input.Username != "" || input.Password != "" {
+			input.Auth = "username_password"
+		}
+	}
+	if input.ExitIPMode == "" {
+		input.ExitIPMode = "dynamic"
+	}
+	if input.State == "" {
+		input.State = "active"
+	}
+	if _, err := s.SaveStructuredProxy(input); err != nil {
+		s.setFlash(sessionID, "保存代理失败："+err.Error(), "danger")
+		http.Redirect(w, r, "/proxies", http.StatusSeeOther)
+		return
+	}
+	s.setFlash(sessionID, fmt.Sprintf("全局加密代理「%s」已保存", input.Name), "success")
+	http.Redirect(w, r, "/proxies", http.StatusSeeOther)
+}
+
+func (s *Server) testSingleProxyAction(w http.ResponseWriter, r *http.Request, sessionID, proxyID string) {
+	nodeID := strings.TrimSpace(r.FormValue("node_id"))
+	if nodeID == "" {
+		s.setFlash(sessionID, "请选择执行连通性测通的在线节点", "danger")
+		http.Redirect(w, r, "/proxies", http.StatusSeeOther)
+		return
+	}
+	res, err := s.TestProxyViaNode(r.Context(), proxyID, nodeID)
+	if err != nil {
+		s.setFlash(sessionID, "代理测通请求失败："+err.Error(), "danger")
+		http.Redirect(w, r, "/proxies", http.StatusSeeOther)
+		return
+	}
+	if !res.OK {
+		s.setFlash(sessionID, fmt.Sprintf("代理测通失败（节点 %s）：%s", res.NodeName, res.Error), "danger")
+		http.Redirect(w, r, "/proxies", http.StatusSeeOther)
+		return
+	}
+	detail := fmt.Sprintf("代理测通成功（%d ms", res.LatencyMs)
+	if res.ExitIP != "" {
+		detail += " · 出口 " + res.ExitIP
+	}
+	if res.DetectedCountry != "" {
+		detail += " · " + res.DetectedCountry
+	}
+	detail += "）"
+	tone := "success"
+	if res.CountryMismatch {
+		detail += "（注意：实测国家与声明出口国家不一致）"
+		tone = "warning"
+	}
+	s.setFlash(sessionID, detail, tone)
+	http.Redirect(w, r, "/proxies", http.StatusSeeOther)
+}
+
+func (s *Server) batchTestProxiesAction(w http.ResponseWriter, r *http.Request, sessionID string) {
+	nodeID := strings.TrimSpace(r.FormValue("node_id"))
+	if nodeID == "" {
+		s.setFlash(sessionID, "请先选择用于巡检测通的节点", "danger")
+		http.Redirect(w, r, "/proxies", http.StatusSeeOther)
+		return
+	}
+	var ids []string
+	if r.FormValue("scope") != "all" {
+		ids = r.Form["proxy_ids"]
+	}
+	results, err := s.BatchTestProxiesViaNode(r.Context(), nodeID, ids)
+	if err != nil {
+		s.setFlash(sessionID, "批量巡检失败："+err.Error(), "danger")
+		http.Redirect(w, r, "/proxies", http.StatusSeeOther)
+		return
+	}
+	okCount, failCount := 0, 0
+	for _, item := range results {
+		if item.OK {
+			okCount++
+		}
+		if !item.OK {
+			failCount++
+		}
+	}
+	tone := "success"
+	if failCount > 0 {
+		tone = "warning"
+	}
+	s.setFlash(sessionID, fmt.Sprintf("批量代理巡检完成：共 %d 项，成功 %d 项，失败 %d 项", len(results), okCount, failCount), tone)
+	http.Redirect(w, r, "/proxies", http.StatusSeeOther)
+}
