@@ -5,8 +5,8 @@
 系统收敛为「`bp-center` 唯一 Web 控制台 + `bp-node` 无头执行节点」架构；管理界面基于 `v3/internal/uikit` 设计令牌（`ocean` / `claude` / `emerald` / `twilight` 四套色板 × 浅色/深色模式、服务端零闪烁注入、`⌘K` 快速跳转及桌面/窄屏自适应）：
 
 1. **多节点管理中心（`bp-center`，唯一管理入口）**：
-   - **工作空间**：`浏览器管理`（`/`，展示节点归属、运行态、人机协同徽章、引擎/会话模式、地区/OS/分辨率、代理与内存磁盘占用；支持多选批量启停/清缓存/调标签/换网、行内一键 **`[打开]`**、`?clone=<id>` 克隆与 `⋯` 悬浮菜单；详情页 `/browsers/<id>` 设有「实例概览」「编辑配置」「已登录账号」「指纹与自检」「人机协同」「运行策略」「快照与回滚」「跨机搬家与灾备」8 个标签页） · `节点管理`（`/nodes`，查看实时 `mTLS` 通道、节点版本与部署形态徽章、宿主机内存/磁盘/IP/证书到期、实际可用显示驱动、版本检查（联动按平台去重刷新引擎上游缓存，列表行仅对语义可升版本低调提示 `↑`，兼容同协议更新版与自定义版本不误报）与单节点在线升级/DooD 底座镜像刷新弹窗、引擎管理 `/nodes/<id>/engines` 含「在线一键安装（4 阶段实时进度、SHA-256 校验、跨主版本 FP5 提醒与自定义下载源/代理）/ 手动登记本地目录」双子 Tab、默认中心转发或免重启热同步节点直连域名及独立接入向导 `/nodes/enroll`：3 形态卡片 × 2 驱动分段、宿主机原生显式区分非 Root 单目录与原生 Root 自定义安装/数据目录、支持一键下载 `compose.yaml` 与 `bp-node.service`，高级网络项支持默认中心转发回环监听 / `--listen ""` 纯零端口 / 预配直连三档切换）；
-   - **配置与安全**：`指纹模板`（`/fingerprints`，自定义全局模板、自定义地区、自定义屏幕 3 标签） · `指纹健康总览`（`/fingerprints/health`，跨节点引擎版本对齐、GeoIP 地区漂移与批量 FP5 体检） · `网络代理`（`/proxies`，结构化 `AES-256-GCM` 代理池、Resin 粘性账号模式、多节点实测巡检、纯 Go 离线 GeoIP MMDB 核验与引用浏览器展示） · `令牌管理`（`/tokens`，统一管理手动 `bpai1.*` 令牌与 OAuth 2.0 PKCE `bpoa1.*` 授权，支持全部/单实例/多选/标签 4 种作用域、到期日与 `allow_credential_fill` 权限开关） · `MCP 调用审计`（`/audit/mcp`，KPI 统计、P95 耗时与失败过滤）；
+   - **工作空间**：`浏览器管理`（`/`，有活跃临时自动化会话时在顶部展示紧凑观测状态条，空闲自动隐藏，支持 `xvnc` 裸看屏与 CSRF 强杀；主目录展示受管实例节点归属、运行态、人机协同徽章、引擎/会话模式、地区/OS/分辨率、代理与内存磁盘占用；支持多选批量启停/清缓存/调标签/换网、行内一键 **`[打开]`**、`?clone=<id>` 克隆与 `⋯` 悬浮菜单；详情页 `/browsers/<id>` 设有「实例概览」「编辑配置」「已登录账号」「指纹与自检」「人机协同」「运行策略」「快照与回滚」「跨机搬家与灾备」8 个标签页） · `节点管理`（`/nodes`，查看实时 `mTLS` 通道、节点版本与部署形态徽章、宿主机内存/磁盘/IP/证书到期、实际可用显示驱动、临时自动化会话并发配额与实时活跃数（编辑弹窗可设 `max_ephemeral_sessions` 0–64，默认 0 保护主力养号节点）、版本检查（联动按平台去重刷新引擎上游缓存，列表行仅对语义可升版本低调提示 `↑`，兼容同协议更新版与自定义版本不误报）与单节点在线升级/DooD 底座镜像刷新弹窗、引擎管理 `/nodes/<id>/engines` 含「在线一键安装（4 阶段实时进度、SHA-256 校验、跨主版本 FP5 提醒与自定义下载源/代理）/ 手动登记本地目录」双子 Tab、默认中心转发或免重启热同步节点直连域名及独立接入向导 `/nodes/enroll`：3 形态卡片 × 2 驱动分段、宿主机原生显式区分非 Root 单目录与原生 Root 自定义安装/数据目录、支持一键下载 `compose.yaml` 与 `bp-node.service`，高级网络项支持默认中心转发回环监听 / `--listen ""` 纯零端口 / 预配直连三档切换）；
+   - **配置与安全**：`指纹模板`（`/fingerprints`，自定义全局模板、自定义地区、自定义屏幕 3 标签） · `指纹健康总览`（`/fingerprints/health`，跨节点引擎版本对齐、GeoIP 地区漂移与批量 FP5 体检） · `网络代理`（`/proxies`，结构化 `AES-256-GCM` 代理池、Resin 粘性账号模式、多节点实测巡检、纯 Go 离线 GeoIP MMDB 核验与引用浏览器展示） · `令牌管理`（`/tokens`，统一管理手动 `bpai1.*` 令牌与 OAuth 2.0 PKCE `bpoa1.*` 授权，支持全部/单实例/多选/标签 4 种作用域、到期日、`allow_credential_fill` 填密权限开关与手动令牌专属 `allow_automation_sessions` 临时 CDP 会话权限开关） · `MCP 调用审计`（`/audit/mcp`，KPI 统计、P95 耗时与失败过滤）；
    - **运维与管理**：`环境迁移`（`/migrations`） · `操作记录`（`/commands`） · `管理员设置`（`/settings`，分设「浏览器策略（默认行为 / 缓存与存储预警 / 节点护栏与心跳）」「凭据服务（服务连接 / 授权条目 / 解析审计）」「安全与审计（登录会话与 2FA / CA 与安全审计）」「备份与灾备（存储目标 / 浏览器备份 / 中心灾备 / 浏览器恢复，支持中心本地金库、外部 R2·S3·本地归档与文件上传三来源恢复，Cloudflare R2 接入步骤见 [docs/operations.md](operations.md#32-cloudflare-r2-接入步骤推荐异地备份)）」「直连 DNS（权威 DNS 配置与 Cloudflare 委派引导 / 节点解析清单）」「密码与主口令（管理员密码 / 恢复主口令）」「界面外观」「系统与更新（中心版本与升级 / 集群节点版本）」8 个标签；在 `<= 760px` 移动端窄屏下自动启用横向可滑胶囊标签栏、底部抽屉弹窗与 `/nodes` 节点卡片布局，消除表格横向挤压）。
 2. **无头执行节点（`bp-node`）**：
    - 不提供独立 Web 管理面板、登录口令与外部 `/mcp`；其 HTTP 监听端口（默认 `127.0.0.1:17980`，可设 `--listen ""` 关闭）与可选内置 HTTPS 端口（`--tls-listen`，默认关闭）仅暴露 `/view/center-handoff` 与 `/view/<browser_id>/*` 两条看屏路由，其余路径一律返回 `404`。单机部署与异地盲恢复均通过同机或新装 `bp-center` 控制台统一完成。
@@ -35,3 +35,21 @@
 2. **`cred-broker.service` 实时集成与零明文 AI 填表**：
    - `bp-center` 通过本机 Unix Socket（`/run/cred-broker/broker.sock`）直连 `cred-broker.service` 同步与解析 Vaultwarden 凭据，边缘 `bp-node` 永不保存 Vaultwarden 主密钥或服务 Token；
    - AI 调用 `fill_credential` 必须持有显式开启 `allow_credential_fill` 的令牌且目标条目已绑定至该浏览器或其 `account_pool_folder`；中心解析密文后经 `mTLS` 隧道直发节点 `/_center/browsers/<id>/type-secret` 键入目标焦点并清零内存，**仅向 AI 返回 `"credential filled"`，严禁返回任何密码或 2FA 明文**。
+
+---
+
+## 四、临时自动化会话 API（`/api/v1/sessions`，Browserbase 风格并发隔离）
+
+面向外部高并发自动化脚本（`puppeteer-core` / Playwright）提供与持久化养号资产彻底解耦的按需浏览器会话池（当前支持 `Chromix + cdp`，对外接口保持协议中性）：
+
+1. **鉴权与安全边界**：
+   - 仅接受在 `/tokens` 显式开启 `allow_automation_sessions` 的手动 `bpai1.*` Bearer 令牌，**显式拒绝 `bpoa1.*` OAuth 令牌（`403 forbidden`）**；按令牌隔离会话所有权。
+   - 吊销、删除令牌或关闭其 `allow_automation_sessions` 开关时，中心立即掐断该令牌名下全部活跃 WebSocket 连接并通知节点销毁对应会话。
+   - 全部 API 错误返回结构化 JSON `{"code","message"}`（`unauthorized` / `forbidden` / `invalid_request` / `session_not_found` / `no_eligible_node` / `engine_not_installed` / `quota_exceeded` / `node_unavailable`）。
+2. **协议中性会话生命周期接口**：
+   - `POST /api/v1/sessions`：按需指定或自动调度节点（仅从在线、已安装对应引擎、`max_ephemeral_sessions > 0` 且配额未满的节点中选择活跃数最少、剩余内存最高者；支持 `display_mode`: `xvnc` / `headless`、指纹 `os_persona`/`region_id`/`display_id`、全局代理 `global_proxy_id` + Resin `proxy_account` 或自定义 `proxy_url`、`ttl_seconds` 默认 `1800` 与 `disconnect_grace_seconds` 默认 `60`），返回 `session_id`、`ws_url`（含 `cdp_ws_url` 兼容字段）及仅在 `xvnc` 模式返回的 `view_url`（`headless` 省略 `view_url`）。
+   - `GET /api/v1/sessions` / `GET /api/v1/sessions/<sid>` / `POST /api/v1/sessions/<sid>/extend`（请求体 `{"extend_seconds": ...}`，受自创建起 `2h` 绝对硬上限约束） / `DELETE /api/v1/sessions/<sid>`（返回 `204` 并即时释放配额、进程组/容器与临时目录）。
+   - `GET wss://<center>/api/v1/sessions/<sid>/connect?token=<connect_secret>`（亦支持 `Authorization: Bearer bpai1.*`）：双向透传 CDP WebSocket 帧，节点侧剥离 `Origin`/`Cookie`/`Authorization` 并仅转发至实例私有 `control.sock`（Docker Tier 1）或回环 `DevToolsActivePort`（Native）；客户端断开后在宽限窗口内可用同一 `ws_url` 重连，超时自动回收。
+3. **裸看屏观察与零落库重启收敛**：
+   - 管理员在控制台 `/` 活跃会话状态条点击「看屏」进入 `/sessions/<sid>/view/`（仅 `xvnc` 可用，`headless` 返回 `404`），纯画面直出且**不注入双悬浮窗**；点击「强杀」（`POST /sessions/<sid>/stop`）即刻终止会话。
+   - 临时会话不写入 `center.db` / `node.db`；中心重启后通过节点心跳自动重建只读观测与强杀索引（在 `/` 标注 `恢复追踪`）。

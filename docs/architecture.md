@@ -6,7 +6,7 @@
 
 1. **浏览器胶囊（`.bpbundle v1`）**：自包含单个浏览器的身份（`br-<32hex>`）、展开后的完整冻结指纹与引擎参数、代理连接快照、运行策略、标签备注及除缓存外的 `profile/` 目录，不携带任何特定节点、中心或显示驱动的硬绑定印记（盲导入与跨节点激活统一按目标节点实际可用显示驱动适配）。
 2. **无头执行节点（`bp-node`）**：持有本地 `node.db`（SQLite WAL）、`localrelay`、看屏网关与 22 项底层执行能力，不提供独立 Web 管理面板、管理员密码或外部 `/mcp` 接口；默认仅回环监听 `127.0.0.1:17980`（仅处理 `/view/center-handoff` 与 `/view/<id>/*`，其余路径一律 `404`，亦支持 `--listen ""` 关闭入站监听），入网后主动向中心维持双向 `mTLS` 心跳与反向连接池（`offline_autonomous` 实例在中心短时维护时仍可持续本地运行）。
-3. **统一管理中心（`bp-center`）**：持有 `center.db`（SQLite WAL），作为系统唯一的 Web 管理控制台与统一 `/mcp` 入口，经反向 `mTLS` 通道向归属节点下发新建/启停/改配/批量运维/命名快照回滚/多账号轮转/FP5 实时指纹体检/直连域名热同步与删除指令，默认转发远程看屏流并统一注入双悬浮窗（可选配节点直连域名免密换票与免重启同步），同时提供 `owner_epoch` 单写防双开裁决、四步受控跨节点在线搬家、失联节点异地复活、全局 OAuth 2.0 PKCE + `/mcp` 路由、结构化加密代理池（Resin 粘性 + 离线 GeoIP MMDB）及实时 `cred-broker.service` 凭据解析。
+3. **统一管理中心（`bp-center`）**：持有 `center.db`（SQLite WAL），作为系统唯一的 Web 管理控制台、统一 `/mcp` 入口与临时自动化会话网关（`/api/v1/sessions`），经反向 `mTLS` 通道向归属节点下发新建/启停/改配/批量运维/命名快照回滚/多账号轮转/FP5 实时指纹体检/直连域名热同步、删除指令与按需临时自动化会话调度，默认转发远程看屏流并统一注入双悬浮窗（临时会话裸看屏 `/sessions/<sid>/view/` 零注入；持久实例可选配节点直连域名免密换票与免重启同步），同时提供 `owner_epoch` 单写防双开裁决、四步受控跨节点在线搬家、失联节点异地复活、全局 OAuth 2.0 PKCE + `/mcp` 路由、结构化加密代理池（Resin 粘性 + 离线 GeoIP MMDB）及实时 `cred-broker.service` 凭据解析。
 4. **异地归档（`BackupSink`）**：支持节点本地 `capsules/`、中心金库与标准 S3 兼容对象存储（AWS S3 / Cloudflare R2 / MinIO），消除中心与节点同机部署时的单盘损毁风险。
 5. **受管直连 DNS 与可选内置 HTTPS（`v3/internal/nodedns` + `v3/internal/nodetls`）**：纯 Go 标准库权威 DNS 引擎通过正交的 `Provider` / `Publisher` 接口与 `bp-center` 解耦（当前默认内嵌于 `bp-center` 并通过 `--dns-listen` 显式开启，未来可零返工切换为独立统一中心 DNS）；仅对已注册节点发布公网 `A/AAAA`（严格拒绝私网与回环地址）与单节点限权 `_acme-challenge TXT`（经 `POST /api/v3/nodes/<id>/acme-dns01` 双向 mTLS 校验节点身份），支持按节点并存「手动域名 / 受管 DNS + 节点 Caddy 443 反代 / 受管 DNS + `bp-node --tls-listen` 内置 DNS-01 自动 HTTPS」。
 
@@ -39,7 +39,8 @@
 
 1. **节点主动反向 `mTLS` 连接池（免节点公网端口与域名）**：
    - 已入网节点向中心 `POST /api/v3/nodes/<id>/tunnel` 维持待命 `TLS 1.3` 双向认证连接（空闲 `20s` 单字节 `0x00` 保活，中心发送 `0x01` 即刻认领并触发节点补齐待命连接）；
-   - 认领后的连接交由节点内部仅限隧道访问的 `/_center/*` `http.Server` 处理，原生承载 HTTP/1.1 Keep-Alive 远控指令（新建、启停、在线单写改配、`POST /_center/direct-origin` 直连域名热同步、删除、搬家封存与目标解包）、全局 `/mcp` 转发（`/_center/mcp` 仅验内部 `tunnelToken`）及默认中心转发看屏 WebSocket 流；心跳响应同步携带 `direct_origin` 以确保离线节点重连自动收敛。
+   - 认领后的连接交由节点内部仅限隧道访问的 `/_center/*` `http.Server` 处理，原生承载 HTTP/1.1 Keep-Alive 远控指令（新建、启停、在线单写改配、`POST /_center/direct-origin` 直连域名热同步、删除、搬家封存与目标解包）、全局 `/mcp` 转发（`/_center/mcp` 仅验内部 `tunnelToken`）、临时自动化会话控制与 CDP WebSocket 转发（`/_center/sessions/*`）及默认中心转发看屏 WebSocket 流；心跳响应同步携带 `direct_origin` 以确保离线节点重连自动收敛。
+   - **临时自动化会话零落库与五轴解耦模型**：面向外部高并发脚本（`puppeteer-core` / Playwright）的临时会话严格解耦为「内核 × 控制协议 × 显示驱动 × 代理/指纹 × 执行形态」五轴，不写入 `center.db` / `node.db` 且与持久 `.bpbundle` 资产物理目录完全隔离（节点侧仅存 `<dir>/ephemeral/<sid>/`，退出或重启采用先杀 Unix 进程组 / 独立标签容器再删目录策略）。节点按心跳上报 `automation_capabilities` 与活跃会话摘要，中心重启后自动重建只读观测与强杀索引；节点 `max_ephemeral_sessions` 默认 `0`，需管理员在 `/nodes` 显式开启配额后才参与调度。
 2. **零竞态秒停封存（消除 Stop→立即 Start 读写冲突）**：
    - 浏览器优雅退出且进程/锁归零瞬间，在 `node.db` 原子预留 `next_state_seq = state_seq + 1` 并进入短暂 `sealing_local`（仅本地 SSD 流式写不可变密文包 `capsules/seq-N.bpbundle`）；
    - 本地密文 `fsync` 落盘并写入 Outbox 后（`ephemeral_cache` 档在此刻清净 `profile/`），状态立即转为 `stopped` 可再次秒开；中心与 S3 上传由后台协程从只读 `capsules/` 密文包异步完成。
