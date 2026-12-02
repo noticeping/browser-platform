@@ -360,7 +360,7 @@ func (s *Server) TestProxyViaNode(ctx context.Context, proxyID, nodeID string) (
 		Error     string `json:"error"`
 	}
 	if response.StatusCode != http.StatusOK {
-		return ProxyProbeResult{}, fmt.Errorf("node proxy test returned HTTP %d", response.StatusCode)
+		return ProxyProbeResult{}, nodeTunnelHTTPError("node proxy test", response)
 	}
 	if err := json.NewDecoder(response.Body).Decode(&remote); err != nil {
 		return ProxyProbeResult{}, err

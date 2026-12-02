@@ -68,6 +68,21 @@ type dispatchedBrowser struct {
 	ConfigRev            uint64                       `json:"config_rev"`
 }
 
+func (s *Server) writeNodeActionError(w http.ResponseWriter, status int, prefix, action, browserID string, err error) {
+	detail := ""
+	if err != nil {
+		detail = osutil.SanitizeErrorDetail(err.Error(), 180)
+	}
+	if s.errLog != nil && detail != "" {
+		s.errLog.Printf("node: %s browser=%s err=%s", action, browserID, detail)
+	}
+	message := prefix
+	if detail != "" {
+		message += ": " + detail
+	}
+	http.Error(w, message, status)
+}
+
 var (
 	probeExitTarget     = "api.ipify.org:443"
 	probeExitServerName = "api.ipify.org"
@@ -903,7 +918,7 @@ func (s *Server) centerStartBrowser(w http.ResponseWriter, r *http.Request, brow
 		return
 	}
 	if err := s.startRuntime(r.Context(), browserID, request.Passphrase); err != nil {
-		http.Error(w, "browser start failed", http.StatusConflict)
+		s.writeNodeActionError(w, http.StatusConflict, "browser start failed", "start", browserID, err)
 		return
 	}
 	writeManagedBrowserState(w, s, browserID)
@@ -917,13 +932,13 @@ func (s *Server) centerStopBrowser(w http.ResponseWriter, r *http.Request, brows
 	}
 	if browser.RunState == "running" {
 		if err := s.manager.Stop(r.Context(), browserID); err != nil {
-			http.Error(w, "browser stop failed", http.StatusConflict)
+			s.writeNodeActionError(w, http.StatusConflict, "browser stop failed", "stop", browserID, err)
 			return
 		}
 		expectSeqIncrease := noderuntime.ParseBrowserPolicy(browser.Config.PolicyJSON).SessionMode != "account_round" || browser.StateSeq == 0
 		browser, err = s.waitForBrowserStop(r.Context(), browserID, browser.StateSeq, expectSeqIncrease)
 		if err != nil {
-			http.Error(w, "browser seal timed out", http.StatusGatewayTimeout)
+			s.writeNodeActionError(w, http.StatusGatewayTimeout, "browser seal timed out", "wait-for-browser-stop", browserID, err)
 			return
 		}
 	}
@@ -932,7 +947,7 @@ func (s *Server) centerStopBrowser(w http.ResponseWriter, r *http.Request, brows
 	if client, enrollment, err := s.centerSyncClient(); err == nil {
 		uploadErr := s.uploadCenterOutbox(client, enrollment)
 		if uploadErr != nil {
-			http.Error(w, "capsule upload failed", http.StatusBadGateway)
+			s.writeNodeActionError(w, http.StatusBadGateway, "capsule upload failed", "upload-center-outbox", browserID, uploadErr)
 			return
 		}
 	}
@@ -1049,7 +1064,7 @@ func (s *Server) centerUpdateBrowserConfig(w http.ResponseWriter, r *http.Reques
 	}
 	proxyCipher, err := s.sealProxyURL(request.ProxyURL, request.ProxySuffixMode, request.ProxyCAPEM)
 	if err != nil {
-		http.Error(w, "invalid proxy URL", http.StatusBadRequest)
+		s.writeNodeActionError(w, http.StatusBadRequest, "invalid proxy URL", "seal-proxy-url", browserID, err)
 		return
 	}
 	err = s.store.UpdateBrowserConfig(browserID, func(config *sqlstore.BrowserConfig) error {
@@ -1095,7 +1110,7 @@ func (s *Server) centerUpdateBrowserConfig(w http.ResponseWriter, r *http.Reques
 		return nil
 	})
 	if err != nil {
-		http.Error(w, "browser configuration update failed", http.StatusConflict)
+		s.writeNodeActionError(w, http.StatusConflict, "browser configuration update failed", "update-browser-config", browserID, err)
 		return
 	}
 	writeManagedBrowserState(w, s, browserID)
@@ -1112,12 +1127,12 @@ func (s *Server) centerDeleteBrowser(w http.ResponseWriter, r *http.Request, bro
 		return
 	}
 	if err := s.store.DeleteBrowser(browserID); err != nil {
-		http.Error(w, "browser deletion failed", http.StatusConflict)
+		s.writeNodeActionError(w, http.StatusConflict, "browser deletion failed", "delete-browser", browserID, err)
 		return
 	}
 	s.display.RemoveBackend(browserID)
 	if err := os.RemoveAll(filepath.Join(s.cfg.Dir, "profiles", browserID)); err != nil {
-		http.Error(w, "profile cleanup failed", http.StatusInternalServerError)
+		s.writeNodeActionError(w, http.StatusInternalServerError, "profile cleanup failed", "delete-browser-profile", browserID, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -1138,13 +1153,13 @@ func (s *Server) centerSealForMove(w http.ResponseWriter, r *http.Request, brows
 	}
 	if browser.RunState == "running" {
 		if err := s.manager.Stop(r.Context(), browserID); err != nil {
-			http.Error(w, "browser stop failed", http.StatusConflict)
+			s.writeNodeActionError(w, http.StatusConflict, "browser stop failed", "stop-for-move", browserID, err)
 			return
 		}
 		expectSeqIncrease := noderuntime.ParseBrowserPolicy(browser.Config.PolicyJSON).SessionMode != "account_round" || browser.StateSeq == 0
 		browser, err = s.waitForBrowserStop(r.Context(), browserID, browser.StateSeq, expectSeqIncrease)
 		if err != nil {
-			http.Error(w, "browser seal timed out", http.StatusGatewayTimeout)
+			s.writeNodeActionError(w, http.StatusGatewayTimeout, "browser seal timed out", "wait-for-browser-stop-for-move", browserID, err)
 			return
 		}
 	}
@@ -1153,17 +1168,17 @@ func (s *Server) centerSealForMove(w http.ResponseWriter, r *http.Request, brows
 		path := filepath.Join(s.cfg.Dir, "capsules", browserID, fmt.Sprintf("seq-%020d.bpbundle", browser.StateSeq))
 		file, err := os.Open(path)
 		if err != nil {
-			http.Error(w, "sealed capsule unavailable", http.StatusNotFound)
+			s.writeNodeActionError(w, http.StatusNotFound, "sealed capsule unavailable", "open-sealed-capsule", browserID, err)
 			return
 		}
 		hasher := sha256.New()
 		if _, err := io.Copy(hasher, file); err != nil {
 			file.Close()
-			http.Error(w, "sealed capsule read failed", http.StatusInternalServerError)
+			s.writeNodeActionError(w, http.StatusInternalServerError, "sealed capsule read failed", "read-sealed-capsule", browserID, err)
 			return
 		}
 		if err := file.Close(); err != nil {
-			http.Error(w, "sealed capsule read failed", http.StatusInternalServerError)
+			s.writeNodeActionError(w, http.StatusInternalServerError, "sealed capsule read failed", "close-sealed-capsule", browserID, err)
 			return
 		}
 		capsuleSHA = hex.EncodeToString(hasher.Sum(nil))
@@ -1173,7 +1188,7 @@ func (s *Server) centerSealForMove(w http.ResponseWriter, r *http.Request, brows
 			return
 		}
 		if err := s.uploadCenterOutbox(client, enrollment); err != nil {
-			http.Error(w, "capsule upload failed", http.StatusBadGateway)
+			s.writeNodeActionError(w, http.StatusBadGateway, "capsule upload failed", "upload-center-outbox-for-move", browserID, err)
 			return
 		}
 	}
@@ -1213,7 +1228,7 @@ func (s *Server) centerActivateCapsule(w http.ResponseWriter, r *http.Request, b
 		}
 	}
 	if existingErr != nil && !errors.Is(existingErr, sql.ErrNoRows) {
-		http.Error(w, "browser state unavailable", http.StatusInternalServerError)
+		s.writeNodeActionError(w, http.StatusInternalServerError, "browser state unavailable", "load-browser-state-for-activation", browserID, existingErr)
 		return
 	}
 	if request.StateSeq == 0 {
@@ -1228,7 +1243,7 @@ func (s *Server) centerActivateCapsule(w http.ResponseWriter, r *http.Request, b
 			}
 			if err := s.store.UpsertImportedBrowser(sqlstore.NodeBrowser{ID: browserID, OwnerEpoch: request.OwnerEpoch,
 				ConfigRev: request.ConfigRev, RunState: "stopped", Fenced: false, Config: config}); err != nil {
-				http.Error(w, "browser activation failed", http.StatusConflict)
+				s.writeNodeActionError(w, http.StatusConflict, "browser activation failed", "upsert-imported-browser", browserID, err)
 				return
 			}
 		}
@@ -1243,71 +1258,82 @@ func (s *Server) centerActivateCapsule(w http.ResponseWriter, r *http.Request, b
 	defer clear(dek)
 	client, enrollment, err := s.centerSyncClient()
 	if err != nil {
-		http.Error(w, "center connection unavailable", http.StatusBadGateway)
+		s.writeNodeActionError(w, http.StatusBadGateway, "center connection unavailable", "open-center-connection", browserID, err)
 		return
 	}
 	capsuleURL := strings.TrimRight(enrollment.MTLSURL, "/") + "/api/v3/capsules/" + browserID + "/" + strconv.FormatUint(request.StateSeq, 10)
 	capsuleRequest, err := http.NewRequestWithContext(r.Context(), http.MethodGet, capsuleURL, nil)
 	if err != nil {
-		http.Error(w, "capsule request failed", http.StatusBadGateway)
+		s.writeNodeActionError(w, http.StatusBadGateway, "capsule request failed", "create-capsule-request", browserID, err)
 		return
 	}
 	response, err := client.Do(capsuleRequest)
 	if err != nil {
-		http.Error(w, "capsule download failed", http.StatusBadGateway)
+		s.writeNodeActionError(w, http.StatusBadGateway, "capsule download failed", "download-capsule", browserID, err)
 		return
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		http.Error(w, "capsule unavailable", http.StatusBadGateway)
+		s.writeNodeActionError(w, http.StatusBadGateway, "capsule unavailable", "download-capsule", browserID, fmt.Errorf("center returned HTTP %d", response.StatusCode))
 		return
 	}
 	capsuleDir := filepath.Join(s.cfg.Dir, "capsules", browserID)
 	if err := osutil.EnsurePrivateDir(capsuleDir); err != nil {
-		http.Error(w, "capsule directory unavailable", http.StatusInternalServerError)
+		s.writeNodeActionError(w, http.StatusInternalServerError, "capsule directory unavailable", "create-capsule-directory", browserID, err)
 		return
 	}
 	path := filepath.Join(capsuleDir, fmt.Sprintf("seq-%020d.bpbundle", request.StateSeq))
 	file, err := os.Create(path)
 	if err != nil {
-		http.Error(w, "capsule save failed", http.StatusInternalServerError)
+		s.writeNodeActionError(w, http.StatusInternalServerError, "capsule save failed", "save-capsule", browserID, err)
 		return
 	}
 	hasher := sha256.New()
 	_, copyErr := io.Copy(io.MultiWriter(file, hasher), response.Body)
 	syncErr := file.Sync()
 	closeErr := file.Close()
-	if copyErr != nil || syncErr != nil || closeErr != nil {
-		http.Error(w, "capsule save failed", http.StatusInternalServerError)
+	if copyErr != nil {
+		s.writeNodeActionError(w, http.StatusInternalServerError, "capsule save failed", "save-capsule", browserID, copyErr)
+		return
+	}
+	if syncErr != nil {
+		s.writeNodeActionError(w, http.StatusInternalServerError, "capsule save failed", "sync-capsule", browserID, syncErr)
+		return
+	}
+	if closeErr != nil {
+		s.writeNodeActionError(w, http.StatusInternalServerError, "capsule save failed", "close-capsule", browserID, closeErr)
 		return
 	}
 	capsuleFile, err := os.Open(path)
 	if err != nil {
-		http.Error(w, "capsule read failed", http.StatusInternalServerError)
+		s.writeNodeActionError(w, http.StatusInternalServerError, "capsule read failed", "open-capsule", browserID, err)
 		return
 	}
 	header, err := capsule.InspectHeader(capsuleFile)
 	if err != nil || header.BrowserID != browserID || header.StateSeq != request.StateSeq {
 		capsuleFile.Close()
-		http.Error(w, "capsule header rejected", http.StatusConflict)
+		if err == nil {
+			err = errors.New("capsule header does not match requested browser and sequence")
+		}
+		s.writeNodeActionError(w, http.StatusConflict, "capsule header rejected", "inspect-capsule-header", browserID, err)
 		return
 	}
 	if _, err := capsuleFile.Seek(0, io.SeekStart); err != nil {
 		capsuleFile.Close()
-		http.Error(w, "capsule seek failed", http.StatusInternalServerError)
+		s.writeNodeActionError(w, http.StatusInternalServerError, "capsule seek failed", "seek-capsule", browserID, err)
 		return
 	}
 	profileDir := filepath.Join(s.cfg.Dir, "profiles", browserID)
 	if err := osutil.EnsurePrivateDir(filepath.Dir(profileDir)); err != nil {
 		capsuleFile.Close()
-		http.Error(w, "profile directory unavailable", http.StatusInternalServerError)
+		s.writeNodeActionError(w, http.StatusInternalServerError, "profile directory unavailable", "create-profile-directory", browserID, err)
 		return
 	}
 	opened, err := capsule.OpenWithDEK(capsuleFile, dek, profileDir, capsule.Limits{})
 	capsuleFile.Close()
 	if err != nil {
-		os.RemoveAll(profileDir)
-		http.Error(w, "capsule key rejected", http.StatusConflict)
+		cleanupErr := os.RemoveAll(profileDir)
+		s.writeNodeActionError(w, http.StatusConflict, "capsule key rejected", "open-capsule-with-dek", browserID, errors.Join(err, cleanupErr))
 		return
 	}
 	manifest := opened.Manifest
@@ -1345,7 +1371,7 @@ func (s *Server) centerActivateCapsule(w http.ResponseWriter, r *http.Request, b
 	if manifest.Proxy != "" && json.Unmarshal([]byte(manifest.Proxy), &proxy) == nil {
 		proxyCipher, err = s.sealProxy(proxy)
 		if err != nil {
-			http.Error(w, "proxy restore failed", http.StatusInternalServerError)
+			s.writeNodeActionError(w, http.StatusInternalServerError, "proxy restore failed", "seal-imported-proxy", browserID, err)
 			return
 		}
 	}
@@ -1359,7 +1385,7 @@ func (s *Server) centerActivateCapsule(w http.ResponseWriter, r *http.Request, b
 			Engine: manifest.Engine, EngineVersion: manifest.EngineVersion, DisplayDriver: displayDriver, CacheMode: fields.CacheMode,
 			LeasePolicy: fields.LeasePolicy, ProxyCipher: proxyCipher, FingerprintJSON: fingerprint, ResinJSON: string(manifest.ResinState),
 			PolicyJSON: policy, TagsJSON: string(tagsJSON), Notes: manifest.Notes}}); err != nil {
-		http.Error(w, "browser activation failed", http.StatusConflict)
+		s.writeNodeActionError(w, http.StatusConflict, "browser activation failed", "upsert-imported-browser", browserID, err)
 		return
 	}
 	capsuleSeq := request.StateSeq
@@ -1368,27 +1394,27 @@ func (s *Server) centerActivateCapsule(w http.ResponseWriter, r *http.Request, b
 	if fields.CacheMode == "ephemeral_cache" {
 		capsulePath, capsuleSHA, err = s.manager.SealImportedLocalCapsule(browserID, profileDir, effectiveSeq)
 		if err != nil {
-			_ = os.RemoveAll(profileDir)
-			http.Error(w, "local capsule reseal failed", http.StatusInternalServerError)
+			cleanupErr := os.RemoveAll(profileDir)
+			s.writeNodeActionError(w, http.StatusInternalServerError, "local capsule reseal failed", "seal-imported-local-capsule", browserID, errors.Join(err, cleanupErr))
 			return
 		}
 		capsuleSeq = effectiveSeq
 		if effectiveSeq != request.StateSeq {
 			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-				_ = os.RemoveAll(profileDir)
-				http.Error(w, "old capsule cleanup failed", http.StatusInternalServerError)
+				cleanupErr := os.RemoveAll(profileDir)
+				s.writeNodeActionError(w, http.StatusInternalServerError, "old capsule cleanup failed", "remove-old-capsule", browserID, errors.Join(err, cleanupErr))
 				return
 			}
 		}
 	}
 	if err := s.store.AddImportedCapsule(sqlstore.CapsuleRecord{BrowserID: browserID, StateSeq: capsuleSeq, Path: capsulePath,
 		SHA256: capsuleSHA, CreatedAt: time.Now().Unix()}); err != nil {
-		http.Error(w, "capsule index failed", http.StatusInternalServerError)
+		s.writeNodeActionError(w, http.StatusInternalServerError, "capsule index failed", "add-imported-capsule", browserID, err)
 		return
 	}
 	if fields.CacheMode == "ephemeral_cache" {
 		if err := os.RemoveAll(profileDir); err != nil {
-			http.Error(w, "profile cleanup failed", http.StatusInternalServerError)
+			s.writeNodeActionError(w, http.StatusInternalServerError, "profile cleanup failed", "remove-imported-profile", browserID, err)
 			return
 		}
 	}

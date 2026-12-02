@@ -21,8 +21,18 @@ import (
 	"browser-platform/v3/internal/fptemplates"
 	"browser-platform/v3/internal/nodedns"
 	"browser-platform/v3/internal/noderuntime"
+	"browser-platform/v3/internal/osutil"
 	"browser-platform/v3/internal/sqlstore"
 )
+
+func nodeTunnelHTTPError(op string, response *http.Response) error {
+	body, _ := io.ReadAll(io.LimitReader(response.Body, 512))
+	message := osutil.SanitizeErrorDetail(string(body), 200)
+	if message != "" {
+		return fmt.Errorf("%s returned HTTP %d: %s", op, response.StatusCode, message)
+	}
+	return fmt.Errorf("%s returned HTTP %d", op, response.StatusCode)
+}
 
 type ManagedBrowserConfig struct {
 	BrowserID        string
@@ -604,9 +614,9 @@ func (s *Server) DeleteManagedBrowser(browserID string) (actionErr error) {
 	if err != nil {
 		return err
 	}
-	response.Body.Close()
+	defer response.Body.Close()
 	if response.StatusCode != http.StatusNoContent {
-		return fmt.Errorf("node browser delete returned HTTP %d", response.StatusCode)
+		return nodeTunnelHTTPError("node browser delete", response)
 	}
 	if err := s.rememberDeletedBrowserName(browser); err != nil {
 		return err
@@ -657,9 +667,9 @@ func (s *Server) LiveMoveManagedBrowser(browserID, targetNodeID string) (actionE
 		if err != nil {
 			return err
 		}
+		defer response.Body.Close()
 		if response.StatusCode != http.StatusOK {
-			response.Body.Close()
-			return fmt.Errorf("source seal returned HTTP %d", response.StatusCode)
+			return nodeTunnelHTTPError("source seal", response)
 		}
 		var sealed struct {
 			StateSeq      uint64 `json:"state_seq"`
@@ -669,7 +679,6 @@ func (s *Server) LiveMoveManagedBrowser(browserID, targetNodeID string) (actionE
 			response.Body.Close()
 			return err
 		}
-		response.Body.Close()
 		browser, err = s.store.GetBrowser(browserID)
 		if err != nil {
 			return err
@@ -820,16 +829,7 @@ func (s *Server) callNodeState(ctx context.Context, nodeID, method, path string,
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(response.Body, 512))
-		message := strings.Join(strings.Fields(string(body)), " ")
-		runes := []rune(message)
-		if len(runes) > 200 {
-			message = string(runes[:197]) + "..."
-		}
-		if message != "" {
-			return ManagedBrowserState{}, fmt.Errorf("node tunnel returned HTTP %d: %s", response.StatusCode, message)
-		}
-		return ManagedBrowserState{}, fmt.Errorf("node tunnel returned HTTP %d", response.StatusCode)
+		return ManagedBrowserState{}, nodeTunnelHTTPError("node tunnel", response)
 	}
 	var state ManagedBrowserState
 	if err := json.NewDecoder(response.Body).Decode(&state); err != nil {

@@ -92,3 +92,11 @@ Cloudflare R2 永久免费套餐包含 **10 GB/月存储、100 万次 A 类请�
 3. **版本注入、遥测与分层在线升级（`v3/internal/buildinfo` + `v3/internal/selfupdate`）**：
    - 发版构建（`.github/workflows/release.yml` 与 5 个 Dockerfile）统一通过 `-ldflags` 向全部二进制注入真实 `VERSION` 与短 `Commit`（Release `.tar.gz` 使用 `--owner=0 --group=0` 规范化属主）；`bp-center --version`、`bp-node --version`、控制台左侧栏与节点心跳均展示真实版本；
    - 运行时实测进程部署形态（`native` / `aio` / `docker`）与二进制目录实际可写性：原生可写部署支持在中心 `/settings?tab=system` 或 `/nodes` 发起一键升级（下载 `.tar.gz` → 强制校验 `SHA256SUMS.txt` 与 ELF 文件头 → 同盘原子替换 → 优雅停服并经 `execve` 原地平滑重启，兼容 `systemd` / `systemd --user` / `nohup`）；原生只读加固部署与 Docker / AIO 容器不进行进程内覆写，界面自动给出带 `--no-same-owner` 的一键复制宿主机/镜像升级命令（DooD 节点额外支持一键经 `docker.sock` 刷新 `bp-relay` / `bp-worker` 底座镜像）。
+
+### 3.4 线上排障与诊断日志
+
+- **控制台直接可见根因**：节点控制面（启停、改配、删除、搬家封存、胶囊激活、FP5 自检、快照与轮次操作）失败时会经统一脱敏摘要器（折叠换行、屏蔽 URL 账密、`bpai1`/`bpoa1`/`bpenroll1`/`Bearer` 令牌与口令字段）回传简明错误原因，中心全部隧道调用统一透传该错误体至页面提示与 `/commands`「结果 / 诊断」列。
+- **宿主机与容器日志定位**：
+  - `bp-node` / `bp-center` 将控制面失败及后台同步/隧道/外部备份失败按每分钟限速输出至 `stderr`（通过 `journalctl -u bp-node`、`journalctl -u bp-center` 或 `docker logs <节点容器>` 直接查看）；
+  - **Native / AIO 运行时**：每个实例在 `<dir>/runtime/<browserID>/` 下保留 2 MiB 轮转的 `display/display.log`（显示驱动日志）与 `browser.log`（浏览器进程 `stderr`）；显示驱动提前退出或 socket 超时会自动摘录 `display.log` 尾行进报错；
+  - **Docker DooD 运行时**：启动等待显示 socket 超时在清理容器前自动通过 Docker Engine API 摘录 `worker` / `relay` 容器末尾 15 行脱敏日志拼入报错。

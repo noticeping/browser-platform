@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -61,6 +62,7 @@ type Config struct {
 
 type Server struct {
 	cfg                      Config
+	errLog                   *log.Logger
 	defaultOrigin            string
 	store                    *sqlstore.NodeStore
 	manager                  *noderuntime.Manager
@@ -271,7 +273,7 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	syncCtx, syncCancel := context.WithCancel(context.Background())
-	server := &Server{cfg: cfg, defaultOrigin: cfg.PanelOrigin, store: store, manager: manager, vaultKey: vault, encKeyID: encKeyID, signer: signer,
+	server := &Server{cfg: cfg, errLog: osutil.NewRateLimitedErrorLog(os.Stderr, time.Minute, 256), defaultOrigin: cfg.PanelOrigin, store: store, manager: manager, vaultKey: vault, encKeyID: encKeyID, signer: signer,
 		display: display, stopSync: make(chan struct{}), syncCtx: syncCtx, syncCancel: syncCancel,
 		lastSentSnapshots: make(map[string][32]byte), centerSyncNotify: make(chan struct{}, 1),
 		heartbeatIntervalChanged: make(chan struct{}, 1), heartbeatInterval: heartbeatInterval,

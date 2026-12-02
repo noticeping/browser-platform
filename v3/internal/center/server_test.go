@@ -316,6 +316,42 @@ func TestNodeMTLSHeartbeatAndCapsuleSync(t *testing.T) {
 	t.Fatalf("mTLS sync did not register browser and upload capsule: %#v, %v", browser, err)
 }
 
+func TestManagedNodeActionsReturnReadableTunnelErrors(t *testing.T) {
+	test := newCenterTest(t)
+	tlsConfig, err := test.server.NodeTLSConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mtlsServer := httptest.NewUnstartedServer(test.server)
+	mtlsServer.TLS = tlsConfig
+	mtlsServer.StartTLS()
+	t.Cleanup(func() { mtlsServer.Close() })
+	enrollment := test.enroll(t, "readable-error-node", "")
+	_, nodeStore, _, _ := startCenterTunnelNode(t, test.http.URL, mtlsServer.URL, enrollment, true)
+	if !waitForNodeTunnels(t, test.server, enrollment.NodeID) {
+		t.Fatal("node did not establish its mTLS tunnel")
+	}
+	if err := test.server.store.RecordNodeHeartbeat(enrollment.NodeID, time.Now().Unix(),
+		`{"display_drivers":["xvnc","selkies"],"installed_engines":[{"engine":"chromix","version":"test"}]}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := test.server.CreateManagedBrowser(ManagedBrowserConfig{BrowserID: "readable-error-browser", OwnerNodeID: enrollment.NodeID,
+		Name: "Readable error browser", Engine: "chromix", DisplayDriver: "xvnc"}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = test.server.RunFingerprintCheck(context.Background(), "readable-error-browser")
+	if err == nil || !strings.Contains(err.Error(), "node fingerprint check returned HTTP 502: fingerprint probe failed: browser is not running") {
+		t.Fatalf("fingerprint check tunnel error = %v", err)
+	}
+	if err := nodeStore.MarkStart("readable-error-browser"); err != nil {
+		t.Fatal(err)
+	}
+	if err := test.server.DeleteManagedBrowser("readable-error-browser"); err == nil ||
+		!strings.Contains(err.Error(), "node browser delete returned HTTP 409: browser must be stopped") {
+		t.Fatalf("browser delete tunnel error = %v", err)
+	}
+}
+
 func TestLiveMoveAndGlobalMCPFollowsOwner(t *testing.T) {
 	nodeA := newNodeMCP(t, "node-a")
 	nodeB := newNodeMCP(t, "node-b")

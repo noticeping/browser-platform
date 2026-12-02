@@ -48,7 +48,7 @@ func (s *Server) centerFingerprintCheck(w http.ResponseWriter, r *http.Request, 
 	if observed == nil {
 		observed, err = s.probeFingerprint(r.Context(), browserID)
 		if err != nil {
-			http.Error(w, "fingerprint probe failed", http.StatusBadGateway)
+			s.writeNodeActionError(w, http.StatusBadGateway, "fingerprint probe failed", "fp5", browserID, err)
 			return
 		}
 	}

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"math"
 	"os"
 	"path/filepath"
@@ -53,6 +54,7 @@ type Manager struct {
 	wake    chan struct{}
 	ctx     context.Context
 	cancel  context.CancelFunc
+	errLog  *log.Logger
 }
 
 type runningInstance struct {
@@ -119,7 +121,8 @@ func NewManager(config ManagerConfig) (*Manager, error) {
 	}
 	config.VaultPub = capsule.VaultKeyPair{PublicKey: append([]byte(nil), config.VaultPub.PublicKey...), CenterPublicKey: append([]byte(nil), config.VaultPub.CenterPublicKey...), PassSlot: config.VaultPub.PassSlot}
 	ctx, cancel := context.WithCancel(context.Background())
-	manager := &Manager{config: config, running: make(map[string]*runningInstance), wake: make(chan struct{}, 1), ctx: ctx, cancel: cancel}
+	manager := &Manager{config: config, running: make(map[string]*runningInstance), wake: make(chan struct{}, 1), ctx: ctx, cancel: cancel,
+		errLog: osutil.NewRateLimitedErrorLog(os.Stderr, time.Minute, 256)}
 	manager.reconcileStartup()
 	go manager.uploadLoop()
 	return manager, nil
@@ -1443,11 +1446,16 @@ func (m *Manager) uploadLoop() {
 		}
 		for _, record := range records {
 			if err := sink.Put(m.ctx, record.BrowserID, record.StateSeq, record.Path, record.SHA256); err != nil {
+				if !errors.Is(err, context.Canceled) {
+					m.errLog.Printf("node: remote capsule sync failed browser=%s seq=%d err=%s", record.BrowserID, record.StateSeq, osutil.SanitizeErrorDetail(err.Error(), 180))
+				}
 				continue
 			}
 			_ = m.config.Store.MarkOutboxUploaded(record.BrowserID, record.StateSeq)
 			if keepCount > 0 {
-				_ = sink.Prune(m.ctx, record.BrowserID, keepCount)
+				if err := sink.Prune(m.ctx, record.BrowserID, keepCount); err != nil && !errors.Is(err, context.Canceled) {
+					m.errLog.Printf("node: remote capsule sync failed browser=%s seq=%d err=%s", record.BrowserID, record.StateSeq, osutil.SanitizeErrorDetail(err.Error(), 180))
+				}
 			}
 		}
 	}

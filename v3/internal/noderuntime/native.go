@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -149,15 +150,15 @@ func (b *NativeBackend) Start(ctx context.Context, spec BackendStartSpec) (Insta
 			select {
 			case err := <-displayWait:
 				if err == nil {
-					return nil, errors.New("display exited before its socket appeared")
+					return nil, withDisplayLogTail(errors.New("display exited before its socket appeared"), spec.Display.SocketPath)
 				}
-				return nil, fmt.Errorf("display exited before its socket appeared: %w", err)
+				return nil, withDisplayLogTail(fmt.Errorf("display exited before its socket appeared: %w", err), spec.Display.SocketPath)
 			case <-ctx.Done():
 				_ = displayCommand.Process.Signal(os.Interrupt)
 				return nil, ctx.Err()
 			case <-timer.C:
 				_ = displayCommand.Process.Signal(os.Interrupt)
-				return nil, fmt.Errorf("display socket did not appear: %s", spec.Display.SocketPath)
+				return nil, withDisplayLogTail(fmt.Errorf("display socket did not appear: %s", spec.Display.SocketPath), spec.Display.SocketPath)
 			case <-ticker.C:
 				if _, err := os.Stat(spec.Display.SocketPath); err == nil {
 					ready = true
@@ -176,19 +177,52 @@ func (b *NativeBackend) Start(ctx context.Context, spec BackendStartSpec) (Insta
 			return nil, err
 		}
 	}
+	browserLog, err := osutil.NewRotatingFileWriter(filepath.Join(spec.RuntimeDir, "browser.log"), 2<<20)
+	if err != nil {
+		_ = displayCommand.Process.Signal(os.Interrupt)
+		return nil, err
+	}
 	browserCommand := exec.Command(enginePath, spec.Launch.Args...)
 	browserCommand.Dir = spec.ProfileDir
 	browserCommand.Env = envSlice(launchEnv)
+	browserCommand.Stderr = browserLog
 	if err := browserCommand.Start(); err != nil {
+		_ = browserLog.Close()
 		_ = displayCommand.Process.Signal(os.Interrupt)
 		return nil, err
 	}
 	handle.browserCmd = browserCommand
+	handle.browserLog = browserLog
 	handle.procWG.Add(2)
 	go handle.waitBrowser()
 	go handle.waitDisplay()
 	go handle.finishAfterProcesses()
 	return handle, nil
+}
+
+func withDisplayLogTail(err error, socketPath string) error {
+	file, openErr := os.Open(filepath.Join(filepath.Dir(socketPath), "display.log"))
+	if openErr != nil {
+		return err
+	}
+	defer file.Close()
+	info, statErr := file.Stat()
+	if statErr != nil {
+		return err
+	}
+	start := max(info.Size()-2048, 0)
+	if _, seekErr := file.Seek(start, io.SeekStart); seekErr != nil {
+		return err
+	}
+	tail, readErr := io.ReadAll(io.LimitReader(file, 2048))
+	if readErr != nil {
+		return err
+	}
+	detail := osutil.SanitizeErrorDetail(string(tail), 160)
+	if detail == "" {
+		return err
+	}
+	return fmt.Errorf("%w: %s", err, detail)
 }
 
 var systemCJKFontDirs = []string{
@@ -296,6 +330,7 @@ type nativeHandle struct {
 	displayEnv  string
 	browserCmd  *exec.Cmd
 	displayCmd  *exec.Cmd
+	browserLog  *osutil.RotatingFileWriter
 	displayWait chan error
 	done        chan struct{}
 	events      chan ExitEvent
@@ -398,6 +433,7 @@ func (h *nativeHandle) RequestGracefulStop(ctx context.Context) error {
 
 func (h *nativeHandle) waitBrowser() {
 	err := h.browserCmd.Wait()
+	_ = h.browserLog.Close()
 	h.mu.Lock()
 	if h.browserErr != nil {
 		err = errors.Join(h.browserErr, err)

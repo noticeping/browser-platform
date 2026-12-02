@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 
 	"browser-platform/v3/internal/noderuntime"
@@ -149,7 +148,7 @@ func (s *Server) CleanBrowserCache(ctx context.Context, browserID string) (int64
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return 0, 0, fmt.Errorf("node cache cleanup returned HTTP %d", response.StatusCode)
+		return 0, 0, nodeTunnelHTTPError("node cache cleanup", response)
 	}
 	var result struct {
 		FreedBytes     int64  `json:"freed_bytes"`
@@ -173,7 +172,7 @@ func (s *Server) CleanBrowserDownloads(ctx context.Context, browserID string) (i
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return 0, 0, fmt.Errorf("node downloads cleanup returned HTTP %d", response.StatusCode)
+		return 0, 0, nodeTunnelHTTPError("node downloads cleanup", response)
 	}
 	var result struct {
 		FreedBytes     int64  `json:"freed_bytes"`
@@ -196,7 +195,7 @@ func (s *Server) ListBrowserSnapshots(ctx context.Context, browserID string) ([]
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, fmt.Errorf("node snapshot listing returned HTTP %d", response.StatusCode)
+		return nil, nodeTunnelHTTPError("node snapshot listing", response)
 	}
 	var result struct {
 		Snapshots []BrowserSnapshot `json:"snapshots"`
@@ -224,7 +223,7 @@ func (s *Server) CreateBrowserSnapshot(ctx context.Context, browserID, note stri
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return BrowserSnapshot{}, fmt.Errorf("node snapshot creation returned HTTP %d", response.StatusCode)
+		return BrowserSnapshot{}, nodeTunnelHTTPError("node snapshot creation", response)
 	}
 	var responseData struct {
 		Snapshot BrowserSnapshot     `json:"snapshot"`
@@ -273,9 +272,9 @@ func (s *Server) DeleteBrowserSnapshot(ctx context.Context, browserID string, ta
 	if err != nil {
 		return err
 	}
-	response.Body.Close()
+	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return fmt.Errorf("node snapshot deletion returned HTTP %d", response.StatusCode)
+		return nodeTunnelHTTPError("node snapshot deletion", response)
 	}
 	return nil
 }
@@ -291,7 +290,7 @@ func (s *Server) GetBrowserRound(ctx context.Context, browserID string) (noderun
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return noderuntime.RoundStatus{}, fmt.Errorf("node round status returned HTTP %d", response.StatusCode)
+		return noderuntime.RoundStatus{}, nodeTunnelHTTPError("node round status", response)
 	}
 	var envelope struct {
 		noderuntime.RoundStatus
@@ -338,7 +337,7 @@ func (s *Server) callBrowserRound(ctx context.Context, browserID string, body []
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return noderuntime.RoundStatus{}, fmt.Errorf("node round operation returned HTTP %d", response.StatusCode)
+		return noderuntime.RoundStatus{}, nodeTunnelHTTPError("node round operation", response)
 	}
 	var envelope struct {
 		noderuntime.RoundStatus

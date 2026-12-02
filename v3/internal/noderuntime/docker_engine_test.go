@@ -2,6 +2,7 @@ package noderuntime
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
@@ -15,6 +16,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"browser-platform/v3/internal/engines"
 )
 
 type dockerRequestRecord struct {
@@ -22,6 +25,108 @@ type dockerRequestRecord struct {
 	Path   string
 	Query  url.Values
 	Body   []byte
+}
+
+func TestDockerEngineTailLogs(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		payload []byte
+		want    string
+	}{
+		{name: "multiplexed frames", payload: append(dockerLogFrame(1, "stdout line\n"), dockerLogFrame(2, "stderr line\n")...), want: "stdout line\nstderr line\n"},
+		{name: "plain text", payload: []byte("plain worker output\n"), want: "plain worker output\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			socketPath := filepath.Join(t.TempDir(), "docker.sock")
+			listener, err := net.Listen("unix", socketPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != dockerAPIPrefix+"/containers/worker-id/logs" ||
+					r.URL.Query().Get("stdout") != "1" || r.URL.Query().Get("stderr") != "1" || r.URL.Query().Get("tail") != "15" {
+					t.Errorf("logs request = %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery)
+				}
+				_, _ = w.Write(test.payload)
+			})}
+			go server.Serve(listener)
+			t.Cleanup(func() {
+				server.Close()
+				listener.Close()
+			})
+			got, err := NewDockerEngine(socketPath).TailLogs(context.Background(), "worker-id", 15)
+			if err != nil || got != test.want {
+				t.Fatalf("TailLogs() = %q, %v, want %q", got, err, test.want)
+			}
+		})
+	}
+}
+
+func TestDockerBackendTimeoutIncludesContainerLogs(t *testing.T) {
+	t.Setenv("BP_WAIT_DISPLAY_SOCKET", "1")
+	socketPath := filepath.Join(t.TempDir(), "docker.sock")
+	listener, err := net.Listen("unix", socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == dockerAPIPrefix+"/networks/create":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, `{"Id":"network-id"}`)
+		case r.Method == http.MethodPost && r.URL.Path == dockerAPIPrefix+"/containers/create":
+			id := "worker-id"
+			if strings.HasSuffix(r.URL.Query().Get("name"), "-relay") {
+				id = "relay-id"
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, `{"Id":"`+id+`"}`)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/start"):
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/connect"):
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/logs"):
+			if !strings.Contains(r.URL.Path, "worker-id") {
+				_, _ = w.Write([]byte("relay startup output"))
+				return
+			}
+			_, _ = w.Write(dockerLogFrame(2, "worker display failed password=private-value\n"))
+		case r.Method == http.MethodDelete:
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.Error(w, `{"message":"unexpected request"}`, http.StatusNotFound)
+		}
+	})}
+	go server.Serve(listener)
+	t.Cleanup(func() {
+		server.Close()
+		listener.Close()
+	})
+	backend, err := NewDockerBackend(DockerBackendConfig{
+		GuardRelayImage: "relay:test", WorkerImages: map[string]string{"xvnc": "worker:test"}, ContainerEngine: NewDockerEngine(socketPath),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	_, err = backend.Start(context.Background(), BackendStartSpec{
+		BrowserID: "browser-timeout", RuntimeDir: filepath.Join(root, "runtime", "browser-timeout"),
+		ProfileDir: filepath.Join(root, "profiles", "browser-timeout"), EngineRoot: filepath.Join(root, "engines"), DisplayDriver: "xvnc",
+		Display: DisplayPlan{SocketPath: filepath.Join(root, "runtime", "browser-timeout", "display", "view.sock"), Env: map[string]string{}},
+		Launch:  engines.LaunchSpec{ExecutableRel: "browser"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "display socket did not appear") ||
+		!strings.Contains(err.Error(), "worker display failed password=***") || strings.Contains(err.Error(), "private-value") {
+		t.Fatalf("Docker display timeout error = %v", err)
+	}
+}
+
+func dockerLogFrame(stream byte, payload string) []byte {
+	frame := make([]byte, 8+len(payload))
+	frame[0] = stream
+	binary.BigEndian.PutUint32(frame[4:8], uint32(len(payload)))
+	copy(frame[8:], payload)
+	return frame
 }
 
 func TestDockerEngineUnixSocketMethods(t *testing.T) {

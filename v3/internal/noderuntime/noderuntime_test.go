@@ -828,6 +828,62 @@ func TestWindowExitAndStrictLeaseSeal(t *testing.T) {
 func displayCommand() CommandConfig {
 	return CommandConfig{Executable: "/bin/sh", Args: []string{"-c", "trap 'exit 0' INT TERM; while :; do sleep 0.05; done"}}
 }
+
+func TestNativeBackendWritesBrowserStderrLog(t *testing.T) {
+	root := t.TempDir()
+	engineRoot := filepath.Join(root, "engines")
+	runtimeDir := filepath.Join(root, "runtime", "browser-log")
+	profileDir := filepath.Join(root, "profiles", "browser-log")
+	for _, dir := range []string{engineRoot, runtimeDir, profileDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(engineRoot, "browser.sh"), []byte("#!/bin/sh\nprintf 'browser diagnostic\\n' >&2\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	backend, err := NewNativeBackend(NativeBackendConfig{EngineRoot: engineRoot, XvncCommand: displayCommand()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := backend.Start(context.Background(), BackendStartSpec{
+		BrowserID: "browser-log", RuntimeDir: runtimeDir, ProfileDir: profileDir, EngineRoot: engineRoot, DisplayDriver: "xvnc",
+		Display: DisplayPlan{SocketPath: filepath.Join(runtimeDir, "display", "view.sock"), Env: map[string]string{}},
+		Launch:  engines.LaunchSpec{ExecutableRel: "browser.sh", Env: map[string]string{}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-handle.WaitExit()
+	got, err := os.ReadFile(filepath.Join(runtimeDir, "browser.log"))
+	if err != nil || !strings.Contains(string(got), "browser diagnostic") {
+		t.Fatalf("browser.log = %q, %v", got, err)
+	}
+}
+
+func TestNativeBackendDisplayFailureIncludesSanitizedLogTail(t *testing.T) {
+	t.Setenv("BP_WAIT_DISPLAY_SOCKET", "1")
+	root := t.TempDir()
+	engineRoot := filepath.Join(root, "engines")
+	runtimeDir := filepath.Join(root, "runtime", "display-failure")
+	displayDir := filepath.Join(runtimeDir, "display")
+	if err := os.MkdirAll(engineRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	backend, err := NewNativeBackend(NativeBackendConfig{EngineRoot: engineRoot,
+		XvncCommand: CommandConfig{Executable: "/bin/sh", Args: []string{"-c", "printf 'display startup failed password=display-secret\\n' >&2; exit 7"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = backend.Start(context.Background(), BackendStartSpec{
+		BrowserID: "display-failure", RuntimeDir: runtimeDir, EngineRoot: engineRoot, DisplayDriver: "xvnc",
+		Display: DisplayPlan{SocketPath: filepath.Join(displayDir, "view.sock"), Env: map[string]string{}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "display startup failed password=***") || strings.Contains(err.Error(), "display-secret") {
+		t.Fatalf("display start error = %v", err)
+	}
+}
+
 func stop(t *testing.T, handle InstanceHandle) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)

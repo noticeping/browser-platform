@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -25,7 +26,8 @@ func TestCallNodeStateIncludesNodeErrorBody(t *testing.T) {
 	}
 	path := "/_center/browsers/missing-browser/start"
 	_, err = test.server.callNodeState(context.Background(), enrollment.NodeID, http.MethodPost, path, []byte(`{}`))
-	if err == nil || err.Error() != "node tunnel returned HTTP 409: browser start failed" {
+	if err == nil || !strings.HasPrefix(err.Error(), "node tunnel returned HTTP 409: browser start failed: ") ||
+		!strings.Contains(err.Error(), "no rows in result set") {
 		t.Fatalf("node error = %v", err)
 	}
 	_, err = test.server.callNodeState(context.Background(), enrollment.NodeID, http.MethodHead, path, []byte(`{}`))

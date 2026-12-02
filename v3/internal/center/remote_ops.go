@@ -13,12 +13,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"browser-platform/v3/internal/backupsink"
 	"browser-platform/v3/internal/capsule"
 	"browser-platform/v3/internal/engines"
+	"browser-platform/v3/internal/osutil"
 	"browser-platform/v3/internal/sqlstore"
 )
 
@@ -232,7 +232,7 @@ func (s *Server) ListNodeEngines(ctx context.Context, nodeID string) (NodeEngine
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return NodeEnginesResponse{}, fmt.Errorf("node engine listing returned HTTP %d", response.StatusCode)
+		return NodeEnginesResponse{}, nodeTunnelHTTPError("node engine listing", response)
 	}
 	var result NodeEnginesResponse
 	err = json.NewDecoder(response.Body).Decode(&result)
@@ -246,7 +246,7 @@ func (s *Server) GetNodeEngineInstallStatus(ctx context.Context, nodeID string) 
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return NodeEngineInstallStatusResponse{}, fmt.Errorf("node engine install status returned HTTP %d", response.StatusCode)
+		return NodeEngineInstallStatusResponse{}, nodeTunnelHTTPError("node engine install status", response)
 	}
 	var result NodeEngineInstallStatusResponse
 	err = json.NewDecoder(response.Body).Decode(&result)
@@ -264,12 +264,7 @@ func (s *Server) StartNodeEngineInstall(ctx context.Context, nodeID string, req 
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		raw, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-		msg := strings.TrimSpace(string(raw))
-		if msg == "" {
-			msg = fmt.Sprintf("node engine install returned HTTP %d", response.StatusCode)
-		}
-		return engines.InstallProgress{}, response.StatusCode, errors.New(msg)
+		return engines.InstallProgress{}, response.StatusCode, nodeTunnelHTTPError("node engine install", response)
 	}
 	var progress engines.InstallProgress
 	err = json.NewDecoder(response.Body).Decode(&progress)
@@ -289,7 +284,7 @@ func (s *Server) CancelNodeEngineInstall(ctx context.Context, nodeID, engine str
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return engines.InstallProgress{}, nodeRemoteHTTPError{StatusCode: response.StatusCode}
+		return engines.InstallProgress{}, nodeRemoteHTTPError{StatusCode: response.StatusCode, Message: nodeTunnelHTTPError("node engine install cancellation", response).Error()}
 	}
 	var progress engines.InstallProgress
 	err = json.NewDecoder(response.Body).Decode(&progress)
@@ -325,7 +320,7 @@ func (s *Server) nodeEngineRequest(ctx context.Context, nodeID, method, path str
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return fmt.Errorf("node engine request returned HTTP %d", response.StatusCode)
+		return nodeTunnelHTTPError("node engine request", response)
 	}
 	return nil
 }
@@ -335,9 +330,9 @@ func (s *Server) TriggerNodeReport(ctx context.Context, nodeID string) error {
 	if err != nil {
 		return err
 	}
-	response.Body.Close()
+	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return fmt.Errorf("node report returned HTTP %d", response.StatusCode)
+		return nodeTunnelHTTPError("node report", response)
 	}
 	return nil
 }
@@ -630,6 +625,7 @@ func (s *Server) mirrorCapsule(browserID string, sequence uint64, path, digest s
 	}
 	go func() {
 		if err := sink.Put(context.Background(), browserID, sequence, path, digest); err != nil {
+			s.errLog.Printf("center: remote capsule sync failed browser=%s seq=%d err=%s", browserID, sequence, osutil.SanitizeErrorDetail(err.Error(), 180))
 			return
 		}
 		if browserCfg.KeepCount > 0 {

@@ -6,8 +6,10 @@ import (
 	"crypto/x509"
 	"database/sql"
 	"errors"
+	"log"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -74,6 +76,7 @@ type Server struct {
 	panelHost         string
 	panelAuthority    string
 	httpClient        *http.Client
+	errLog            *log.Logger
 	mu                sync.Mutex
 	sessions          map[string]centerSession
 	mcpSessions       map[string]*centerMcpSession
@@ -151,7 +154,7 @@ func New(cfg Config) (*Server, error) {
 	s := &Server{
 		cfg: cfg, store: store, ca: ca, vaultKey: vaultKey, encKeyID: encKeyID, initialPassword: initialPassword,
 		secureCookie: origin.Scheme == "https", panelHost: origin.Hostname(), panelAuthority: origin.Host,
-		httpClient: &http.Client{Timeout: 30 * time.Second}, sessions: make(map[string]centerSession),
+		httpClient: &http.Client{Timeout: 30 * time.Second}, errLog: osutil.NewRateLimitedErrorLog(os.Stderr, time.Minute, 256), sessions: make(map[string]centerSession),
 		mcpSessions: make(map[string]*centerMcpSession), tunnelPools: make(map[string]*nodeTunnelPool),
 		tunnelClients: make(map[string]*http.Client), centerViews: make(map[string]map[string]context.CancelFunc),
 		pendingTOTPSetups: make(map[string]pendingTOTPSetup),

@@ -602,6 +602,10 @@ table.data-table { width: 100%; border-collapse: collapse; text-align: left; }
 .data-table td {
   padding: 13px 14px; border-bottom: 1px solid var(--border-subtle); vertical-align: middle; font-size: 13.5px;
 }
+.data-table td.cmd-result {
+  min-width: 200px; max-width: 440px; white-space: normal; overflow-wrap: anywhere;
+  font-size: 12.5px; line-height: 1.45; color: var(--text-secondary);
+}
 .data-table tbody tr { transition: background 0.12s ease; }
 .data-table tbody tr:last-child td { border-bottom: 0; }
 .data-table tbody tr:hover { background: var(--bg-surface-subtle); }

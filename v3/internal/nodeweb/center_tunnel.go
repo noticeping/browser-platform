@@ -2,6 +2,7 @@ package nodeweb
 
 import (
 	"bufio"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"browser-platform/v3/internal/osutil"
 )
 
 var errTunnelAuthRejected = errors.New("center tunnel authentication rejected")
@@ -96,6 +99,9 @@ func (s *Server) centerTunnelLoop(workerIndex int) {
 			if json.Unmarshal([]byte(enrollmentJSON), &enrollment) == nil && enrollment.MTLSURL != "" {
 				conn, reader, err := s.dialCenterTunnel(enrollment)
 				tunnelErr = err
+				if err != nil && !errors.Is(err, context.Canceled) {
+					s.errLog.Printf("node: center tunnel dial failed err=%s", osutil.SanitizeErrorDetail(err.Error(), 180))
+				}
 				if err == nil {
 					backoff = 0
 					s.tunnelMu.Lock()

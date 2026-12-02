@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"sort"
@@ -75,7 +74,7 @@ func (s *Server) GetCollabState(ctx context.Context, browserID string) (noderunt
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return noderuntime.CollabState{}, fmt.Errorf("node collab state returned HTTP %d", response.StatusCode)
+		return noderuntime.CollabState{}, nodeTunnelHTTPError("node collab state", response)
 	}
 	var state noderuntime.CollabState
 	err = json.NewDecoder(response.Body).Decode(&state)
@@ -101,7 +100,7 @@ func (s *Server) ApplyCollabAction(ctx context.Context, browserID, action, reaso
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return noderuntime.CollabState{}, fmt.Errorf("node collab action returned HTTP %d", response.StatusCode)
+		return noderuntime.CollabState{}, nodeTunnelHTTPError("node collab action", response)
 	}
 	var result struct {
 		CollabState noderuntime.CollabState `json:"collab_state"`
@@ -128,7 +127,7 @@ func (s *Server) RunFingerprintCheck(ctx context.Context, browserID string) (nod
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return noderuntime.FP5Report{}, fmt.Errorf("node fingerprint check returned HTTP %d", response.StatusCode)
+		return noderuntime.FP5Report{}, nodeTunnelHTTPError("node fingerprint check", response)
 	}
 	var report noderuntime.FP5Report
 	if err := json.NewDecoder(response.Body).Decode(&report); err != nil {

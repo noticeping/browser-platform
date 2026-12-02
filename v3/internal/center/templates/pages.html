@@ -1692,7 +1692,7 @@
   {{if .Rows}}
   <div class="table-wrap">
     <table class="data-table">
-      <thead><tr><th>时间 (UTC)</th><th>操作</th><th>节点</th><th>浏览器</th><th>状态</th><th>结果代码</th></tr></thead>
+      <thead><tr><th>时间 (UTC)</th><th>操作</th><th>节点</th><th>浏览器</th><th>状态</th><th>结果 / 诊断</th></tr></thead>
       <tbody>
         {{range .Rows}}
         <tr>
@@ -1707,7 +1707,7 @@
             {{if .BrowserID}}<button type="button" class="id-hover-badge" data-copy-text="{{.BrowserID}}" title="浏览器 ID：{{.BrowserID}}（点击复制）">ID</button>{{else}}<span class="cell-sub">—</span>{{end}}
           </td>
           <td><span class="badge {{.StateTone}}"><span class="badge-dot"></span>{{.State}}</span></td>
-          <td class="mono">{{if .ResultCode}}{{.ResultCode}}{{else}}—{{end}}</td>
+          <td class="mono cmd-result">{{if .ResultCode}}{{.ResultCode}}{{else}}—{{end}}</td>
         </tr>
         {{end}}
       </tbody>

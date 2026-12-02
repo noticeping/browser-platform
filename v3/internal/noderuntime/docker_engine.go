@@ -3,6 +3,7 @@ package noderuntime
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -291,6 +292,38 @@ func (e *DockerEngine) List(ctx context.Context, key, value string) ([]Container
 		result = append(result, ContainerInfo{ID: container.ID, Name: name, Labels: container.Labels})
 	}
 	return result, nil
+}
+
+func (e *DockerEngine) TailLogs(ctx context.Context, id string, tailLines int) (string, error) {
+	query := url.Values{"stdout": []string{"1"}, "stderr": []string{"1"}, "tail": []string{fmt.Sprint(tailLines)}}
+	path := dockerAPIPrefix + "/containers/" + url.PathEscape(id) + "/logs?" + query.Encode()
+	response, err := e.request(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return "", err
+	}
+	defer response.Body.Close()
+	stream, err := io.ReadAll(io.LimitReader(response.Body, 4096))
+	if err != nil {
+		return "", err
+	}
+	return dockerLogText(stream), nil
+}
+
+func dockerLogText(stream []byte) string {
+	if len(stream) < 8 || stream[0] > 3 || stream[1] != 0 || stream[2] != 0 || stream[3] != 0 {
+		return string(stream)
+	}
+	var text bytes.Buffer
+	for len(stream) >= 8 && stream[0] <= 3 && stream[1] == 0 && stream[2] == 0 && stream[3] == 0 {
+		frameLength := uint64(binary.BigEndian.Uint32(stream[4:8]))
+		payloadLength := min(frameLength, uint64(len(stream)-8))
+		text.Write(stream[8 : 8+int(payloadLength)])
+		if payloadLength < frameLength {
+			break
+		}
+		stream = stream[8+int(frameLength):]
+	}
+	return text.String()
 }
 
 func (e *DockerEngine) MemoryMiB(ctx context.Context, id string) (uint64, error) {

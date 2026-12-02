@@ -282,7 +282,12 @@ func (s *Server) buildHeartbeatRequest(certSerial string, browsers []sqlstore.No
 	return request, currentSnapshots, sentSnapshots
 }
 
-func (s *Server) syncCenterOnce() error {
+func (s *Server) syncCenterOnce() (syncErr error) {
+	defer func() {
+		if syncErr != nil && !errors.Is(syncErr, sql.ErrNoRows) && !errors.Is(syncErr, context.Canceled) {
+			s.errLog.Printf("node: center sync failed err=%s", osutil.SanitizeErrorDetail(syncErr.Error(), 180))
+		}
+	}()
 	s.centerSyncMu.Lock()
 	defer s.centerSyncMu.Unlock()
 	encoded, err := s.store.GetSetting("enrollment_json")
@@ -513,7 +518,12 @@ func (s *Server) cachedCenterHTTPClient(enrollment centerEnrollment) (*http.Clie
 	return client, nil
 }
 
-func (s *Server) uploadCenterOutbox(client *http.Client, enrollment centerEnrollment) error {
+func (s *Server) uploadCenterOutbox(client *http.Client, enrollment centerEnrollment) (uploadErr error) {
+	defer func() {
+		if uploadErr != nil {
+			s.errLog.Printf("node: center capsule upload failed err=%s", osutil.SanitizeErrorDetail(uploadErr.Error(), 180))
+		}
+	}()
 	records, err := s.store.PendingCenterOutbox()
 	if err != nil {
 		return err

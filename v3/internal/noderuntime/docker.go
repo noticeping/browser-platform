@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"browser-platform/v3/internal/osutil"
 )
 
 const BrowserIDLabel = "io.bp.v3.browser_id"
@@ -57,6 +59,10 @@ type ContainerEngine interface {
 
 type containerMemoryReader interface {
 	MemoryMiB(context.Context, string) (uint64, error)
+}
+
+type containerLogReader interface {
+	TailLogs(context.Context, string, int) (string, error)
 }
 
 type DockerBackendConfig struct {
@@ -215,11 +221,25 @@ func (b *DockerBackend) Start(ctx context.Context, spec BackendStartSpec) (Insta
 				return nil, ctx.Err()
 			case <-timer.C:
 				ready = true
+				logDetail := ""
+				if logReader, ok := b.config.ContainerEngine.(containerLogReader); ok {
+					logCtx, cancelLogs := context.WithTimeout(context.Background(), 2*time.Second)
+					logDetail, _ = logReader.TailLogs(logCtx, workerID, 15)
+					if strings.TrimSpace(logDetail) == "" {
+						logDetail, _ = logReader.TailLogs(logCtx, relayID, 15)
+					}
+					cancelLogs()
+					logDetail = osutil.SanitizeErrorDetail(logDetail, 180)
+				}
 				_ = b.config.ContainerEngine.Remove(context.Background(), workerID)
 				_ = b.config.ContainerEngine.Remove(context.Background(), relayID)
 				removeNetwork()
 				ticker.Stop()
-				return nil, fmt.Errorf("display socket did not appear: %s", spec.Display.SocketPath)
+				message := fmt.Sprintf("display socket did not appear: %s", spec.Display.SocketPath)
+				if logDetail != "" {
+					message += ": " + logDetail
+				}
+				return nil, errors.New(message)
 			case <-ticker.C:
 				if _, err := os.Stat(spec.Display.SocketPath); err == nil {
 					ready = true

@@ -2,6 +2,7 @@ package nodeweb
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -133,7 +134,7 @@ func (s *Server) centerCleanBrowserCache(w http.ResponseWriter, r *http.Request,
 	}
 	freed, err := s.manager.CleanBrowserCache(browserID)
 	if err != nil {
-		http.Error(w, "browser cache cleanup failed", http.StatusConflict)
+		s.writeNodeActionError(w, http.StatusConflict, "browser cache cleanup failed", "cache-clear", browserID, err)
 		return
 	}
 	writeNodeJSON(w, http.StatusOK, struct {
@@ -149,7 +150,7 @@ func (s *Server) centerCleanBrowserDownloads(w http.ResponseWriter, r *http.Requ
 	}
 	freed, err := s.manager.CleanBrowserDownloads(browserID)
 	if err != nil {
-		http.Error(w, "browser downloads cleanup failed", http.StatusConflict)
+		s.writeNodeActionError(w, http.StatusConflict, "browser downloads cleanup failed", "downloads-clear", browserID, err)
 		return
 	}
 	writeNodeJSON(w, http.StatusOK, struct {
@@ -162,7 +163,7 @@ func (s *Server) centerBrowserSnapshots(w http.ResponseWriter, r *http.Request, 
 	if r.Method == http.MethodGet {
 		records, err := s.store.ListPinnedSnapshots(browserID)
 		if err != nil {
-			http.Error(w, "snapshot listing failed", http.StatusInternalServerError)
+			s.writeNodeActionError(w, http.StatusInternalServerError, "snapshot listing failed", "snapshots-list", browserID, err)
 			return
 		}
 		snapshots := make([]snapshotSummary, 0, len(records))
@@ -187,16 +188,16 @@ func (s *Server) centerBrowserSnapshots(w http.ResponseWriter, r *http.Request, 
 	}
 	record, err := s.manager.CreateNamedSnapshot(browserID, request.Note)
 	if err != nil {
-		http.Error(w, "snapshot creation failed", http.StatusConflict)
+		s.writeNodeActionError(w, http.StatusConflict, "snapshot creation failed", "snapshots-create", browserID, err)
 		return
 	}
 	browser, err := s.store.LoadBrowser(browserID)
 	if err != nil {
-		http.Error(w, "snapshot created but browser state is unavailable", http.StatusInternalServerError)
+		s.writeNodeActionError(w, http.StatusInternalServerError, "snapshot created but browser state is unavailable", "snapshots-load-browser", browserID, err)
 		return
 	}
 	writeNodeJSON(w, http.StatusCreated, struct {
-		Snapshot snapshotSummary      `json:"snapshot"`
+		Snapshot snapshotSummary     `json:"snapshot"`
 		State    managedBrowserState `json:"state"`
 	}{Snapshot: summarizeSnapshot(s.cfg.Dir, record), State: managedBrowserState{BrowserID: browser.ID,
 		OwnerEpoch: browser.OwnerEpoch, StateSeq: browser.StateSeq, ConfigRev: browser.ConfigRev,
@@ -253,7 +254,10 @@ func (s *Server) centerRestoreBrowserSnapshot(w http.ResponseWriter, r *http.Req
 	header, err := capsule.InspectHeader(file)
 	file.Close()
 	if err != nil || header.BrowserID != browserID || header.StateSeq != request.TargetSeq {
-		http.Error(w, "snapshot capsule is invalid", http.StatusBadRequest)
+		if err == nil {
+			err = errors.New("snapshot capsule header does not match requested browser and sequence")
+		}
+		s.writeNodeActionError(w, http.StatusBadRequest, "snapshot capsule is invalid", "snapshots-inspect-capsule", browserID, err)
 		return
 	}
 	unlock := noderuntime.UnlockMaterial{Passphrase: request.Passphrase}
@@ -262,11 +266,11 @@ func (s *Server) centerRestoreBrowserSnapshot(w http.ResponseWriter, r *http.Req
 		unlock = noderuntime.UnlockMaterial{DEK: dek}
 	}
 	if unwrapErr != nil && request.Passphrase == "" {
-		http.Error(w, "snapshot unlock material is required", http.StatusBadRequest)
+		s.writeNodeActionError(w, http.StatusBadRequest, "snapshot unlock material is required", "snapshots-unwrap-key", browserID, unwrapErr)
 		return
 	}
 	if _, err := s.manager.RestoreNamedSnapshot(browserID, request.TargetSeq, unlock); err != nil {
-		http.Error(w, "snapshot restore failed", http.StatusConflict)
+		s.writeNodeActionError(w, http.StatusConflict, "snapshot restore failed", "snapshots-restore", browserID, err)
 		return
 	}
 	writeManagedBrowserState(w, s, browserID)
@@ -285,7 +289,7 @@ func (s *Server) centerDeleteBrowserSnapshot(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if err := s.manager.DeleteNamedSnapshot(browserID, request.TargetSeq); err != nil {
-		http.Error(w, "snapshot delete failed", http.StatusInternalServerError)
+		s.writeNodeActionError(w, http.StatusInternalServerError, "snapshot delete failed", "snapshots-delete", browserID, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -295,7 +299,7 @@ func (s *Server) centerBrowserRound(w http.ResponseWriter, r *http.Request, brow
 	if r.Method == http.MethodGet {
 		status, err := s.manager.AccountRoundStatus(browserID)
 		if err != nil {
-			http.Error(w, "round status unavailable", http.StatusNotFound)
+			s.writeNodeActionError(w, http.StatusNotFound, "round status unavailable", "round-status", browserID, err)
 			return
 		}
 		writeNodeJSON(w, http.StatusOK, status)
@@ -354,7 +358,7 @@ func (s *Server) centerBrowserRound(w http.ResponseWriter, r *http.Request, brow
 		return
 	}
 	if err != nil {
-		http.Error(w, "account round operation failed", http.StatusConflict)
+		s.writeNodeActionError(w, http.StatusConflict, "account round operation failed", "round-operation", browserID, err)
 		return
 	}
 	browser, loadErr := s.store.LoadBrowser(browserID)
