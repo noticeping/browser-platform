@@ -650,17 +650,25 @@ func centerTunnelNativeBackend(t *testing.T, dir string, selkiesAvailable bool) 
 	if err := os.MkdirAll(engineDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	childBinary := os.Getenv("BP_CENTER_TEST_CHILD_BINARY")
+	if childBinary == "" {
+		executable, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		childBinary = executable
+	}
 	displayCommand := filepath.Join(dir, "display-child")
-	displayScript := "#!/bin/sh\nexec env BP_CENTER_TEST_DISPLAY_CHILD=1 \"$BP_CENTER_TEST_CHILD_BINARY\" -test.run=TestCenterTunnelDisplayChildProcess\n"
+	displayScript := fmt.Sprintf("#!/bin/sh\nexec env BP_CENTER_TEST_DISPLAY_CHILD=1 %q -test.run=TestCenterTunnelDisplayChildProcess\n", childBinary)
 	if err := os.WriteFile(displayCommand, []byte(displayScript), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	xvncDisplayCommand := filepath.Join(dir, "xvnc-display-child")
-	xvncDisplayScript := "#!/bin/sh\nexec env BP_CENTER_TEST_DISPLAY_CHILD=1 \"$BP_CENTER_TEST_CHILD_BINARY\" -test.run=TestCenterTunnelDisplayChildProcess\n"
+	xvncDisplayScript := fmt.Sprintf("#!/bin/sh\nexec env BP_CENTER_TEST_DISPLAY_CHILD=1 %q -test.run=TestCenterTunnelDisplayChildProcess\n", childBinary)
 	if err := os.WriteFile(xvncDisplayCommand, []byte(xvncDisplayScript), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	browserScript := "#!/bin/sh\nif [ ! -f \"$BP_PROFILE_DIR/Cookies\" ]; then printf 'e2e-profile-cookie' > \"$BP_PROFILE_DIR/Cookies\"; fi\nexec env BP_CENTER_TEST_BROWSER_CHILD=1 \"$BP_CENTER_TEST_CHILD_BINARY\" -test.run=TestCenterTunnelBrowserChildProcess\n"
+	browserScript := fmt.Sprintf("#!/bin/sh\nif [ ! -f \"$BP_PROFILE_DIR/Cookies\" ]; then printf 'e2e-profile-cookie' > \"$BP_PROFILE_DIR/Cookies\"; fi\nexec env BP_CENTER_TEST_BROWSER_CHILD=1 %q -test.run=TestCenterTunnelBrowserChildProcess\n", childBinary)
 	if err := os.WriteFile(filepath.Join(engineDir, "chrome"), []byte(browserScript), 0o700); err != nil {
 		t.Fatal(err)
 	}
