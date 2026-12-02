@@ -106,8 +106,10 @@ type BrowserSummaryRow struct {
 }
 
 type NodeEnginePill struct {
-	Engine  string
-	Version string
+	Engine          string
+	Version         string
+	UpstreamVersion string `json:"upstream_version,omitempty"`
+	UpdateRelation  string `json:"update_relation,omitempty"`
 }
 
 type NodeSummaryRow struct {
@@ -300,6 +302,7 @@ type NodeEnginesPageView struct {
 	Catalog           []engines.CatalogEntry
 	InstallJobs       map[string]engines.InstallProgress
 	HasActiveInstall  bool
+	HasCachedUpdates  bool
 	InstalledVersions map[string]string
 }
 

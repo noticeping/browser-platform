@@ -155,13 +155,22 @@ func (s *Server) nodeEngineCheckUpdates(w http.ResponseWriter, r *http.Request, 
 		goarch = "amd64"
 	}
 	releases := s.upstreamChecker.Check(r.Context(), goos, goarch, r.URL.Query().Get("force") == "1")
+	relations := make(map[string]engines.VersionRelation)
+	for _, installed := range summary.InstalledEngines {
+		release, found := releases[installed.Engine]
+		if !found || release.Error != "" || release.Version == "" {
+			continue
+		}
+		relations[installed.Engine] = engines.CompareVersion(installed.Version, release.Version)
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, struct {
 		GOOS      string                             `json:"goos"`
 		GOARCH    string                             `json:"goarch"`
 		CheckedAt int64                              `json:"checked_at"`
 		Releases  map[string]engines.UpstreamRelease `json:"releases"`
-	}{GOOS: goos, GOARCH: goarch, CheckedAt: s.now().Unix(), Releases: releases})
+		Relations map[string]engines.VersionRelation `json:"relations,omitempty"`
+	}{GOOS: goos, GOARCH: goarch, CheckedAt: s.now().Unix(), Releases: releases, Relations: relations})
 }
 
 func (s *Server) pageMeta(csrf, nav, title, subtitle, refresh string, flash centerSession, stats []uikit.StatCard) PageMeta {
@@ -552,6 +561,7 @@ func (s *Server) nodeSummary(node sqlstore.CenterNodeRecord, browserCount int) N
 		} `json:"installed_engines"`
 	}
 	_ = json.Unmarshal([]byte(node.CapabilitiesJSON), &capabilities)
+	cachedEngines := s.upstreamChecker.Cached(capabilities.GOOS, capabilities.GOARCH)
 	latest := s.CachedPlatformRelease()
 	if capabilities.DeployMode == "" {
 		capabilities.DeployMode = "native"
@@ -631,9 +641,19 @@ func (s *Server) nodeSummary(node sqlstore.CenterNodeRecord, browserCount int) N
 		certStatusText = "轮换待确认"
 		certStatusTone = "warning"
 	}
-	engines := make([]NodeEnginePill, 0, len(capabilities.InstalledEngines))
+	installedPills := make([]NodeEnginePill, 0, len(capabilities.InstalledEngines))
 	for _, item := range capabilities.InstalledEngines {
-		engines = append(engines, NodeEnginePill{Engine: item.Engine, Version: item.Version})
+		pill := NodeEnginePill{Engine: item.Engine, Version: item.Version}
+		if cachedEngines != nil {
+			if release, found := cachedEngines[item.Engine]; found && release.Error == "" && release.Version != "" {
+				relation := engines.CompareVersion(item.Version, release.Version)
+				if relation.HasUpdate() {
+					pill.UpstreamVersion = release.Version
+					pill.UpdateRelation = string(relation)
+				}
+			}
+		}
+		installedPills = append(installedPills, pill)
 	}
 	memText, memPct, memTone := formatUsageMiB(capabilities.MemUsedMiB, capabilities.MemTotalMiB)
 	diskText, diskPct, diskTone := formatUsageMiB(capabilities.DiskUsedMiB, capabilities.DiskTotalMiB)
@@ -658,7 +678,7 @@ func (s *Server) nodeSummary(node sqlstore.CenterNodeRecord, browserCount int) N
 	capsMeta, _ := json.Marshal(struct {
 		Engines []NodeEnginePill `json:"engines"`
 		Drivers []string         `json:"drivers"`
-	}{Engines: engines, Drivers: capabilities.DisplayDrivers})
+	}{Engines: installedPills, Drivers: capabilities.DisplayDrivers})
 	return NodeSummaryRow{
 		ID: node.ID, Name: node.Name, HeartbeatIntervalSeconds: directCfg.HeartbeatIntervalSeconds,
 		EffectiveHeartbeatSeconds: effectiveHeartbeatSeconds, GlobalHeartbeatSeconds: globalHeartbeatSeconds, TierLabel: tier, TierTone: "info",
@@ -679,7 +699,7 @@ func (s *Server) nodeSummary(node sqlstore.CenterNodeRecord, browserCount int) N
 		TLSCertState: capabilities.TLSCertState, TLSCertNotAfterText: tlsCertNotAfterText, TLSCertError: capabilities.TLSCertError,
 		ViewModeLabel: viewModeLabel,
 		BrowserCount:  browserCount, ActiveBrowsers: capabilities.ActiveBrowsers,
-		InstalledEngines: engines, DisplayDrivers: capabilities.DisplayDrivers, CapabilitiesMetaJSON: string(capsMeta),
+		InstalledEngines: installedPills, DisplayDrivers: capabilities.DisplayDrivers, CapabilitiesMetaJSON: string(capsMeta),
 		MemText: memText, MemPct: memPct, MemTone: memTone,
 		DiskText: diskText, DiskPct: diskPct, DiskTone: diskTone,
 	}
@@ -995,6 +1015,7 @@ func (s *Server) renderNodeEngines(w http.ResponseWriter, r *http.Request, nodeI
 	if !view.Online {
 		view.Catalog = engines.CatalogForPlatform(view.GOOS, view.GOARCH)
 	}
+	view.HasCachedUpdates = s.upstreamChecker.Cached(view.GOOS, view.GOARCH) != nil
 	meta := s.pageMeta(csrf, "nodes", "节点引擎管理 · "+node.Name, "通过反向 mTLS 通道远程查看、登记或移除该节点上的浏览器引擎。", "/nodes/"+nodeID+"/engines", flash, nil)
 	if err := RenderNodeEnginesPage(w, http.StatusOK, meta, view); err != nil {
 		http.Error(w, "page render failed", http.StatusInternalServerError)

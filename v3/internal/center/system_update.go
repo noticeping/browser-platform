@@ -11,10 +11,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
 	"browser-platform/v3/internal/buildinfo"
+	"browser-platform/v3/internal/engines"
 	"browser-platform/v3/internal/selfupdate"
 )
 
@@ -152,12 +154,113 @@ func (s *Server) checkPlatformReleaseAction(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusOK, release)
 		return
 	}
+	returnPath := safeReturnPath(r.FormValue("return"), "/settings?tab=system")
+	var engineUpdates clusterEngineUpdateSummary
+	var engineCheckErr error
+	if returnPath == "/nodes" {
+		engineUpdates, engineCheckErr = s.refreshClusterEngineUpdates(r.Context())
+	}
 	message, tone := "最新版本："+release.Tag, "success"
 	if release.Error != "" {
 		message, tone = "检查版本失败："+release.Error, "danger"
 	}
+	if returnPath == "/nodes" && release.Error == "" {
+		if engineCheckErr != nil {
+			message += "；内核上游检查失败"
+			tone = "warning"
+		}
+		if engineCheckErr == nil && engineUpdates.UpdatedNodeCount > 0 {
+			message += fmt.Sprintf("；另有 %d 个节点发现可更新内核（%s）", engineUpdates.UpdatedNodeCount, strings.Join(engineUpdates.Updates, "、"))
+		}
+		if engineCheckErr == nil && engineUpdates.Failed {
+			message += "；内核上游检查失败"
+			tone = "warning"
+		}
+		if engineCheckErr == nil && engineUpdates.CheckedPlatforms && engineUpdates.UpdatedNodeCount == 0 && !engineUpdates.Failed {
+			message += "；已核验内核上游，当前均为最新"
+		}
+	}
 	s.setFlash(sessionID, message, tone)
-	http.Redirect(w, r, safeReturnPath(r.FormValue("return"), "/settings?tab=system"), http.StatusSeeOther)
+	http.Redirect(w, r, returnPath, http.StatusSeeOther)
+}
+
+type clusterEngineUpdateSummary struct {
+	UpdatedNodeCount int
+	Updates          []string
+	CheckedPlatforms bool
+	Failed           bool
+}
+
+func (s *Server) refreshClusterEngineUpdates(ctx context.Context) (clusterEngineUpdateSummary, error) {
+	nodes, err := s.store.ListNodes()
+	if err != nil {
+		return clusterEngineUpdateSummary{}, err
+	}
+	type platform struct {
+		goos   string
+		goarch string
+	}
+	type installedEngine struct {
+		Engine  string `json:"engine"`
+		Version string `json:"version"`
+	}
+	type nodeCapabilities struct {
+		GOOS             string            `json:"goos"`
+		GOARCH           string            `json:"goarch"`
+		InstalledEngines []installedEngine `json:"installed_engines"`
+	}
+	platforms := make(map[platform]struct{})
+	capabilitiesByNode := make(map[string]nodeCapabilities, len(nodes))
+	for _, node := range nodes {
+		var capabilities nodeCapabilities
+		_ = json.Unmarshal([]byte(node.CapabilitiesJSON), &capabilities)
+		if capabilities.GOOS == "" {
+			capabilities.GOOS = "linux"
+		}
+		if capabilities.GOARCH == "" {
+			capabilities.GOARCH = "amd64"
+		}
+		platforms[platform{goos: capabilities.GOOS, goarch: capabilities.GOARCH}] = struct{}{}
+		capabilitiesByNode[node.ID] = capabilities
+	}
+
+	result := clusterEngineUpdateSummary{CheckedPlatforms: len(platforms) > 0}
+	releasesByPlatform := make(map[platform]map[string]engines.UpstreamRelease, len(platforms))
+	for current := range platforms {
+		releases := s.upstreamChecker.Check(ctx, current.goos, current.goarch, true)
+		for _, release := range releases {
+			if release.Error != "" {
+				result.Failed = true
+			}
+		}
+		releasesByPlatform[current] = releases
+	}
+
+	updates := make(map[string]struct{})
+	for _, node := range nodes {
+		capabilities := capabilitiesByNode[node.ID]
+		platformReleases := releasesByPlatform[platform{goos: capabilities.GOOS, goarch: capabilities.GOARCH}]
+		nodeHasUpdate := false
+		for _, installed := range capabilities.InstalledEngines {
+			release, found := platformReleases[installed.Engine]
+			if !found || release.Error != "" || release.Version == "" {
+				continue
+			}
+			if !engines.CompareVersion(installed.Version, release.Version).HasUpdate() {
+				continue
+			}
+			nodeHasUpdate = true
+			updates[installed.Engine+" v"+release.Version] = struct{}{}
+		}
+		if nodeHasUpdate {
+			result.UpdatedNodeCount++
+		}
+	}
+	for update := range updates {
+		result.Updates = append(result.Updates, update)
+	}
+	sort.Strings(result.Updates)
+	return result, nil
 }
 
 func (s *Server) centerSystemStatus(w http.ResponseWriter, _ *http.Request) {

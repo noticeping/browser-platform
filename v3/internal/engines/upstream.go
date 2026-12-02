@@ -71,6 +71,22 @@ func NewUpstreamChecker(apiBaseURL string, ttl time.Duration) *UpstreamChecker {
 	}
 }
 
+func (c *UpstreamChecker) Cached(goos, goarch string) map[string]UpstreamRelease {
+	if goos == "" {
+		goos = "linux"
+	}
+	if goarch == "" {
+		goarch = "amd64"
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cached, found := c.cache[goos+"/"+goarch]
+	if !found || !time.Now().Before(cached.expiresAt) {
+		return nil
+	}
+	return cloneUpstreamReleases(cached.releases)
+}
+
 func (c *UpstreamChecker) Check(ctx context.Context, goos, goarch string, force bool) map[string]UpstreamRelease {
 	if goos == "" {
 		goos = "linux"

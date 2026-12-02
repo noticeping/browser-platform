@@ -118,6 +118,57 @@ func TestUpstreamCheckerCacheAndForce(t *testing.T) {
 	assertUpstreamRequestCounts(t, &mu, requests, 2)
 }
 
+func TestUpstreamCheckerCachedHitAndMiss(t *testing.T) {
+	var mu sync.Mutex
+	var requests int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		requests++
+		mu.Unlock()
+		_, _ = fmt.Fprint(w, `[{"tag_name":"v1.2.3","draft":false,"assets":[{"name":"chromix-linux-x64.zip","browser_download_url":"https://example.invalid/chromix.zip"},{"name":"camoufox-v1-lin.x86_64.zip","browser_download_url":"https://example.invalid/camoufox.zip"}]}]`)
+	}))
+	t.Cleanup(server.Close)
+	checker := NewUpstreamChecker(server.URL, time.Minute)
+
+	if got := checker.Cached("linux", "amd64"); got != nil {
+		t.Fatalf("empty cache = %#v, want nil", got)
+	}
+	checker.Check(context.Background(), "linux", "amd64", true)
+	cached := checker.Cached("", "")
+	if cached == nil || cached["chromix"].Version != "1.2.3" {
+		t.Fatalf("default-platform cache = %#v", cached)
+	}
+	cached["chromix"] = UpstreamRelease{Version: "mutated"}
+	if got := checker.Cached("linux", "amd64")["chromix"].Version; got != "1.2.3" {
+		t.Fatalf("Cached returned a mutable internal map, got version %q", got)
+	}
+	if got := checker.Cached("linux", "arm64"); got != nil {
+		t.Fatalf("uncached platform = %#v, want nil", got)
+	}
+	mu.Lock()
+	requestCount := requests
+	mu.Unlock()
+	if requestCount != 2 {
+		t.Fatalf("Cached triggered network requests, total requests = %d", requestCount)
+	}
+
+	checker.mu.Lock()
+	checker.cache["windows/amd64"] = upstreamCacheEntry{
+		releases:  map[string]UpstreamRelease{"chromix": {Version: "1.2.3"}},
+		expiresAt: time.Now().Add(-time.Second),
+	}
+	checker.mu.Unlock()
+	if got := checker.Cached("windows", "amd64"); got != nil {
+		t.Fatalf("expired cache = %#v, want nil", got)
+	}
+	mu.Lock()
+	requestCount = requests
+	mu.Unlock()
+	if requestCount != 2 {
+		t.Fatalf("Cached miss triggered network requests, total requests = %d", requestCount)
+	}
+}
+
 func TestUpstreamCheckerPartialFailureDoesNotCache(t *testing.T) {
 	var mu sync.Mutex
 	chromixCalls, camoufoxCalls := 0, 0
