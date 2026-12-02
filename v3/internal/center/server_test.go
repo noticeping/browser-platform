@@ -605,7 +605,12 @@ func TestCenterTunnelDisplayChildProcess(t *testing.T) {
 	if os.Getenv("BP_CENTER_TEST_DISPLAY_CHILD") != "1" {
 		return
 	}
-	listener, err := net.Listen("unix", os.Getenv("SELKIES_VIEW_SOCKET"))
+	socketPath := os.Getenv("SELKIES_VIEW_SOCKET")
+	if socketPath == "" {
+		socketPath = os.Getenv("DISPLAY_SOCKET")
+	}
+	_ = os.Remove(socketPath)
+	listener, err := net.Listen("unix", socketPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -651,7 +656,7 @@ func centerTunnelNativeBackend(t *testing.T, dir string, selkiesAvailable bool) 
 		t.Fatal(err)
 	}
 	xvncDisplayCommand := filepath.Join(dir, "xvnc-display-child")
-	xvncDisplayScript := "#!/bin/sh\n: > \"$DISPLAY_SOCKET\"\nexec env BP_CENTER_TEST_DISPLAY_CHILD=1 \"$BP_CENTER_TEST_CHILD_BINARY\" -test.run=TestCenterTunnelDisplayChildProcess\n"
+	xvncDisplayScript := "#!/bin/sh\nexec env BP_CENTER_TEST_DISPLAY_CHILD=1 \"$BP_CENTER_TEST_CHILD_BINARY\" -test.run=TestCenterTunnelDisplayChildProcess\n"
 	if err := os.WriteFile(xvncDisplayCommand, []byte(xvncDisplayScript), 0o700); err != nil {
 		t.Fatal(err)
 	}

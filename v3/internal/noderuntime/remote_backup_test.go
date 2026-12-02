@@ -84,6 +84,71 @@ func TestRemoteBackupPrunesAfterUpload(t *testing.T) {
 	}
 }
 
+func TestUploadLoopMarksMissingCapsuleUploaded(t *testing.T) {
+	root := t.TempDir()
+	store, err := sqlstore.OpenNodeStore(filepath.Join(root, "node"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	const browserID = "missing-capsule-browser"
+	if err := store.CreateBrowser(browserID, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.MarkStart(browserID); err != nil {
+		t.Fatal(err)
+	}
+	seq, err := store.BeginLocalSeal(browserID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	missingPath := filepath.Join(root, "missing-capsule.bpbundle")
+	if err := store.CompleteLocalSeal(browserID, seq, missingPath, "unused"); err != nil {
+		t.Fatal(err)
+	}
+	_, signerKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault, err := capsule.GenerateVaultKey("enc-v1", "missing capsule test passphrase")
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := backupsink.NewLocalSink(filepath.Join(root, "remote"))
+	manager, err := NewManager(ManagerConfig{
+		Signer: capsule.Signer{SigKeyID: "sig-v1", PrivateKey: signerKey}, VaultPub: vault.PublicOnly(), EncKeyID: "enc-v1",
+		Store: store, RemoteSink: remote, Backend: &stubBackend{},
+		ProfileRoot: filepath.Join(root, "profiles"), RuntimeRoot: filepath.Join(root, "runtime"),
+		CapsulesDir: filepath.Join(root, "capsules"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+
+	pending, err := store.PendingOutbox()
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending outbox before upload = %v, %v", pending, err)
+	}
+	select {
+	case manager.wake <- struct{}{}:
+	default:
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		pending, err = store.PendingOutbox()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(pending) == 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("missing capsule remained in pending outbox: %v", pending)
+}
+
 func waitRemoteSeqs(t *testing.T, sink *backupsink.LocalSink, browserID string, want []uint64) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)

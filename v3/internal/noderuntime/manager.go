@@ -1445,7 +1445,15 @@ func (m *Manager) uploadLoop() {
 			continue
 		}
 		for _, record := range records {
+			if _, err := os.Stat(record.Path); errors.Is(err, os.ErrNotExist) {
+				_ = m.config.Store.MarkOutboxUploaded(record.BrowserID, record.StateSeq)
+				continue
+			}
 			if err := sink.Put(m.ctx, record.BrowserID, record.StateSeq, record.Path, record.SHA256); err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					_ = m.config.Store.MarkOutboxUploaded(record.BrowserID, record.StateSeq)
+					continue
+				}
 				if !errors.Is(err, context.Canceled) {
 					m.errLog.Printf("node: remote capsule sync failed browser=%s seq=%d err=%s", record.BrowserID, record.StateSeq, osutil.SanitizeErrorDetail(err.Error(), 180))
 				}
