@@ -130,7 +130,11 @@ func TestRelayControlProbeSocketRoutesSOCKSConnectAndStopsAfterAddressRemoval(t 
 		t.Fatal(err)
 	}
 	targetAddress := targetListener.Addr().String()
-	targetListener.Close()
+	directServer := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "tcp-direct:"+r.URL.Path)
+	})}
+	go func() { _ = directServer.Serve(targetListener) }()
+	t.Cleanup(func() { _ = directServer.Close() })
 	if err := os.WriteFile(filepath.Join(controlDir, "fp5-probe.addr"), []byte(targetAddress), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -169,10 +173,15 @@ func TestRelayControlProbeSocketRoutesSOCKSConnectAndStopsAfterAddressRemoval(t 
 	if err := os.Remove(filepath.Join(controlDir, "fp5-probe.addr")); err != nil {
 		t.Fatal(err)
 	}
-	denied, err := connectSOCKSTargetResult(listenAddress, targetAddress)
-	if err == nil {
-		denied.Close()
-		t.Fatal("SOCKS CONNECT succeeded after probe address removal")
+	directConn := connectSOCKSTarget(t, listenAddress, targetAddress)
+	if _, err := io.WriteString(directConn, "GET /probe HTTP/1.1\r\nHost: fp5-probe\r\nConnection: close\r\n\r\n"); err != nil {
+		directConn.Close()
+		t.Fatal(err)
+	}
+	directResponse, err := io.ReadAll(directConn)
+	directConn.Close()
+	if err != nil || !strings.Contains(string(directResponse), "tcp-direct:/probe") {
+		t.Fatalf("post-removal HTTP response = %q, %v", directResponse, err)
 	}
 }
 
