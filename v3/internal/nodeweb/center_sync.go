@@ -41,27 +41,28 @@ type centerHeartbeatRequest struct {
 }
 
 type centerNodeCapabilities struct {
-	Backend             string                   `json:"backend"`
-	GOOS                string                   `json:"goos"`
-	GOARCH              string                   `json:"goarch"`
-	DisplayDrivers      []string                 `json:"display_drivers"`
-	InstalledEngines    []InstalledEngineSummary `json:"installed_engines"`
-	ActiveBrowsers      int                      `json:"active_browsers"`
-	MemTotalMiB         uint64                   `json:"mem_total_mib"`
-	MemUsedMiB          uint64                   `json:"mem_used_mib"`
-	DiskTotalMiB        uint64                   `json:"disk_total_mib"`
-	DiskUsedMiB         uint64                   `json:"disk_used_mib"`
-	NodeVersion         string                   `json:"node_version,omitempty"`
-	NodeCommit          string                   `json:"node_commit,omitempty"`
-	DeployMode          string                   `json:"deploy_mode,omitempty"`
-	BinDir              string                   `json:"bin_dir,omitempty"`
-	SelfUpdateSupported bool                     `json:"self_update_supported,omitempty"`
-	SelfUpdateReason    string                   `json:"self_update_reason,omitempty"`
-	TLSListenAddr       string                   `json:"tls_listen_addr,omitempty"`
-	TLSCertHost         string                   `json:"tls_cert_host,omitempty"`
-	TLSCertState        string                   `json:"tls_cert_state,omitempty"`
-	TLSCertNotAfter     int64                    `json:"tls_cert_not_after_unix,omitempty"`
-	TLSCertError        string                   `json:"tls_cert_error,omitempty"`
+	Backend                string                              `json:"backend"`
+	GOOS                   string                              `json:"goos"`
+	GOARCH                 string                              `json:"goarch"`
+	DisplayDrivers         []string                            `json:"display_drivers"`
+	AutomationCapabilities *noderuntime.AutomationCapabilities `json:"automation_capabilities,omitempty"`
+	InstalledEngines       []InstalledEngineSummary            `json:"installed_engines"`
+	ActiveBrowsers         int                                 `json:"active_browsers"`
+	MemTotalMiB            uint64                              `json:"mem_total_mib"`
+	MemUsedMiB             uint64                              `json:"mem_used_mib"`
+	DiskTotalMiB           uint64                              `json:"disk_total_mib"`
+	DiskUsedMiB            uint64                              `json:"disk_used_mib"`
+	NodeVersion            string                              `json:"node_version,omitempty"`
+	NodeCommit             string                              `json:"node_commit,omitempty"`
+	DeployMode             string                              `json:"deploy_mode,omitempty"`
+	BinDir                 string                              `json:"bin_dir,omitempty"`
+	SelfUpdateSupported    bool                                `json:"self_update_supported,omitempty"`
+	SelfUpdateReason       string                              `json:"self_update_reason,omitempty"`
+	TLSListenAddr          string                              `json:"tls_listen_addr,omitempty"`
+	TLSCertHost            string                              `json:"tls_cert_host,omitempty"`
+	TLSCertState           string                              `json:"tls_cert_state,omitempty"`
+	TLSCertNotAfter        int64                               `json:"tls_cert_not_after_unix,omitempty"`
+	TLSCertError           string                              `json:"tls_cert_error,omitempty"`
 }
 
 type InstalledEngineSummary struct {
@@ -247,6 +248,10 @@ func (s *Server) buildHeartbeatRequest(certSerial string, browsers []sqlstore.No
 			TLSListenAddr: s.cfg.TLSListen,
 		},
 		Browsers: make([]centerHeartbeatBrowser, 0, len(browsers)),
+	}
+	if s.sessions != nil {
+		automationCapabilities := s.sessions.Capabilities(s.availableDisplayDrivers())
+		request.Capabilities.AutomationCapabilities = &automationCapabilities
 	}
 	if s.tlsManager != nil {
 		tlsStatus := s.TLSStatus()

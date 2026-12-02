@@ -159,6 +159,10 @@ func (s *Server) internalTunnelHandler() http.Handler {
 			s.centerCreateBrowser(w, r)
 			return
 		}
+		if r.URL.Path == "/_center/sessions" || strings.HasPrefix(r.URL.Path, "/_center/sessions/") {
+			s.centerSessions(w, r)
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, "/_center/view/") {
 			parts := strings.SplitN(strings.TrimPrefix(r.URL.Path, "/_center/view/"), "/", 2)
 			if parts[0] == "" {

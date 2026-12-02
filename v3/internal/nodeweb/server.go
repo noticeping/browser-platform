@@ -66,6 +66,7 @@ type Server struct {
 	defaultOrigin            string
 	store                    *sqlstore.NodeStore
 	manager                  *noderuntime.Manager
+	sessions                 *noderuntime.SessionManager
 	vaultKey                 capsule.VaultKeyPair
 	encKeyID                 string
 	signer                   capsule.Signer
@@ -290,6 +291,17 @@ func New(cfg Config) (*Server, error) {
 	for _, browserID := range manager.RunningIDs() {
 		server.registerDisplayBackend(browserID, manager.DisplaySocketPath(browserID))
 	}
+	sessions, err := noderuntime.NewSessionManager(noderuntime.SessionManagerConfig{
+		RootDir: filepath.Join(cfg.Dir, "ephemeral"), EngineRoot: cfg.EngineRoot, Backend: backend,
+		Plugins: cfg.Plugins, Display: display, OnSessionEnded: func(string) { server.notifyCenterSync() },
+	})
+	if err != nil {
+		syncCancel()
+		manager.Close()
+		store.Close()
+		return nil, err
+	}
+	server.sessions = sessions
 	if server.idleCheckInterval <= 0 {
 		server.idleCheckInterval = 15 * time.Second
 	}
@@ -531,6 +543,9 @@ func (s *Server) Close() error {
 	close(s.stopSync)
 	s.mu.Unlock()
 	s.syncCancel()
+	if s.sessions != nil {
+		_ = s.sessions.Close()
+	}
 	if s.tlsManager != nil {
 		s.tlsManager.Wait()
 	}
