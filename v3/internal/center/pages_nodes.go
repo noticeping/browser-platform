@@ -59,30 +59,31 @@ func (s *Server) nodeEngineCheckUpdates(w http.ResponseWriter, r *http.Request, 
 
 func (s *Server) nodeSummary(node sqlstore.CenterNodeRecord, browserCount int) NodeSummaryRow {
 	var capabilities struct {
-		Backend             string   `json:"backend"`
-		Tier                string   `json:"tier"`
-		GOOS                string   `json:"goos"`
-		GOARCH              string   `json:"goarch"`
-		RemoteIP            string   `json:"remote_ip"`
-		TLSListenAddr       string   `json:"tls_listen_addr"`
-		TLSCertHost         string   `json:"tls_cert_host"`
-		TLSCertState        string   `json:"tls_cert_state"`
-		TLSCertNotAfterUnix int64    `json:"tls_cert_not_after_unix"`
-		TLSCertError        string   `json:"tls_cert_error"`
-		CertNotAfterUnix    int64    `json:"cert_not_after_unix"`
-		ActiveBrowsers      int      `json:"active_browsers"`
-		MemTotalMiB         uint64   `json:"mem_total_mib"`
-		MemUsedMiB          uint64   `json:"mem_used_mib"`
-		DiskTotalMiB        uint64   `json:"disk_total_mib"`
-		DiskUsedMiB         uint64   `json:"disk_used_mib"`
-		NodeVersion         string   `json:"node_version"`
-		NodeCommit          string   `json:"node_commit"`
-		DeployMode          string   `json:"deploy_mode"`
-		BinDir              string   `json:"bin_dir"`
-		SelfUpdateSupported bool     `json:"self_update_supported"`
-		SelfUpdateReason    string   `json:"self_update_reason"`
-		DisplayDrivers      []string `json:"display_drivers"`
-		InstalledEngines    []struct {
+		Backend                string                              `json:"backend"`
+		Tier                   string                              `json:"tier"`
+		GOOS                   string                              `json:"goos"`
+		GOARCH                 string                              `json:"goarch"`
+		RemoteIP               string                              `json:"remote_ip"`
+		TLSListenAddr          string                              `json:"tls_listen_addr"`
+		TLSCertHost            string                              `json:"tls_cert_host"`
+		TLSCertState           string                              `json:"tls_cert_state"`
+		TLSCertNotAfterUnix    int64                               `json:"tls_cert_not_after_unix"`
+		TLSCertError           string                              `json:"tls_cert_error"`
+		CertNotAfterUnix       int64                               `json:"cert_not_after_unix"`
+		ActiveBrowsers         int                                 `json:"active_browsers"`
+		MemTotalMiB            uint64                              `json:"mem_total_mib"`
+		MemUsedMiB             uint64                              `json:"mem_used_mib"`
+		AutomationCapabilities *noderuntime.AutomationCapabilities `json:"automation_capabilities"`
+		DiskTotalMiB           uint64                              `json:"disk_total_mib"`
+		DiskUsedMiB            uint64                              `json:"disk_used_mib"`
+		NodeVersion            string                              `json:"node_version"`
+		NodeCommit             string                              `json:"node_commit"`
+		DeployMode             string                              `json:"deploy_mode"`
+		BinDir                 string                              `json:"bin_dir"`
+		SelfUpdateSupported    bool                                `json:"self_update_supported"`
+		SelfUpdateReason       string                              `json:"self_update_reason"`
+		DisplayDrivers         []string                            `json:"display_drivers"`
+		InstalledEngines       []struct {
 			Engine  string `json:"engine"`
 			Version string `json:"version"`
 		} `json:"installed_engines"`
@@ -226,7 +227,9 @@ func (s *Server) nodeSummary(node sqlstore.CenterNodeRecord, browserCount int) N
 		TLSCertState: capabilities.TLSCertState, TLSCertNotAfterText: tlsCertNotAfterText, TLSCertError: capabilities.TLSCertError,
 		ViewModeLabel: viewModeLabel,
 		BrowserCount:  browserCount, ActiveBrowsers: capabilities.ActiveBrowsers,
-		InstalledEngines: installedPills, DisplayDrivers: capabilities.DisplayDrivers, CapabilitiesMetaJSON: string(capsMeta),
+		MaxEphemeralSessions:    directCfg.MaxEphemeralSessions,
+		ActiveEphemeralSessions: s.trackedAutomationSessions(node.ID, capabilities.AutomationCapabilities),
+		InstalledEngines:        installedPills, DisplayDrivers: capabilities.DisplayDrivers, CapabilitiesMetaJSON: string(capsMeta),
 		MemText: memText, MemPct: memPct, MemTone: memTone,
 		DiskText: diskText, DiskPct: diskPct, DiskTone: diskTone,
 	}
@@ -453,6 +456,22 @@ func (s *Server) saveNodeDirect(w http.ResponseWriter, r *http.Request, sessionI
 			return
 		}
 	}
+	maxSessions := 0
+	if r.Form.Has("max_ephemeral_sessions") {
+		var err error
+		maxSessions, err = strconv.Atoi(strings.TrimSpace(r.FormValue("max_ephemeral_sessions")))
+		if err != nil || maxSessions < 0 || maxSessions > 64 {
+			s.setFlash(sessionID, "临时会话配额必须是 0 到 64", "danger")
+			http.Redirect(w, r, "/nodes", http.StatusSeeOther)
+			return
+		}
+	}
+	settings, settingsErr := s.NodeDirectConfig(nodeID)
+	if settingsErr != nil {
+		s.setFlash(sessionID, "读取节点设置失败："+settingsErr.Error(), "danger")
+		http.Redirect(w, r, "/nodes", http.StatusSeeOther)
+		return
+	}
 	if name := strings.TrimSpace(r.FormValue("node_name")); name != "" {
 		if err := s.RenameNode(nodeID, name); err != nil {
 			s.setFlash(sessionID, "节点重命名失败："+err.Error(), "danger")
@@ -475,7 +494,8 @@ func (s *Server) saveNodeDirect(w http.ResponseWriter, r *http.Request, sessionI
 		}
 		err = s.SaveNodeDirectSettings(nodeID, NodeDirectSettings{
 			DirectOrigin: origin, PreferDirect: prefer, HeartbeatIntervalSeconds: heartbeatSeconds,
-			DirectMode: strings.TrimSpace(r.FormValue("direct_mode")), DNSLabel: strings.TrimSpace(r.FormValue("dns_label")),
+			MaxEphemeralSessions: settings.MaxEphemeralSessions,
+			DirectMode:           strings.TrimSpace(r.FormValue("direct_mode")), DNSLabel: strings.TrimSpace(r.FormValue("dns_label")),
 			PublicIPv4: strings.TrimSpace(r.FormValue("public_ipv4")), PublicIPv6: strings.TrimSpace(r.FormValue("public_ipv6")),
 			TLSPort: tlsPort,
 		})
@@ -487,6 +507,13 @@ func (s *Server) saveNodeDirect(w http.ResponseWriter, r *http.Request, sessionI
 		s.setFlash(sessionID, "节点设置保存失败："+err.Error(), "danger")
 		http.Redirect(w, r, "/nodes", http.StatusSeeOther)
 		return
+	}
+	if r.Form.Has("max_ephemeral_sessions") {
+		if err := s.SaveNodeAutomationLimit(nodeID, maxSessions); err != nil {
+			s.setFlash(sessionID, "节点临时会话配额保存失败："+err.Error(), "danger")
+			http.Redirect(w, r, "/nodes", http.StatusSeeOther)
+			return
+		}
 	}
 	s.setFlash(sessionID, "节点配置（名称、看屏与心跳策略）已更新", "success")
 	http.Redirect(w, r, "/nodes", http.StatusSeeOther)

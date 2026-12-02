@@ -161,6 +161,11 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request, nodeID 
 		http.Error(w, "heartbeat update failed", http.StatusInternalServerError)
 		return
 	}
+	var sessionCapabilities struct {
+		Automation *noderuntime.AutomationCapabilities `json:"automation_capabilities"`
+	}
+	_ = json.Unmarshal(capabilities, &sessionCapabilities)
+	s.reconcileNodeAutomationSessions(nodeID, node.Name, sessionCapabilities.Automation)
 	if err := s.syncNodeDNSRecord(nodeID, observedIP); err != nil {
 		http.Error(w, "node DNS update failed", http.StatusInternalServerError)
 		return

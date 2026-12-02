@@ -1,0 +1,511 @@
+package center
+
+import (
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"browser-platform/v3/internal/noderuntime"
+	"browser-platform/v3/internal/sqlstore"
+)
+
+func TestAutomationSessionTokenPermissionErrors(t *testing.T) {
+	test := newCenterTest(t)
+	for _, request := range []struct {
+		name          string
+		authorization string
+		status        int
+		code          string
+	}{
+		{name: "missing token", status: http.StatusUnauthorized, code: "unauthorized"},
+		{name: "oauth token", authorization: "Bearer bpoa1.oauth-test", status: http.StatusForbidden, code: "forbidden"},
+	} {
+		t.Run(request.name, func(t *testing.T) {
+			httpRequest := httptest.NewRequest(http.MethodGet, "/api/v1/sessions", nil)
+			if request.authorization != "" {
+				httpRequest.Header.Set("Authorization", request.authorization)
+			}
+			response := httptest.NewRecorder()
+			test.server.ServeHTTP(response, httpRequest)
+			assertSessionError(t, response, request.status, request.code)
+		})
+	}
+	if err := test.server.store.SaveMCPTokenRich("bpai1.sessions-disabled", "disabled", `{"mode":"all"}`, 0, false, false); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/sessions", nil)
+	request.Header.Set("Authorization", "Bearer bpai1.sessions-disabled")
+	response := httptest.NewRecorder()
+	test.server.ServeHTTP(response, request)
+	assertSessionError(t, response, http.StatusForbidden, "forbidden")
+}
+
+func TestSelectAutomationNode(t *testing.T) {
+	request := automationSessionRequest{Engine: "chromix", Protocol: "cdp", DisplayMode: "xvnc"}
+	candidate := func(id string, online bool, engine bool, maxSessions, tracked, active int, displayModes []string, memoryTotal, memoryUsed uint64) automationNodeSnapshot {
+		installed := []string{}
+		if engine {
+			installed = append(installed, "chromix")
+		}
+		return automationNodeSnapshot{NodeID: id, Online: online, InstalledEngines: installed, MaxSessions: maxSessions,
+			TrackedActive: tracked, MemTotalMiB: memoryTotal, MemUsedMiB: memoryUsed,
+			AutomationCaps: &noderuntime.AutomationCapabilities{Protocols: []string{"cdp"}, DisplayModes: displayModes, ActiveSessions: active}}
+	}
+
+	selected, selectionErr := selectAutomationNode([]automationNodeSnapshot{
+		candidate("offline", false, true, 8, 0, 0, []string{"xvnc"}, 4096, 0),
+		candidate("headless", true, true, 8, 0, 0, []string{"headless"}, 4096, 0),
+		candidate("disabled", true, true, 0, 0, 0, []string{"xvnc"}, 4096, 0),
+	}, request)
+	if selectionErr == nil || selectionErr.Code != "no_eligible_node" {
+		t.Fatalf("ineligible nodes result = %#v, %#v", selected, selectionErr)
+	}
+	_, selectionErr = selectAutomationNode([]automationNodeSnapshot{
+		candidate("engine-missing", true, false, 8, 0, 0, []string{"xvnc"}, 4096, 0),
+	}, request)
+	if selectionErr == nil || selectionErr.Code != "engine_not_installed" {
+		t.Fatalf("missing engine result = %#v", selectionErr)
+	}
+	_, selectionErr = selectAutomationNode([]automationNodeSnapshot{
+		candidate("full", true, true, 2, 0, 2, []string{"xvnc"}, 4096, 0),
+	}, request)
+	if selectionErr == nil || selectionErr.Code != "quota_exceeded" {
+		t.Fatalf("full quota result = %#v", selectionErr)
+	}
+	unsupportedProtocol := request
+	unsupportedProtocol.Protocol = "bidi"
+	_, selectionErr = selectAutomationNode([]automationNodeSnapshot{
+		candidate("protocol-mismatch", true, true, 4, 0, 0, []string{"xvnc"}, 4096, 0),
+	}, unsupportedProtocol)
+	if selectionErr == nil || selectionErr.Code != "no_eligible_node" {
+		t.Fatalf("unsupported protocol result = %#v", selectionErr)
+	}
+	selected, selectionErr = selectAutomationNode([]automationNodeSnapshot{
+		candidate("low-memory", true, true, 4, 0, 0, []string{"xvnc"}, 1024, 900),
+		candidate("active-one", true, true, 4, 1, 0, []string{"xvnc"}, 4096, 512),
+		candidate("active-one-more-ram", true, true, 4, 1, 0, []string{"xvnc"}, 8192, 1024),
+	}, request)
+	if selectionErr != nil || selected.NodeID != "active-one-more-ram" {
+		t.Fatalf("active and free-memory ordering = %q, %v", selected.NodeID, selectionErr)
+	}
+	_, selectionErr = selectAutomationNode([]automationNodeSnapshot{
+		candidate("low-memory-only", true, true, 4, 0, 0, []string{"xvnc"}, 1024, 900),
+	}, request)
+	if selectionErr != nil {
+		t.Fatalf("sole low-memory candidate was rejected: %v", selectionErr)
+	}
+}
+
+func TestNodeAutomationLimitPreservesDirectSettings(t *testing.T) {
+	test := newCenterTest(t)
+	enrollment := test.enroll(t, "automation-limit-node", "")
+	if err := test.server.SaveNodeDirectSettings(enrollment.NodeID, NodeDirectSettings{
+		DirectOrigin: "https://node.example.test", PreferDirect: true, HeartbeatIntervalSeconds: 45,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := test.server.SaveNodeAutomationLimit(enrollment.NodeID, 3); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := test.server.NodeDirectConfig(enrollment.NodeID)
+	if err != nil || settings.MaxEphemeralSessions != 3 || settings.DirectOrigin != "https://node.example.test" ||
+		!settings.PreferDirect || settings.HeartbeatIntervalSeconds != 45 {
+		t.Fatalf("node direct settings after automation limit = %#v, %v", settings, err)
+	}
+	for _, limit := range []int{-1, 65} {
+		if err := test.server.SaveNodeAutomationLimit(enrollment.NodeID, limit); err == nil {
+			t.Fatalf("automation limit %d was accepted", limit)
+		}
+	}
+}
+
+func TestAutomationHeartbeatReconciliation(t *testing.T) {
+	test := newCenterTest(t)
+	service := test.server
+	service.reconcileNodeAutomationSessions("node-a", "Node A", &noderuntime.AutomationCapabilities{Sessions: []noderuntime.EphemeralSessionSummary{
+		{SessionID: "sess-recovered", CreatedAt: 10, ExpiresAt: 50},
+	}})
+	if rows := service.ListAllAutomationSessions(); len(rows) != 1 || rows[0].SessionID != "sess-recovered" || !rows[0].Recovered {
+		t.Fatalf("fresh center did not recover the node session index: %#v", rows)
+	}
+	service.autoSessMu.Lock()
+	service.autoSessions["sess-live"] = &centerAutomationSession{NodeID: "node-a", Summary: noderuntime.EphemeralSessionSummary{
+		SessionID: "sess-live", CreatedAt: 20, ExpiresAt: 30, ActiveClients: 1,
+	}}
+	service.autoSessCancels["sess-live"] = make(map[string]context.CancelFunc)
+	connectionContext, cancel := context.WithCancel(context.Background())
+	service.autoSessCancels["sess-live"]["test"] = cancel
+	service.autoSessMu.Unlock()
+	service.reconcileNodeAutomationSessions("node-a", "Node A", &noderuntime.AutomationCapabilities{Sessions: []noderuntime.EphemeralSessionSummary{
+		{SessionID: "sess-live", CreatedAt: 20, ExpiresAt: 40, ActiveClients: 2},
+		{SessionID: "sess-recovered", CreatedAt: 10, ExpiresAt: 50},
+	}})
+	if connectionContext.Err() != nil {
+		t.Fatal("heartbeat reconciliation cancelled a live session connection")
+	}
+	rows := service.ListAllAutomationSessions()
+	if len(rows) != 2 || rows[0].SessionID != "sess-live" || rows[0].ExpiresAt != 40 || rows[0].ActiveClients != 2 ||
+		rows[1].SessionID != "sess-recovered" || !rows[1].Recovered {
+		t.Fatalf("reconciled automation sessions = %#v", rows)
+	}
+	service.reconcileNodeAutomationSessions("node-a", "Node A", &noderuntime.AutomationCapabilities{})
+	if connectionContext.Err() == nil || len(service.ListAllAutomationSessions()) != 0 {
+		t.Fatal("heartbeat did not remove stale sessions and cancel connections")
+	}
+}
+
+func TestAutomationSessionsAPIAndAdminViewOverTunnel(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires Linux process groups and Unix sockets")
+	}
+	t.Setenv("BP_CENTER_TEST_CHILD_BINARY", mustTestExecutable(t))
+	t.Setenv("BP_CENTER_TEST_ALLOW_SESSION_VIEW", "1")
+	test := newCenterTest(t)
+	enrollment := test.enroll(t, "automation-api-node", "")
+	mtlsServer, _ := startNodeMTLSServer(t, test.server, []enrollResponse{enrollment})
+	_, nodeStore, _, nodeDir := startCenterTunnelNode(t, test.http.URL, mtlsServer.URL, enrollment, true)
+	if err := nodeStore.SaveEngine(sqlstore.EngineRecord{Engine: "chromix", Version: "test", GOOS: runtime.GOOS,
+		GOARCH: runtime.GOARCH, InstallDir: filepath.Join(nodeDir, "engines", "chromix"), InstalledAt: time.Now().Unix()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nodeDir, "engines", "chromix", "chrome"), []byte(automationCDEchoBrowser), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(nodeDir, "engines", "chromix", "chrome"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if !waitForNodeTunnels(t, test.server, enrollment.NodeID) {
+		t.Fatal("node did not connect to center over mTLS")
+	}
+	installed := []struct {
+		Engine  string `json:"engine"`
+		Version string `json:"version"`
+	}{{Engine: "chromix", Version: "test"}}
+	capabilities, err := json.Marshal(struct {
+		InstalledEngines []struct {
+			Engine  string `json:"engine"`
+			Version string `json:"version"`
+		} `json:"installed_engines"`
+		DisplayDrivers []string                           `json:"display_drivers"`
+		MemTotalMiB    uint64                             `json:"mem_total_mib"`
+		MemUsedMiB     uint64                             `json:"mem_used_mib"`
+		Automation     noderuntime.AutomationCapabilities `json:"automation_capabilities"`
+	}{InstalledEngines: installed, DisplayDrivers: []string{"xvnc"}, MemTotalMiB: 4096,
+		Automation: noderuntime.AutomationCapabilities{Protocols: []string{"cdp"}, DisplayModes: []string{"xvnc", "headless"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := test.server.store.RecordNodeHeartbeat(enrollment.NodeID, test.now.Unix(), string(capabilities)); err != nil {
+		t.Fatal(err)
+	}
+	if err := test.server.SaveNodeAutomationLimit(enrollment.NodeID, 0); err != nil {
+		t.Fatal(err)
+	}
+	tokenA := "bpai1.automation-owner-a"
+	tokenB := "bpai1.automation-owner-b"
+	if err := test.server.store.SaveMCPTokenRich(tokenA, "owner A", `{"mode":"all"}`, 0, false, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := test.server.store.SaveMCPTokenRich(tokenB, "owner B", `{"mode":"all"}`, 0, false, true); err != nil {
+		t.Fatal(err)
+	}
+	create := func(displayMode string) (automationSessionResponse, []byte) {
+		t.Helper()
+		body, err := json.Marshal(struct {
+			DisplayMode string `json:"display_mode"`
+			TTLSeconds  int    `json:"ttl_seconds"`
+		}{DisplayMode: displayMode, TTLSeconds: 7200})
+		if err != nil {
+			t.Fatal(err)
+		}
+		request, err := http.NewRequest(http.MethodPost, test.http.URL+"/api/v1/sessions", strings.NewReader(string(body)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer "+tokenA)
+		request.Header.Set("Content-Type", "application/json")
+		response, err := test.client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		encoded, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if response.StatusCode != http.StatusCreated {
+			t.Fatalf("create %s session = %d %s", displayMode, response.StatusCode, encoded)
+		}
+		var created automationSessionResponse
+		if err := json.Unmarshal(encoded, &created); err != nil {
+			t.Fatal(err)
+		}
+		return created, encoded
+	}
+	blockedRequest := httptest.NewRequest(http.MethodPost, test.http.URL+"/api/v1/sessions", strings.NewReader(`{}`))
+	blockedRequest.Header.Set("Authorization", "Bearer "+tokenA)
+	blockedResponse := httptest.NewRecorder()
+	test.server.ServeHTTP(blockedResponse, blockedRequest)
+	assertSessionError(t, blockedResponse, http.StatusUnprocessableEntity, "no_eligible_node")
+	if err := test.server.SaveNodeAutomationLimit(enrollment.NodeID, 2); err != nil {
+		t.Fatal(err)
+	}
+	xvnc, xvncJSON := create("xvnc")
+	if xvnc.ViewURL == "" || !strings.HasPrefix(xvnc.WSURL, "ws://") || xvnc.CDPWSURL != xvnc.WSURL ||
+		strings.Contains(string(xvncJSON), "connect_secret") {
+		t.Fatal("xvnc session response fields are invalid")
+	}
+	headless, headlessJSON := create("headless")
+	var headlessFields map[string]json.RawMessage
+	if err := json.Unmarshal(headlessJSON, &headlessFields); err != nil {
+		t.Fatal(err)
+	}
+	if _, found := headlessFields["view_url"]; found {
+		t.Fatal("headless response contains view_url")
+	}
+	listRequest, _ := http.NewRequest(http.MethodGet, test.http.URL+"/api/v1/sessions", nil)
+	listRequest.Header.Set("Authorization", "Bearer "+tokenA)
+	listResponse, err := test.client.Do(listRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listBody, _ := io.ReadAll(listResponse.Body)
+	listResponse.Body.Close()
+	if listResponse.StatusCode != http.StatusOK || strings.Contains(string(listBody), "token=") || strings.Contains(string(listBody), "connect_secret") {
+		t.Fatalf("session list response status %d or contains connection credentials", listResponse.StatusCode)
+	}
+	for _, operation := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{method: http.MethodGet, path: "/api/v1/sessions/" + xvnc.SessionID},
+		{method: http.MethodPost, path: "/api/v1/sessions/" + xvnc.SessionID + "/extend", body: `{"extend_seconds":30}`},
+		{method: http.MethodDelete, path: "/api/v1/sessions/" + xvnc.SessionID},
+	} {
+		request, _ := http.NewRequest(operation.method, test.http.URL+operation.path, strings.NewReader(operation.body))
+		request.Header.Set("Authorization", "Bearer "+tokenB)
+		response, err := test.client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		responseBody, _ := io.ReadAll(response.Body)
+		response.Body.Close()
+		if response.StatusCode != http.StatusNotFound {
+			t.Fatalf("cross-token %s %s = %d %s", operation.method, operation.path, response.StatusCode, responseBody)
+		}
+	}
+	extendRequest, _ := http.NewRequest(http.MethodPost, test.http.URL+"/api/v1/sessions/"+xvnc.SessionID+"/extend", strings.NewReader(`{"extend_seconds":7200}`))
+	extendRequest.Header.Set("Authorization", "Bearer "+tokenA)
+	extendRequest.Header.Set("Content-Type", "application/json")
+	extendResponse, err := test.client.Do(extendRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var extended automationSessionResponse
+	if err := json.NewDecoder(extendResponse.Body).Decode(&extended); err != nil {
+		extendResponse.Body.Close()
+		t.Fatal(err)
+	}
+	extendResponse.Body.Close()
+	if extendResponse.StatusCode != http.StatusOK || extended.ExpiresAt > extended.CreatedAt+7200 {
+		t.Fatalf("session extension = %#v, status %d", extended, extendResponse.StatusCode)
+	}
+	conn, reader, response := openAutomationSessionWebSocket(t, xvnc.WSURL, "")
+	if response.StatusCode != http.StatusSwitchingProtocols {
+		conn.Close()
+		t.Fatalf("connect without Origin status = %d", response.StatusCode)
+	}
+	sendAndReadCenterTunnelFrame(t, conn, reader)
+	adminClient, csrf := test.login(t)
+	viewResponse, err := adminClient.Get(xvnc.ViewURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	viewBody, _ := io.ReadAll(viewResponse.Body)
+	viewResponse.Body.Close()
+	if viewResponse.StatusCode != http.StatusOK || strings.Contains(string(viewBody), "cred_widget.js") || strings.Contains(string(viewBody), "collab.js") {
+		t.Fatalf("bare admin view response = %d %s", viewResponse.StatusCode, viewBody)
+	}
+	headlessView, err := adminClient.Get(test.http.URL + "/sessions/" + headless.SessionID + "/view/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	headlessView.Body.Close()
+	if headlessView.StatusCode != http.StatusNotFound {
+		t.Fatalf("headless admin view status = %d", headlessView.StatusCode)
+	}
+	badOrigin, _, badOriginResponse := openAutomationSessionWebSocket(t, xvnc.WSURL, "https://evil.example")
+	badOrigin.Close()
+	if badOriginResponse.StatusCode != http.StatusForbidden {
+		t.Fatalf("mismatched websocket Origin status = %d", badOriginResponse.StatusCode)
+	}
+	values := url.Values{"csrf": {csrf}}
+	revokeRequest, _ := http.NewRequest(http.MethodPost, test.http.URL+"/tokens/"+mustTokenHash(t, tokenA)+"/revoke", strings.NewReader(values.Encode()))
+	revokeRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	revokeResponse, err := adminClient.Do(revokeRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revokeResponse.Body.Close()
+	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := reader.ReadByte(); err == nil {
+		conn.Close()
+		t.Fatal("token revocation left the active websocket open")
+	}
+	conn.Close()
+	for _, sessionID := range []string{xvnc.SessionID, headless.SessionID} {
+		response, err := test.server.nodeTunnelRequest(context.Background(), enrollment.NodeID, http.MethodGet,
+			"/_center/sessions/"+sessionID, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != http.StatusNotFound {
+			t.Fatalf("revoked token left node session %s active: %d", sessionID, response.StatusCode)
+		}
+	}
+}
+
+func openAutomationSessionWebSocket(t *testing.T, address, origin string) (net.Conn, *bufio.Reader, *http.Response) {
+	t.Helper()
+	parsed, err := url.Parse(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.DialTimeout("tcp", parsed.Host, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := base64.StdEncoding.EncodeToString([]byte("automation-session-websocket-key"))
+	_, err = fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n", parsed.RequestURI(), parsed.Host, key)
+	if err == nil && origin != "" {
+		_, err = fmt.Fprintf(conn, "Origin: %s\r\n", origin)
+	}
+	if err == nil {
+		_, err = io.WriteString(conn, "\r\n")
+	}
+	if err != nil {
+		conn.Close()
+		t.Fatal(err)
+	}
+	reader := bufio.NewReader(conn)
+	response, err := http.ReadResponse(reader, &http.Request{Method: http.MethodGet})
+	if err != nil {
+		conn.Close()
+		t.Fatal(err)
+	}
+	return conn, reader, response
+}
+
+func mustTestExecutable(t *testing.T) string {
+	t.Helper()
+	path, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func mustTokenHash(t *testing.T, token string) string {
+	t.Helper()
+	hash := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(hash[:])
+}
+
+const automationCDEchoBrowser = `#!/usr/bin/env python3
+import base64
+import hashlib
+import pathlib
+import socket
+import struct
+import sys
+
+profile = next(arg.split("=", 1)[1] for arg in sys.argv if arg.startswith("--user-data-dir="))
+listener = socket.socket()
+listener.bind(("127.0.0.1", 0))
+listener.listen(8)
+port = listener.getsockname()[1]
+pathlib.Path(profile, "DevToolsActivePort").write_text(str(port) + "\n/devtools/browser/automation-test\n")
+
+def read_exact(conn, size):
+    data = b""
+    while len(data) < size:
+        chunk = conn.recv(size - len(data))
+        if not chunk:
+            raise EOFError()
+        data += chunk
+    return data
+
+while True:
+    conn, _ = listener.accept()
+    try:
+        request = b""
+        while b"\r\n\r\n" not in request:
+            request += conn.recv(4096)
+        lines = request.split(b"\r\n")
+        method, path, _ = lines[0].decode().split(" ", 2)
+        headers = {}
+        for line in lines[1:]:
+            if not line:
+                break
+            name, value = line.decode().split(":", 1)
+            headers[name.lower()] = value.strip()
+        if method != "GET" or path != "/devtools/browser/automation-test" or "origin" in headers or "cookie" in headers or "authorization" in headers:
+            conn.sendall(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            continue
+        key = headers["sec-websocket-key"]
+        accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+        conn.sendall(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n").encode())
+        while True:
+            first, second = read_exact(conn, 2)
+            opcode = first & 15
+            length = second & 127
+            if length == 126:
+                length = struct.unpack("!H", read_exact(conn, 2))[0]
+            if length == 127:
+                length = struct.unpack("!Q", read_exact(conn, 8))[0]
+            mask = b""
+            if second & 128:
+                mask = read_exact(conn, 4)
+            payload = read_exact(conn, length)
+            if mask:
+                payload = bytes(value ^ mask[index % 4] for index, value in enumerate(payload))
+            if length < 126:
+                conn.sendall(bytes((128 | opcode, length)) + payload)
+            if opcode == 8:
+                break
+    except (EOFError, OSError, ValueError, KeyError):
+        pass
+    finally:
+        conn.close()
+`
+
+func assertSessionError(t *testing.T, response *httptest.ResponseRecorder, status int, code string) {
+	t.Helper()
+	var result struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatalf("session error response JSON %q: %v", response.Body.String(), err)
+	}
+	if response.Code != status || result.Code != code || result.Message == "" {
+		t.Fatalf("session error response = %d %#v, want %d %q", response.Code, result, status, code)
+	}
+}

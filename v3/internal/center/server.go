@@ -98,6 +98,9 @@ type Server struct {
 	tunnelPools       map[string]*nodeTunnelPool
 	tunnelClients     map[string]*http.Client
 	centerViews       map[string]map[string]context.CancelFunc
+	autoSessMu        sync.Mutex
+	autoSessions      map[string]*centerAutomationSession
+	autoSessCancels   map[string]map[string]context.CancelFunc
 	oauthMu           sync.Mutex
 	oauthCodes        map[string]oauthAuthorizationCode
 	oauthSigningKey   [32]byte
@@ -157,6 +160,7 @@ func New(cfg Config) (*Server, error) {
 		httpClient: &http.Client{Timeout: 30 * time.Second}, errLog: osutil.NewRateLimitedErrorLog(os.Stderr, time.Minute, 256), sessions: make(map[string]centerSession),
 		mcpSessions: make(map[string]*centerMcpSession), tunnelPools: make(map[string]*nodeTunnelPool),
 		tunnelClients: make(map[string]*http.Client), centerViews: make(map[string]map[string]context.CancelFunc),
+		autoSessions: make(map[string]*centerAutomationSession), autoSessCancels: make(map[string]map[string]context.CancelFunc),
 		pendingTOTPSetups: make(map[string]pendingTOTPSetup),
 		pendingLogins:     make(map[string]pendingLogin), loginFailures: make(map[string][]time.Time),
 		stopBg:          make(chan struct{}),
@@ -299,6 +303,19 @@ func (s *Server) NodeMTLSHandler() http.Handler {
 func (s *Server) Close() error {
 	close(s.stopBg)
 	s.bgWG.Wait()
+	s.autoSessMu.Lock()
+	automationCancels := make([]context.CancelFunc, 0)
+	for _, connections := range s.autoSessCancels {
+		for _, cancel := range connections {
+			automationCancels = append(automationCancels, cancel)
+		}
+	}
+	s.autoSessCancels = make(map[string]map[string]context.CancelFunc)
+	s.autoSessions = make(map[string]*centerAutomationSession)
+	s.autoSessMu.Unlock()
+	for _, cancel := range automationCancels {
+		cancel()
+	}
 	s.tunnelMu.Lock()
 	pools := make([]*nodeTunnelPool, 0, len(s.tunnelPools))
 	for _, pool := range s.tunnelPools {
@@ -336,6 +353,14 @@ func (s *Server) now() time.Time {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/api/v1/sessions" || strings.HasPrefix(r.URL.Path, "/api/v1/sessions/") {
+		s.handleAutomationSessionsAPI(w, r)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/sessions/") {
+		s.handleAdminSessionRoute(w, r)
+		return
+	}
 	if r.URL.Path == "/api/direct-credentials/list" || r.URL.Path == "/api/direct-credentials/resolve" {
 		s.handleDirectCredentials(w, r)
 		return

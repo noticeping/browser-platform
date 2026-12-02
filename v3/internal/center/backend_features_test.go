@@ -267,11 +267,11 @@ func TestStructuredProxyCRUDProbeBatchAndGeoIPFallback(t *testing.T) {
 
 func TestTagScopedMCPCallAuditAndOAuthPKCEFlow(t *testing.T) {
 	for _, testCase := range []struct {
-		name   string
-		scope  string
-		id     string
-		tags   []string
-		allow  bool
+		name  string
+		scope string
+		id    string
+		tags  []string
+		allow bool
 	}{
 		{"single", `{"mode":"single","browser_id":"browser-a"}`, "browser-a", nil, true},
 		{"browsers", `{"mode":"browsers","browser_ids":["browser-a","browser-b"]}`, "browser-b", nil, true},
@@ -296,7 +296,7 @@ func TestTagScopedMCPCallAuditAndOAuthPKCEFlow(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := test.server.store.SaveMCPTokenRich("bpai1.tags-token", "tag access", `{"mode":"tags","tags":["team-blue"]}`, 0, true); err != nil {
+	if err := test.server.store.SaveMCPTokenRich("bpai1.tags-token", "tag access", `{"mode":"tags","tags":["team-blue"]}`, 0, true, false); err != nil {
 		t.Fatal(err)
 	}
 	mcpClient := test.client

@@ -10,18 +10,19 @@ import (
 )
 
 type CenterMCPTokenRecord struct {
-	TokenHash           string
-	Label               string
-	Scopes              string
-	SecretPlain         string
-	ExpiresAt           int64
-	LastUsedAt          int64
-	AllowCredentialFill bool
-	CreatedAt           int64
-	RevokedAt           int64
+	TokenHash               string
+	Label                   string
+	Scopes                  string
+	SecretPlain             string
+	ExpiresAt               int64
+	LastUsedAt              int64
+	AllowCredentialFill     bool
+	AllowAutomationSessions bool
+	CreatedAt               int64
+	RevokedAt               int64
 }
 
-func (s *CenterStore) SaveMCPTokenRich(token, label, scopesJSON string, expiresAt int64, allowCredFill bool) error {
+func (s *CenterStore) SaveMCPTokenRich(token, label, scopesJSON string, expiresAt int64, allowCredFill, allowAutomationSessions bool) error {
 	if !strings.HasPrefix(token, "bpai1.") || !jsonValid(scopesJSON) {
 		return errors.New("invalid MCP token")
 	}
@@ -30,17 +31,19 @@ func (s *CenterStore) SaveMCPTokenRich(token, label, scopesJSON string, expiresA
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`INSERT INTO mcp_tokens(token_hash, scopes_json, label, secret_cipher, expires_at, allow_credential_fill, created_at)
-		VALUES(?, ?, ?, ?, ?, ?, ?)`, hex.EncodeToString(hash[:]), scopesJSON, label, sealed, expiresAt, boolInt(allowCredFill), nowUnix())
+	_, err = s.db.Exec(`INSERT INTO mcp_tokens(token_hash, scopes_json, label, secret_cipher, expires_at, allow_credential_fill,
+		allow_automation_sessions, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)`, hex.EncodeToString(hash[:]), scopesJSON, label,
+		sealed, expiresAt, boolInt(allowCredFill), boolInt(allowAutomationSessions), nowUnix())
 	return err
 }
 
-func (s *CenterStore) UpdateMCPToken(tokenHash, label, scopesJSON string, expiresAt int64, allowCredFill bool) error {
+func (s *CenterStore) UpdateMCPToken(tokenHash, label, scopesJSON string, expiresAt int64, allowCredFill, allowAutomationSessions bool) error {
 	if !jsonValid(scopesJSON) {
 		return errors.New("invalid MCP scopes")
 	}
-	result, err := s.db.Exec(`UPDATE mcp_tokens SET label=?, scopes_json=?, expires_at=?, allow_credential_fill=? WHERE token_hash=?`,
-		label, scopesJSON, expiresAt, boolInt(allowCredFill), tokenHash)
+	result, err := s.db.Exec(`UPDATE mcp_tokens SET label=?, scopes_json=?, expires_at=?, allow_credential_fill=?,
+		allow_automation_sessions=? WHERE token_hash=?`, label, scopesJSON, expiresAt, boolInt(allowCredFill),
+		boolInt(allowAutomationSessions), tokenHash)
 	if err != nil {
 		return err
 	}
@@ -57,7 +60,8 @@ func (s *CenterStore) UpdateMCPToken(tokenHash, label, scopesJSON string, expire
 func (s *CenterStore) GetMCPToken(prefixOrHash string) (CenterMCPTokenRecord, error) {
 	rows, err := s.db.Query(`SELECT token_hash, COALESCE(label, ''), scopes_json, COALESCE(secret_cipher, X''),
 		COALESCE(expires_at, 0), COALESCE(last_used_at, 0), COALESCE(allow_credential_fill, 0),
-		COALESCE(created_at, 0), COALESCE(revoked_at, 0) FROM mcp_tokens WHERE token_hash LIKE ? ORDER BY token_hash LIMIT 2`, prefixOrHash+"%")
+		COALESCE(allow_automation_sessions, 0), COALESCE(created_at, 0), COALESCE(revoked_at, 0)
+		FROM mcp_tokens WHERE token_hash LIKE ? ORDER BY token_hash LIMIT 2`, prefixOrHash+"%")
 	if err != nil {
 		return CenterMCPTokenRecord{}, err
 	}
@@ -67,9 +71,9 @@ func (s *CenterStore) GetMCPToken(prefixOrHash string) (CenterMCPTokenRecord, er
 		return record, sql.ErrNoRows
 	}
 	var secretCipher []byte
-	var allow, revoked int64
+	var allow, automation, revoked int64
 	if err := rows.Scan(&record.TokenHash, &record.Label, &record.Scopes, &secretCipher, &record.ExpiresAt,
-		&record.LastUsedAt, &allow, &record.CreatedAt, &revoked); err != nil {
+		&record.LastUsedAt, &allow, &automation, &record.CreatedAt, &revoked); err != nil {
 		return CenterMCPTokenRecord{}, err
 	}
 	if rows.Next() {
@@ -79,6 +83,7 @@ func (s *CenterStore) GetMCPToken(prefixOrHash string) (CenterMCPTokenRecord, er
 		return CenterMCPTokenRecord{}, err
 	}
 	record.AllowCredentialFill = allow != 0
+	record.AllowAutomationSessions = automation != 0
 	record.RevokedAt = revoked
 	if len(secretCipher) > 0 {
 		record.SecretPlain, err = s.OpenSecret(secretCipher)
@@ -89,7 +94,8 @@ func (s *CenterStore) GetMCPToken(prefixOrHash string) (CenterMCPTokenRecord, er
 func (s *CenterStore) ListMCPTokensRich() ([]CenterMCPTokenRecord, error) {
 	rows, err := s.db.Query(`SELECT token_hash, COALESCE(label, ''), scopes_json, COALESCE(secret_cipher, X''),
 		COALESCE(expires_at, 0), COALESCE(last_used_at, 0), COALESCE(allow_credential_fill, 0),
-		COALESCE(created_at, 0), COALESCE(revoked_at, 0) FROM mcp_tokens ORDER BY created_at DESC, token_hash`)
+		COALESCE(allow_automation_sessions, 0), COALESCE(created_at, 0), COALESCE(revoked_at, 0)
+		FROM mcp_tokens ORDER BY created_at DESC, token_hash`)
 	if err != nil {
 		return nil, err
 	}
@@ -98,12 +104,13 @@ func (s *CenterStore) ListMCPTokensRich() ([]CenterMCPTokenRecord, error) {
 	for rows.Next() {
 		var record CenterMCPTokenRecord
 		var secretCipher []byte
-		var allow, revoked int64
+		var allow, automation, revoked int64
 		if err := rows.Scan(&record.TokenHash, &record.Label, &record.Scopes, &secretCipher, &record.ExpiresAt,
-			&record.LastUsedAt, &allow, &record.CreatedAt, &revoked); err != nil {
+			&record.LastUsedAt, &allow, &automation, &record.CreatedAt, &revoked); err != nil {
 			return nil, err
 		}
 		record.AllowCredentialFill, record.RevokedAt = allow != 0, revoked
+		record.AllowAutomationSessions = automation != 0
 		if len(secretCipher) > 0 {
 			record.SecretPlain, err = s.OpenSecret(secretCipher)
 			if err != nil {

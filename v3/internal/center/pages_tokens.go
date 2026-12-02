@@ -187,7 +187,8 @@ func (s *Server) renderTokens(w http.ResponseWriter, csrf string, flash centerSe
 			SecretPlain: token.SecretPlain, ScopeMode: mode, ScopeBrowserID: singleID,
 			ScopeBrowserChecks: checks, ScopeTagsCSV: tagsCSV, ScopeSummary: summary, ScopeChips: chips,
 			AllowCredentialFill: token.AllowCredentialFill, ExpiresDate: expDate, ExpiresText: expText,
-			LastUsedText: lastUsed, CreatedText: createdText, StatusText: status, StatusTone: tone,
+			AllowAutomationSessions: token.AllowAutomationSessions,
+			LastUsedText:            lastUsed, CreatedText: createdText, StatusText: status, StatusTone: tone,
 			Revoked: token.RevokedAt > 0, Active: active,
 		})
 	}
@@ -409,7 +410,8 @@ func (s *Server) mintMCPToken(w http.ResponseWriter, r *http.Request, sessionID 
 	}
 	label := strings.TrimSpace(r.FormValue("label"))
 	allowCred := r.FormValue("allow_credential_fill") == "1" || r.FormValue("allow_credential_fill") == "true"
-	if err := s.store.SaveMCPTokenRich(token, label, scopeJSON, expiresAt, allowCred); err != nil {
+	allowAutomation := r.FormValue("allow_automation_sessions") == "1" || r.FormValue("allow_automation_sessions") == "true"
+	if err := s.store.SaveMCPTokenRich(token, label, scopeJSON, expiresAt, allowCred, allowAutomation); err != nil {
 		http.Error(w, "token persistence failed", http.StatusInternalServerError)
 		return
 	}
@@ -432,10 +434,20 @@ func (s *Server) editMCPTokenAction(w http.ResponseWriter, r *http.Request, sess
 	}
 	label := strings.TrimSpace(r.FormValue("label"))
 	allowCred := r.FormValue("allow_credential_fill") == "1" || r.FormValue("allow_credential_fill") == "true"
-	if err := s.store.UpdateMCPToken(tokenHash, label, scopeJSON, expiresAt, allowCred); err != nil {
+	allowAutomation := r.FormValue("allow_automation_sessions") == "1" || r.FormValue("allow_automation_sessions") == "true"
+	record, getErr := s.store.GetMCPToken(tokenHash)
+	if getErr != nil {
+		s.setFlash(sessionID, "更新令牌失败：令牌不存在", "danger")
+		http.Redirect(w, r, "/tokens", http.StatusSeeOther)
+		return
+	}
+	if err := s.store.UpdateMCPToken(record.TokenHash, label, scopeJSON, expiresAt, allowCred, allowAutomation); err != nil {
 		s.setFlash(sessionID, "更新令牌失败："+err.Error(), "danger")
 		http.Redirect(w, r, "/tokens", http.StatusSeeOther)
 		return
+	}
+	if !allowAutomation || expiresAt > 0 && expiresAt <= s.now().Unix() {
+		s.RevokeAutomationSessionsForToken(record.TokenHash)
 	}
 	s.setFlash(sessionID, "MCP 令牌配置已更新", "success")
 	http.Redirect(w, r, "/tokens", http.StatusSeeOther)

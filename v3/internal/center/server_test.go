@@ -692,7 +692,7 @@ func serveCenterTunnelView(conn net.Conn) {
 	if err != nil {
 		return
 	}
-	if request.Header.Get("master-token") == "" {
+	if request.Header.Get("master-token") == "" && os.Getenv("BP_CENTER_TEST_ALLOW_SESSION_VIEW") != "1" {
 		_, _ = io.WriteString(conn, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
 		return
 	}

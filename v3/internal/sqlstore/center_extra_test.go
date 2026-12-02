@@ -13,7 +13,7 @@ func TestRichMCPTokensAuditAndOAuthStorage(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	if err := store.SaveMCPTokenRich("bpai1.rich-token", "review token", `{"mode":"tags","tags":["team-a"]}`, 0, true); err != nil {
+	if err := store.SaveMCPTokenRich("bpai1.rich-token", "review token", `{"mode":"tags","tags":["team-a"]}`, 0, true, true); err != nil {
 		t.Fatal(err)
 	}
 	claims, err := store.ValidateMCPToken("bpai1.rich-token")
@@ -21,17 +21,26 @@ func TestRichMCPTokensAuditAndOAuthStorage(t *testing.T) {
 		t.Fatal(err)
 	}
 	record, err := store.GetMCPToken(claims.ID[:12])
-	if err != nil || record.SecretPlain != "bpai1.rich-token" || record.Label != "review token" || !record.AllowCredentialFill || record.CreatedAt == 0 {
+	if err != nil || record.SecretPlain != "bpai1.rich-token" || record.Label != "review token" || !record.AllowCredentialFill ||
+		!record.AllowAutomationSessions || record.CreatedAt == 0 {
 		t.Fatalf("rich MCP token = %#v, %v", record, err)
 	}
-	if err := store.UpdateMCPToken(claims.ID, "updated token", `{"mode":"all"}`, 0, false); err != nil {
+	if err := store.UpdateMCPToken(claims.ID, "updated token", `{"mode":"all"}`, 0, false, false); err != nil {
 		t.Fatal(err)
 	}
 	listed, err := store.ListMCPTokensRich()
-	if err != nil || len(listed) != 1 || listed[0].Label != "updated token" || listed[0].AllowCredentialFill {
+	if err != nil || len(listed) != 1 || listed[0].Label != "updated token" || listed[0].AllowCredentialFill || listed[0].AllowAutomationSessions {
 		t.Fatalf("rich token list = %#v, %v", listed, err)
 	}
-	if err := store.SaveMCPTokenRich("bpai1.expired-token", "expired", `[]`, 1, false); err != nil {
+	if err := store.SaveMCPToken("bpai1.legacy-token", `{"mode":"all"}`); err != nil {
+		t.Fatal(err)
+	}
+	legacyHash := sha256.Sum256([]byte("bpai1.legacy-token"))
+	legacy, err := store.GetMCPToken(hex.EncodeToString(legacyHash[:]))
+	if err != nil || legacy.AllowAutomationSessions {
+		t.Fatalf("legacy token automation permission = %#v, %v", legacy, err)
+	}
+	if err := store.SaveMCPTokenRich("bpai1.expired-token", "expired", `[]`, 1, false, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.ValidateMCPToken("bpai1.expired-token"); err == nil {

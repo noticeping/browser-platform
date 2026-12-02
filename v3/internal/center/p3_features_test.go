@@ -169,11 +169,11 @@ func TestP3MCPToolsCredentialFillZeroLeakCollabAndFleetHealth(t *testing.T) {
 
 	// 1. Mint two MCP tokens: one without allow_credential_fill, one with allow_credential_fill=true
 	noFillSecret := "bpai1.p3nofilltoken1234567890"
-	if err := service.store.SaveMCPTokenRich(noFillSecret, "no-fill", `{"mode":"all"}`, 0, false); err != nil {
+	if err := service.store.SaveMCPTokenRich(noFillSecret, "no-fill", `{"mode":"all"}`, 0, false, false); err != nil {
 		t.Fatal(err)
 	}
 	fillSecret := "bpai1.p3withfilltoken12345678"
-	if err := service.store.SaveMCPTokenRich(fillSecret, "with-fill", `{"mode":"all"}`, 0, true); err != nil {
+	if err := service.store.SaveMCPTokenRich(fillSecret, "with-fill", `{"mode":"all"}`, 0, true, false); err != nil {
 		t.Fatal(err)
 	}
 	initMCP := func(token string) string {

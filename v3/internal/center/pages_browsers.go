@@ -41,6 +41,7 @@ func (s *Server) renderDirectory(w http.ResponseWriter, r *http.Request, csrf st
 	view := DirectoryView{
 		CSRF: csrf, Regions: s.AllRegions(), Displays: s.AllDisplays(),
 		GlobalTemplates: templates, GlobalProxies: proxies, Defaults: defaults,
+		ActiveSessions: s.ListAllAutomationSessions(),
 	}
 	cloneID := strings.TrimSpace(r.URL.Query().Get("clone"))
 	tagSet := make(map[string]bool)

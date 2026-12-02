@@ -1,0 +1,899 @@
+package center
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"sort"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"browser-platform/v3/internal/fptemplates"
+	"browser-platform/v3/internal/noderuntime"
+	"browser-platform/v3/internal/sqlstore"
+)
+
+type centerAutomationSession struct {
+	NodeID        string
+	NodeName      string
+	TokenHash     string
+	TokenLabel    string
+	ConnectSecret string
+	Summary       noderuntime.EphemeralSessionSummary
+	Recovered     bool
+}
+
+type ActiveSessionRow struct {
+	SessionID     string
+	NodeID        string
+	NodeName      string
+	Engine        string
+	Protocol      string
+	DisplayMode   string
+	Label         string
+	CreatedAt     int64
+	ExpiresAt     int64
+	ActiveClients int
+	HasView       bool
+	Recovered     bool
+}
+
+type automationSessionResponse struct {
+	SessionID     string `json:"session_id"`
+	NodeID        string `json:"node_id"`
+	NodeName      string `json:"node_name"`
+	Engine        string `json:"engine"`
+	Protocol      string `json:"protocol"`
+	DisplayMode   string `json:"display_mode"`
+	Label         string `json:"label,omitempty"`
+	WSURL         string `json:"ws_url,omitempty"`
+	CDPWSURL      string `json:"cdp_ws_url,omitempty"`
+	ViewURL       string `json:"view_url,omitempty"`
+	CreatedAt     int64  `json:"created_at"`
+	ExpiresAt     int64  `json:"expires_at"`
+	ActiveClients int    `json:"active_clients"`
+}
+
+type automationSessionRequest struct {
+	NodeID                 string                       `json:"node_id"`
+	Engine                 string                       `json:"engine"`
+	Protocol               string                       `json:"protocol"`
+	DisplayMode            string                       `json:"display_mode"`
+	Label                  string                       `json:"label"`
+	OSPersona              string                       `json:"os_persona"`
+	RegionID               string                       `json:"region_id"`
+	DisplayID              string                       `json:"display_id"`
+	Region                 *fptemplates.RegionTemplate  `json:"region"`
+	Display                *fptemplates.DisplayTemplate `json:"display"`
+	ProxyURL               string                       `json:"proxy_url"`
+	GlobalProxyID          string                       `json:"global_proxy_id"`
+	ProxyAccount           string                       `json:"proxy_account"`
+	TTLSeconds             int                          `json:"ttl_seconds"`
+	DisconnectGraceSeconds int                          `json:"disconnect_grace_seconds"`
+}
+
+type automationNodeSnapshot struct {
+	NodeID           string
+	NodeName         string
+	Online           bool
+	InstalledEngines []string
+	AutomationCaps   *noderuntime.AutomationCapabilities
+	MaxSessions      int
+	TrackedActive    int
+	MemTotalMiB      uint64
+	MemUsedMiB       uint64
+}
+
+type automationSelectionError struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+func (s *Server) handleAutomationSessionsAPI(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost && r.URL.Path == "/api/v1/sessions" {
+		s.createAutomationSession(w, r)
+		return
+	}
+	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/sessions/"), "/")
+	if len(parts) == 2 && validIdentity(parts[0]) && parts[1] == "connect" && r.Method == http.MethodGet {
+		s.connectAutomationSession(w, r, parts[0])
+		return
+	}
+	record, ok := s.authenticateAutomationBearer(w, r)
+	if !ok {
+		return
+	}
+	if r.URL.Path == "/api/v1/sessions" && r.Method == http.MethodGet {
+		var sessions []automationSessionResponse
+		for _, session := range s.automationSessionsForToken(record.TokenHash) {
+			sessions = append(sessions, automationSessionView(session, "", ""))
+		}
+		if sessions == nil {
+			sessions = []automationSessionResponse{}
+		}
+		writeJSON(w, http.StatusOK, struct {
+			Sessions []automationSessionResponse `json:"sessions"`
+		}{Sessions: sessions})
+		return
+	}
+	parts = strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/sessions/"), "/")
+	if len(parts) == 1 && validIdentity(parts[0]) {
+		s.handleAutomationSessionItem(w, r, record, parts[0])
+		return
+	}
+	if len(parts) == 2 && validIdentity(parts[0]) {
+		if parts[1] == "extend" && r.Method == http.MethodPost {
+			s.handleAutomationSessionExtend(w, r, record, parts[0])
+			return
+		}
+	}
+	writeSessionAPIError(w, http.StatusNotFound, "session_not_found", "session not found")
+}
+
+func (s *Server) authenticateAutomationBearer(w http.ResponseWriter, r *http.Request) (sqlstore.CenterMCPTokenRecord, bool) {
+	authorization := strings.TrimSpace(r.Header.Get("Authorization"))
+	if authorization == "" {
+		writeSessionAPIError(w, http.StatusUnauthorized, "unauthorized", "bearer token required")
+		return sqlstore.CenterMCPTokenRecord{}, false
+	}
+	fields := strings.Fields(authorization)
+	if len(fields) != 2 || !strings.EqualFold(fields[0], "Bearer") {
+		writeSessionAPIError(w, http.StatusUnauthorized, "unauthorized", "invalid bearer token")
+		return sqlstore.CenterMCPTokenRecord{}, false
+	}
+	token := fields[1]
+	if strings.HasPrefix(token, "bpoa1.") {
+		writeSessionAPIError(w, http.StatusForbidden, "forbidden", "OAuth tokens are not permitted for automation sessions")
+		return sqlstore.CenterMCPTokenRecord{}, false
+	}
+	if !strings.HasPrefix(token, "bpai1.") {
+		writeSessionAPIError(w, http.StatusUnauthorized, "unauthorized", "invalid bearer token")
+		return sqlstore.CenterMCPTokenRecord{}, false
+	}
+	claims, err := s.store.ValidateMCPToken(token)
+	if err != nil {
+		writeSessionAPIError(w, http.StatusUnauthorized, "unauthorized", "invalid or expired token")
+		return sqlstore.CenterMCPTokenRecord{}, false
+	}
+	record, err := s.store.GetMCPToken(claims.ID)
+	if err != nil || record.TokenHash != claims.ID {
+		writeSessionAPIError(w, http.StatusUnauthorized, "unauthorized", "invalid or expired token")
+		return sqlstore.CenterMCPTokenRecord{}, false
+	}
+	if !record.AllowAutomationSessions {
+		writeSessionAPIError(w, http.StatusForbidden, "forbidden", "token is not authorized for automation sessions")
+		return sqlstore.CenterMCPTokenRecord{}, false
+	}
+	_ = s.store.TouchMCPTokenUsed(record.TokenHash, s.now().Unix())
+	return record, true
+}
+
+func (s *Server) createAutomationSession(w http.ResponseWriter, r *http.Request) {
+	record, ok := s.authenticateAutomationBearer(w, r)
+	if !ok {
+		return
+	}
+	var request automationSessionRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&request); err != nil {
+		writeSessionAPIError(w, http.StatusBadRequest, "invalid_request", "invalid session request")
+		return
+	}
+	request.Engine = strings.TrimSpace(request.Engine)
+	if request.Engine == "" {
+		request.Engine = "chromix"
+	}
+	request.Protocol = strings.TrimSpace(request.Protocol)
+	if request.Protocol == "" {
+		request.Protocol = "cdp"
+	}
+	request.DisplayMode = strings.TrimSpace(request.DisplayMode)
+	if request.DisplayMode == "" {
+		request.DisplayMode = "xvnc"
+	}
+	request.Label = strings.TrimSpace(request.Label)
+	if (request.DisplayMode != "xvnc" && request.DisplayMode != "headless") ||
+		(request.TTLSeconds != 0 && (request.TTLSeconds < 60 || request.TTLSeconds > 7200)) ||
+		request.DisconnectGraceSeconds < 0 || utf8.RuneCountInString(request.Label) > 120 ||
+		(request.GlobalProxyID != "" && strings.TrimSpace(request.ProxyURL) != "") {
+		writeSessionAPIError(w, http.StatusBadRequest, "invalid_request", "invalid session options")
+		return
+	}
+	region, err := s.resolveRegionTemplate(request.RegionID, request.Region)
+	if err != nil {
+		writeSessionAPIError(w, http.StatusBadRequest, "invalid_request", "invalid region")
+		return
+	}
+	display, err := s.resolveDisplayTemplate(request.DisplayID, request.Display)
+	if err != nil {
+		writeSessionAPIError(w, http.StatusBadRequest, "invalid_request", "invalid display")
+		return
+	}
+	proxyURL, suffixMode, caPEM := request.ProxyURL, "", ""
+	if request.GlobalProxyID != "" {
+		proxy, password, proxyErr := s.store.GetGlobalProxy(request.GlobalProxyID)
+		if proxyErr != nil {
+			writeSessionAPIError(w, http.StatusBadRequest, "invalid_request", "invalid global proxy")
+			return
+		}
+		proxyURL, err = globalProxyURL(proxy.Server, proxy.Username, password)
+		if err != nil {
+			writeSessionAPIError(w, http.StatusBadRequest, "invalid_request", "invalid global proxy")
+			return
+		}
+		metadata, metadataErr := s.proxyMetadata(request.GlobalProxyID)
+		if metadataErr != nil {
+			writeSessionAPIError(w, http.StatusBadRequest, "invalid_request", "invalid global proxy")
+			return
+		}
+		suffixMode, caPEM = metadata.UsernameSuffixMode, metadata.CAPEM
+	}
+	candidates, err := s.automationNodeSnapshots()
+	if err != nil {
+		writeSessionAPIError(w, http.StatusServiceUnavailable, "node_unavailable", "node directory unavailable")
+		return
+	}
+	candidate, selectionErr := selectAutomationNode(candidates, request)
+	if selectionErr != nil {
+		writeSessionAPIError(w, selectionErr.Status, selectionErr.Code, selectionErr.Message)
+		return
+	}
+	secretBytes := make([]byte, 32)
+	if _, err := rand.Read(secretBytes); err != nil {
+		writeSessionAPIError(w, http.StatusInternalServerError, "session_start_failed", "session secret generation failed")
+		return
+	}
+	connectSecret := hex.EncodeToString(secretBytes)
+	requestBody, err := json.Marshal(struct {
+		Label                  string                      `json:"label"`
+		Engine                 string                      `json:"engine"`
+		Protocol               string                      `json:"protocol"`
+		DisplayMode            string                      `json:"display_mode"`
+		OSPersona              string                      `json:"os_persona"`
+		Region                 fptemplates.RegionTemplate  `json:"region"`
+		Display                fptemplates.DisplayTemplate `json:"display"`
+		ProxyURL               string                      `json:"proxy_url,omitempty"`
+		ProxySuffixMode        string                      `json:"proxy_suffix_mode,omitempty"`
+		ProxyAccount           string                      `json:"proxy_account,omitempty"`
+		ProxyCAPEM             string                      `json:"proxy_ca_pem,omitempty"`
+		TTLSeconds             int                         `json:"ttl_seconds"`
+		DisconnectGraceSeconds int                         `json:"disconnect_grace_seconds"`
+		MaxSessions            int                         `json:"max_sessions"`
+	}{request.Label, request.Engine, request.Protocol, request.DisplayMode, request.OSPersona, region, display,
+		proxyURL, suffixMode, request.ProxyAccount, caPEM, request.TTLSeconds, request.DisconnectGraceSeconds,
+		candidate.MaxSessions})
+	if err != nil {
+		writeSessionAPIError(w, http.StatusInternalServerError, "session_start_failed", "session request encoding failed")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	response, err := s.nodeTunnelRequest(ctx, candidate.NodeID, http.MethodPost, "/_center/sessions", bytes.NewReader(requestBody), jsonHeader())
+	if err != nil {
+		writeSessionAPIError(w, http.StatusBadGateway, "node_unavailable", "selected node is unavailable")
+		return
+	}
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusTooManyRequests {
+		writeSessionAPIError(w, http.StatusTooManyRequests, "quota_exceeded", "node automation session quota is full")
+		return
+	}
+	if response.StatusCode == http.StatusBadRequest {
+		writeSessionAPIError(w, http.StatusBadRequest, "invalid_request", "node rejected the session request")
+		return
+	}
+	if response.StatusCode != http.StatusCreated {
+		writeSessionAPIError(w, http.StatusBadGateway, "session_start_failed", "node could not start the session")
+		return
+	}
+	var summary noderuntime.EphemeralSessionSummary
+	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&summary); err != nil || summary.SessionID == "" {
+		writeSessionAPIError(w, http.StatusBadGateway, "session_start_failed", "node returned an invalid session")
+		return
+	}
+	session := &centerAutomationSession{NodeID: candidate.NodeID, NodeName: candidate.NodeName, TokenHash: record.TokenHash,
+		TokenLabel: record.Label, ConnectSecret: connectSecret, Summary: summary}
+	s.autoSessMu.Lock()
+	s.autoSessions[summary.SessionID] = session
+	s.autoSessMu.Unlock()
+	wsURL, viewURL := s.automationSessionURLs(session)
+	writeJSON(w, http.StatusCreated, automationSessionView(session, wsURL, viewURL))
+}
+
+func (s *Server) handleAutomationSessionItem(w http.ResponseWriter, r *http.Request, record sqlstore.CenterMCPTokenRecord, sid string) {
+	session := s.getAutomationSession(sid)
+	if session == nil || session.TokenHash != record.TokenHash {
+		writeSessionAPIError(w, http.StatusNotFound, "session_not_found", "session not found")
+		return
+	}
+	if r.Method == http.MethodGet {
+		writeJSON(w, http.StatusOK, automationSessionView(session, "", ""))
+		return
+	}
+	if r.Method == http.MethodDelete {
+		if err := s.deleteAutomationSession(r.Context(), sid, session); err != nil {
+			writeSessionAPIError(w, http.StatusBadGateway, "node_unavailable", "session node is unavailable")
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	writeSessionAPIError(w, http.StatusBadRequest, "invalid_request", "unsupported session operation")
+}
+
+func (s *Server) handleAutomationSessionExtend(w http.ResponseWriter, r *http.Request, record sqlstore.CenterMCPTokenRecord, sid string) {
+	session := s.getAutomationSession(sid)
+	if session == nil || session.TokenHash != record.TokenHash {
+		writeSessionAPIError(w, http.StatusNotFound, "session_not_found", "session not found")
+		return
+	}
+	var request struct {
+		ExtendSeconds int `json:"extend_seconds"`
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&request) != nil || request.ExtendSeconds <= 0 {
+		writeSessionAPIError(w, http.StatusBadRequest, "invalid_request", "extend_seconds must be positive")
+		return
+	}
+	body, _ := json.Marshal(request)
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	response, err := s.nodeTunnelRequest(ctx, session.NodeID, http.MethodPost,
+		"/_center/sessions/"+url.PathEscape(sid)+"/extend", bytes.NewReader(body), jsonHeader())
+	if err != nil {
+		writeSessionAPIError(w, http.StatusBadGateway, "node_unavailable", "session node is unavailable")
+		return
+	}
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusNotFound {
+		writeSessionAPIError(w, http.StatusNotFound, "session_not_found", "session not found")
+		return
+	}
+	if response.StatusCode == http.StatusBadRequest {
+		writeSessionAPIError(w, http.StatusBadRequest, "invalid_request", "invalid session extension")
+		return
+	}
+	if response.StatusCode != http.StatusOK {
+		writeSessionAPIError(w, http.StatusBadGateway, "node_unavailable", "session node is unavailable")
+		return
+	}
+	var summary noderuntime.EphemeralSessionSummary
+	if json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&summary) != nil {
+		writeSessionAPIError(w, http.StatusBadGateway, "node_unavailable", "node returned an invalid session")
+		return
+	}
+	s.autoSessMu.Lock()
+	session.Summary = summary
+	s.autoSessMu.Unlock()
+	writeJSON(w, http.StatusOK, automationSessionView(session, "", ""))
+}
+
+func (s *Server) automationNodeSnapshots() ([]automationNodeSnapshot, error) {
+	nodes, err := s.store.ListNodes()
+	if err != nil {
+		return nil, err
+	}
+	activeByNode := make(map[string]int)
+	s.autoSessMu.Lock()
+	for _, session := range s.autoSessions {
+		activeByNode[session.NodeID]++
+	}
+	s.autoSessMu.Unlock()
+	snapshots := make([]automationNodeSnapshot, 0, len(nodes))
+	for _, node := range nodes {
+		var capabilities struct {
+			MemTotalMiB uint64                              `json:"mem_total_mib"`
+			MemUsedMiB  uint64                              `json:"mem_used_mib"`
+			Automation  *noderuntime.AutomationCapabilities `json:"automation_capabilities"`
+		}
+		_ = json.Unmarshal([]byte(node.CapabilitiesJSON), &capabilities)
+		settings, err := s.NodeDirectConfig(node.ID)
+		if err != nil {
+			return nil, err
+		}
+		installed := parseNodeRuntimeCaps(node.CapabilitiesJSON).InstalledEngines
+		engines := make([]string, 0, len(installed))
+		for _, engine := range installed {
+			engines = append(engines, engine.Engine)
+		}
+		online := s.HasNodeTunnel(node.ID) || node.LastHeartbeat > 0 && s.now().Unix()-node.LastHeartbeat <= noderuntime.NodeOfflineWindowSeconds(s.EffectiveNodeHeartbeatSeconds(node.ID))
+		snapshots = append(snapshots, automationNodeSnapshot{NodeID: node.ID, NodeName: node.Name, Online: online,
+			InstalledEngines: engines, AutomationCaps: capabilities.Automation, MaxSessions: settings.MaxEphemeralSessions,
+			TrackedActive: activeByNode[node.ID], MemTotalMiB: capabilities.MemTotalMiB, MemUsedMiB: capabilities.MemUsedMiB})
+	}
+	return snapshots, nil
+}
+
+func selectAutomationNode(candidates []automationNodeSnapshot, request automationSessionRequest) (automationNodeSnapshot, *automationSelectionError) {
+	if request.NodeID != "" {
+		var selected *automationNodeSnapshot
+		for index := range candidates {
+			if candidates[index].NodeID == request.NodeID {
+				selected = &candidates[index]
+				break
+			}
+		}
+		if selected == nil || !selected.Online {
+			return automationNodeSnapshot{}, &automationSelectionError{http.StatusServiceUnavailable, "node_unavailable", "requested node is unavailable"}
+		}
+		if selected.MaxSessions <= 0 {
+			return automationNodeSnapshot{}, &automationSelectionError{http.StatusForbidden, "forbidden", "automation sessions are disabled for this node"}
+		}
+		if selected.AutomationCaps == nil || !containsString(selected.AutomationCaps.Protocols, request.Protocol) ||
+			!containsString(selected.AutomationCaps.DisplayModes, request.DisplayMode) {
+			return automationNodeSnapshot{}, &automationSelectionError{http.StatusUnprocessableEntity, "no_eligible_node", "node does not support the requested protocol or display mode"}
+		}
+		if !containsString(selected.InstalledEngines, request.Engine) {
+			return automationNodeSnapshot{}, &automationSelectionError{http.StatusUnprocessableEntity, "engine_not_installed", "requested engine is not installed on the node"}
+		}
+		if automationEffectiveActive(*selected) >= selected.MaxSessions {
+			return automationNodeSnapshot{}, &automationSelectionError{http.StatusTooManyRequests, "quota_exceeded", "node automation session quota is full"}
+		}
+		return *selected, nil
+	}
+	var base []automationNodeSnapshot
+	for _, candidate := range candidates {
+		if candidate.Online && candidate.AutomationCaps != nil && candidate.MaxSessions > 0 &&
+			containsString(candidate.AutomationCaps.Protocols, request.Protocol) &&
+			containsString(candidate.AutomationCaps.DisplayModes, request.DisplayMode) {
+			base = append(base, candidate)
+		}
+	}
+	if len(base) == 0 {
+		return automationNodeSnapshot{}, &automationSelectionError{http.StatusUnprocessableEntity, "no_eligible_node", "no node supports the requested protocol and display mode"}
+	}
+	var withEngine []automationNodeSnapshot
+	for _, candidate := range base {
+		if containsString(candidate.InstalledEngines, request.Engine) {
+			withEngine = append(withEngine, candidate)
+		}
+	}
+	if len(withEngine) == 0 {
+		return automationNodeSnapshot{}, &automationSelectionError{http.StatusUnprocessableEntity, "engine_not_installed", "requested engine is not installed on an eligible node"}
+	}
+	var available []automationNodeSnapshot
+	for _, candidate := range withEngine {
+		if automationEffectiveActive(candidate) < candidate.MaxSessions {
+			available = append(available, candidate)
+		}
+	}
+	if len(available) == 0 {
+		return automationNodeSnapshot{}, &automationSelectionError{http.StatusTooManyRequests, "quota_exceeded", "all eligible nodes have reached their automation session quota"}
+	}
+	var withMemory []automationNodeSnapshot
+	for _, candidate := range available {
+		if candidate.MemTotalMiB == 0 || automationFreeMemory(candidate) >= 256 {
+			withMemory = append(withMemory, candidate)
+		}
+	}
+	if len(withMemory) > 0 {
+		available = withMemory
+	}
+	sort.Slice(available, func(i, j int) bool {
+		activeI, activeJ := automationEffectiveActive(available[i]), automationEffectiveActive(available[j])
+		if activeI != activeJ {
+			return activeI < activeJ
+		}
+		freeI, freeJ := automationFreeMemory(available[i]), automationFreeMemory(available[j])
+		if freeI != freeJ {
+			return freeI > freeJ
+		}
+		return available[i].NodeID < available[j].NodeID
+	})
+	return available[0], nil
+}
+
+func automationEffectiveActive(candidate automationNodeSnapshot) int {
+	active := candidate.TrackedActive
+	if candidate.AutomationCaps != nil && candidate.AutomationCaps.ActiveSessions > active {
+		active = candidate.AutomationCaps.ActiveSessions
+	}
+	return active
+}
+
+func automationFreeMemory(candidate automationNodeSnapshot) uint64 {
+	if candidate.MemUsedMiB >= candidate.MemTotalMiB {
+		return 0
+	}
+	return candidate.MemTotalMiB - candidate.MemUsedMiB
+}
+
+func (s *Server) resolveRegionTemplate(id string, custom *fptemplates.RegionTemplate) (fptemplates.RegionTemplate, error) {
+	if custom != nil {
+		if custom.Name == "" || custom.Timezone == "" || len(custom.Languages) == 0 {
+			return fptemplates.RegionTemplate{}, errors.New("invalid region")
+		}
+		return *custom, nil
+	}
+	if id == "" {
+		id = "region-us"
+	}
+	region, found := s.FindRegion(id)
+	if !found {
+		return fptemplates.RegionTemplate{}, errors.New("region not found")
+	}
+	return region, nil
+}
+
+func (s *Server) resolveDisplayTemplate(id string, custom *fptemplates.DisplayTemplate) (fptemplates.DisplayTemplate, error) {
+	if custom != nil {
+		if custom.Name == "" || (custom.Mode != "fixed" && custom.Mode != "auto") || custom.Width < 640 || custom.Width > 3840 ||
+			custom.Height < 480 || custom.Height > 2160 || custom.Mode == "auto" && custom.DPR != "system" ||
+			custom.Mode == "fixed" && custom.DPR != "fixed-1" && custom.DPR != "fixed-2" && custom.DPR != "fixed-3" {
+			return fptemplates.DisplayTemplate{}, errors.New("invalid display")
+		}
+		return *custom, nil
+	}
+	if id == "" {
+		id = "fixed"
+	}
+	display, found := s.FindDisplay(id)
+	if !found {
+		return fptemplates.DisplayTemplate{}, errors.New("display not found")
+	}
+	return display, nil
+}
+
+func (s *Server) getAutomationSession(sid string) *centerAutomationSession {
+	s.autoSessMu.Lock()
+	defer s.autoSessMu.Unlock()
+	session := s.autoSessions[sid]
+	if session == nil {
+		return nil
+	}
+	copy := *session
+	return &copy
+}
+
+func (s *Server) automationSessionsForToken(tokenHash string) []*centerAutomationSession {
+	s.autoSessMu.Lock()
+	defer s.autoSessMu.Unlock()
+	var sessions []*centerAutomationSession
+	for _, session := range s.autoSessions {
+		if session.TokenHash == tokenHash {
+			copy := *session
+			sessions = append(sessions, &copy)
+		}
+	}
+	sort.Slice(sessions, func(i, j int) bool { return sessions[i].Summary.CreatedAt > sessions[j].Summary.CreatedAt })
+	return sessions
+}
+
+func (s *Server) automationSessionURLs(session *centerAutomationSession) (string, string) {
+	origin, _ := url.Parse(s.cfg.PanelOrigin)
+	origin.Scheme = "ws"
+	if s.secureCookie {
+		origin.Scheme = "wss"
+	}
+	origin.Path = "/api/v1/sessions/" + url.PathEscape(session.Summary.SessionID) + "/connect"
+	query := make(url.Values)
+	query.Set("token", session.ConnectSecret)
+	origin.RawQuery = query.Encode()
+	viewURL := ""
+	if session.Summary.HasView {
+		viewURL = strings.TrimRight(s.cfg.PanelOrigin, "/") + "/sessions/" + url.PathEscape(session.Summary.SessionID) + "/view/"
+	}
+	return origin.String(), viewURL
+}
+
+func automationSessionView(session *centerAutomationSession, wsURL, viewURL string) automationSessionResponse {
+	summary := session.Summary
+	return automationSessionResponse{SessionID: summary.SessionID, NodeID: session.NodeID, NodeName: session.NodeName,
+		Engine: summary.Engine, Protocol: summary.Protocol, DisplayMode: summary.DisplayMode, Label: summary.Label,
+		WSURL: wsURL, CDPWSURL: wsURL, ViewURL: viewURL, CreatedAt: summary.CreatedAt, ExpiresAt: summary.ExpiresAt,
+		ActiveClients: summary.ActiveClients}
+}
+
+func (s *Server) ListAllAutomationSessions() []ActiveSessionRow {
+	s.autoSessMu.Lock()
+	rows := make([]ActiveSessionRow, 0, len(s.autoSessions))
+	for _, session := range s.autoSessions {
+		summary := session.Summary
+		rows = append(rows, ActiveSessionRow{SessionID: summary.SessionID, NodeID: session.NodeID, NodeName: session.NodeName,
+			Engine: summary.Engine, Protocol: summary.Protocol, DisplayMode: summary.DisplayMode, Label: summary.Label,
+			CreatedAt: summary.CreatedAt, ExpiresAt: summary.ExpiresAt, ActiveClients: summary.ActiveClients,
+			HasView: summary.HasView, Recovered: session.Recovered})
+	}
+	s.autoSessMu.Unlock()
+	sort.Slice(rows, func(i, j int) bool { return rows[i].CreatedAt > rows[j].CreatedAt })
+	return rows
+}
+
+func (s *Server) trackedAutomationSessions(nodeID string, reported *noderuntime.AutomationCapabilities) int {
+	s.autoSessMu.Lock()
+	tracked := 0
+	for _, session := range s.autoSessions {
+		if session.NodeID == nodeID {
+			tracked++
+		}
+	}
+	s.autoSessMu.Unlock()
+	if reported != nil && reported.ActiveSessions > tracked {
+		return reported.ActiveSessions
+	}
+	return tracked
+}
+
+func (s *Server) reconcileNodeAutomationSessions(nodeID, nodeName string, capabilities *noderuntime.AutomationCapabilities) {
+	if capabilities == nil {
+		return
+	}
+	reported := make(map[string]noderuntime.EphemeralSessionSummary, len(capabilities.Sessions))
+	for _, summary := range capabilities.Sessions {
+		reported[summary.SessionID] = summary
+	}
+	var cancels []context.CancelFunc
+	s.autoSessMu.Lock()
+	for sid, session := range s.autoSessions {
+		if session.NodeID == nodeID {
+			if _, found := reported[sid]; !found {
+				for _, cancel := range s.autoSessCancels[sid] {
+					cancels = append(cancels, cancel)
+				}
+				delete(s.autoSessCancels, sid)
+				delete(s.autoSessions, sid)
+				continue
+			}
+			session.Summary.ExpiresAt = reported[sid].ExpiresAt
+			session.Summary.ActiveClients = reported[sid].ActiveClients
+		}
+	}
+	for sid, summary := range reported {
+		if s.autoSessions[sid] == nil {
+			s.autoSessions[sid] = &centerAutomationSession{NodeID: nodeID, NodeName: nodeName, Summary: summary, Recovered: true}
+		}
+	}
+	s.autoSessMu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+}
+
+func (s *Server) cancelAutomationSessionConnections(sid string) {
+	s.autoSessMu.Lock()
+	cancels := s.autoSessCancels[sid]
+	delete(s.autoSessCancels, sid)
+	s.autoSessMu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+}
+
+func (s *Server) deleteAutomationSession(ctx context.Context, sid string, session *centerAutomationSession) error {
+	s.cancelAutomationSessionConnections(sid)
+	requestCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	response, err := s.nodeTunnelRequest(requestCtx, session.NodeID, http.MethodDelete,
+		"/_center/sessions/"+url.PathEscape(sid), nil, nil)
+	if err != nil {
+		return err
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusNoContent && response.StatusCode != http.StatusNotFound {
+		return errors.New("node session deletion failed")
+	}
+	s.autoSessMu.Lock()
+	delete(s.autoSessions, sid)
+	s.autoSessMu.Unlock()
+	return nil
+}
+
+func (s *Server) RevokeAutomationSessionsForToken(tokenHash string) {
+	for _, session := range s.automationSessionsForToken(tokenHash) {
+		s.cancelAutomationSessionConnections(session.Summary.SessionID)
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		response, err := s.nodeTunnelRequest(ctx, session.NodeID, http.MethodDelete,
+			"/_center/sessions/"+url.PathEscape(session.Summary.SessionID), nil, nil)
+		cancel()
+		if err == nil {
+			response.Body.Close()
+		}
+		s.autoSessMu.Lock()
+		delete(s.autoSessions, session.Summary.SessionID)
+		s.autoSessMu.Unlock()
+	}
+}
+
+func (s *Server) connectAutomationSession(w http.ResponseWriter, r *http.Request, sid string) {
+	if !isCenterWebSocket(r) {
+		writeSessionAPIError(w, http.StatusBadRequest, "invalid_request", "websocket upgrade required")
+		return
+	}
+	origins := r.Header.Values("Origin")
+	if len(origins) > 0 && (len(origins) != 1 || origins[0] != s.cfg.PanelOrigin) {
+		writeSessionAPIError(w, http.StatusForbidden, "forbidden", "websocket origin is not allowed")
+		return
+	}
+	session := s.getAutomationSession(sid)
+	if session == nil {
+		writeSessionAPIError(w, http.StatusNotFound, "session_not_found", "session not found")
+		return
+	}
+	querySecret := r.URL.Query().Get("token")
+	if querySecret == "" {
+		owner, ok := s.authenticateAutomationBearer(w, r)
+		if !ok {
+			return
+		}
+		if owner.TokenHash != session.TokenHash {
+			writeSessionAPIError(w, http.StatusNotFound, "session_not_found", "session not found")
+			return
+		}
+	}
+	if querySecret != "" {
+		if subtle.ConstantTimeCompare([]byte(querySecret), []byte(session.ConnectSecret)) != 1 || session.ConnectSecret == "" {
+			writeSessionAPIError(w, http.StatusUnauthorized, "unauthorized", "invalid connect token")
+			return
+		}
+		owner, err := s.store.GetMCPToken(session.TokenHash)
+		if err != nil || owner.TokenHash != session.TokenHash || !owner.AllowAutomationSessions {
+			writeSessionAPIError(w, http.StatusUnauthorized, "unauthorized", "session token is no longer valid")
+			return
+		}
+		claims, err := s.store.ValidateMCPToken(owner.SecretPlain)
+		if err != nil || claims.ID != session.TokenHash {
+			writeSessionAPIError(w, http.StatusUnauthorized, "unauthorized", "session token is no longer valid")
+			return
+		}
+		_ = s.store.TouchMCPTokenUsed(owner.TokenHash, s.now().Unix())
+	}
+	ctx, cancel := context.WithCancel(r.Context())
+	s.autoSessMu.Lock()
+	if s.autoSessCancels[sid] == nil {
+		s.autoSessCancels[sid] = make(map[string]context.CancelFunc)
+	}
+	connectionID, err := randomToken(16)
+	if err != nil {
+		s.autoSessMu.Unlock()
+		cancel()
+		writeSessionAPIError(w, http.StatusInternalServerError, "session_start_failed", "websocket registration failed")
+		return
+	}
+	s.autoSessCancels[sid][connectionID] = cancel
+	s.autoSessMu.Unlock()
+	defer func() {
+		cancel()
+		s.autoSessMu.Lock()
+		delete(s.autoSessCancels[sid], connectionID)
+		if len(s.autoSessCancels[sid]) == 0 {
+			delete(s.autoSessCancels, sid)
+		}
+		s.autoSessMu.Unlock()
+	}()
+	proxy := &httputil.ReverseProxy{
+		Transport: s.nodeTunnelClient(session.NodeID).Transport,
+		Director: func(out *http.Request) {
+			out.URL.Scheme = "http"
+			out.URL.Host = "bp-node"
+			out.URL.Path = "/_center/sessions/" + url.PathEscape(sid) + "/connect"
+			out.URL.RawPath = ""
+			out.URL.RawQuery = ""
+			out.Host = "bp-node"
+			out.Header.Del("Cookie")
+			out.Header.Del("Authorization")
+			out.Header.Del("Origin")
+		},
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			writeSessionAPIError(w, http.StatusBadGateway, "node_unavailable", "session websocket is unavailable")
+		},
+	}
+	proxy.ServeHTTP(w, r.WithContext(ctx))
+}
+
+func (s *Server) handleAdminSessionRoute(w http.ResponseWriter, r *http.Request) {
+	sessionID, adminSession, ok := s.session(r)
+	if !ok {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/sessions/"), "/")
+	if len(parts) == 2 && parts[0] != "" && parts[1] == "stop" && r.Method == http.MethodPost {
+		r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
+		if r.ParseForm() != nil || r.FormValue("csrf") != adminSession.CSRF {
+			http.Error(w, "CSRF validation failed", http.StatusForbidden)
+			return
+		}
+		session := s.getAutomationSession(parts[0])
+		if session == nil {
+			s.setFlash(sessionID, "临时会话已不存在", "warning")
+			http.Redirect(w, r, "/", http.StatusSeeOther)
+			return
+		}
+		if err := s.deleteAutomationSession(r.Context(), parts[0], session); err != nil {
+			s.setFlash(sessionID, "停止临时会话失败：节点不可用", "danger")
+			http.Redirect(w, r, "/", http.StatusSeeOther)
+			return
+		}
+		s.setFlash(sessionID, "临时会话已停止", "success")
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	if len(parts) >= 2 && parts[0] != "" && parts[1] == "view" && r.Method == http.MethodGet {
+		if len(parts) == 2 {
+			http.Redirect(w, r, "/sessions/"+url.PathEscape(parts[0])+"/view/", http.StatusTemporaryRedirect)
+			return
+		}
+		session := s.getAutomationSession(parts[0])
+		if session == nil || !session.Summary.HasView {
+			http.NotFound(w, r)
+			return
+		}
+		if isCenterWebSocket(r) {
+			origins := r.Header.Values("Origin")
+			if len(origins) != 1 || origins[0] != s.cfg.PanelOrigin {
+				http.Error(w, "origin forbidden", http.StatusForbidden)
+				return
+			}
+		}
+		subpath := strings.Join(parts[2:], "/")
+		viewContext := r.Context()
+		if isCenterWebSocket(r) {
+			var cancel context.CancelFunc
+			viewContext, cancel = context.WithCancel(r.Context())
+			connectionID, err := randomToken(16)
+			if err != nil {
+				cancel()
+				http.Error(w, "display session unavailable", http.StatusInternalServerError)
+				return
+			}
+			s.autoSessMu.Lock()
+			if s.autoSessCancels[parts[0]] == nil {
+				s.autoSessCancels[parts[0]] = make(map[string]context.CancelFunc)
+			}
+			s.autoSessCancels[parts[0]][connectionID] = cancel
+			s.autoSessMu.Unlock()
+			defer func() {
+				cancel()
+				s.autoSessMu.Lock()
+				delete(s.autoSessCancels[parts[0]], connectionID)
+				if len(s.autoSessCancels[parts[0]]) == 0 {
+					delete(s.autoSessCancels, parts[0])
+				}
+				s.autoSessMu.Unlock()
+			}()
+		}
+		proxy := &httputil.ReverseProxy{
+			Transport: s.nodeTunnelClient(session.NodeID).Transport,
+			Director: func(out *http.Request) {
+				out.URL.Scheme = "http"
+				out.URL.Host = "bp-node"
+				out.URL.Path = "/_center/sessions/" + url.PathEscape(parts[0]) + "/view/" + subpath
+				out.URL.RawPath = ""
+				out.Host = "bp-node"
+				out.Header.Del("Cookie")
+				for _, cookie := range r.Cookies() {
+					if cookie.Name != "bp_center_session" {
+						out.AddCookie(cookie)
+					}
+				}
+			},
+			ModifyResponse: func(response *http.Response) error {
+				if strings.Contains(strings.ToLower(response.Header.Get("Content-Type")), "text/html") {
+					response.Header.Set("Cache-Control", "no-store")
+				}
+				return nil
+			},
+			ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+				http.Error(w, "node display unavailable", http.StatusBadGateway)
+			},
+		}
+		proxy.ServeHTTP(w, r.WithContext(viewContext))
+		return
+	}
+	http.NotFound(w, r)
+}
+
+func writeSessionAPIError(w http.ResponseWriter, status int, code, message string) {
+	writeJSON(w, status, struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}{Code: code, Message: message})
+}

@@ -85,7 +85,8 @@ func OpenCenterStore(dir string) (*CenterStore, error) {
 	}
 	if err := ensureColumns(store.db, "mcp_tokens", map[string]string{
 		"label": "TEXT DEFAULT ''", "secret_cipher": "BLOB", "expires_at": "INTEGER DEFAULT 0",
-		"last_used_at": "INTEGER DEFAULT 0", "allow_credential_fill": "INTEGER DEFAULT 0", "created_at": "INTEGER DEFAULT 0",
+		"last_used_at": "INTEGER DEFAULT 0", "allow_credential_fill": "INTEGER DEFAULT 0",
+		"allow_automation_sessions": "INTEGER DEFAULT 0", "created_at": "INTEGER DEFAULT 0",
 	}); err != nil {
 		store.Close()
 		return nil, err

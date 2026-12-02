@@ -70,6 +70,7 @@ type NodeDirectSettings struct {
 	DirectOrigin             string `json:"direct_origin"`
 	PreferDirect             bool   `json:"prefer_direct"`
 	HeartbeatIntervalSeconds int    `json:"heartbeat_interval_seconds,omitempty"`
+	MaxEphemeralSessions     int    `json:"max_ephemeral_sessions,omitempty"`
 	DirectMode               string `json:"direct_mode,omitempty"`
 	DNSLabel                 string `json:"dns_label,omitempty"`
 	PublicIPv4               string `json:"public_ipv4,omitempty"`
@@ -869,6 +870,18 @@ func (s *Server) SaveNodeDirectConfig(nodeID, directOrigin string, preferDirect 
 	return s.SaveNodeSettings(nodeID, directOrigin, preferDirect, settings.HeartbeatIntervalSeconds)
 }
 
+func (s *Server) SaveNodeAutomationLimit(nodeID string, maxSessions int) error {
+	if maxSessions < 0 || maxSessions > 64 {
+		return errors.New("max ephemeral sessions must be between 0 and 64")
+	}
+	settings, err := s.NodeDirectConfig(nodeID)
+	if err != nil {
+		return err
+	}
+	settings.MaxEphemeralSessions = maxSessions
+	return s.saveNodeDirectSettings(nodeID, settings, false)
+}
+
 func (s *Server) SaveNodeSettings(nodeID, directOrigin string, preferDirect bool, heartbeatSeconds int) error {
 	settings, err := s.NodeDirectConfig(nodeID)
 	if err != nil {
@@ -887,6 +900,9 @@ func (s *Server) SaveNodeDirectSettings(nodeID string, settings NodeDirectSettin
 func (s *Server) saveNodeDirectSettings(nodeID string, settings NodeDirectSettings, defaultManual bool) error {
 	if settings.HeartbeatIntervalSeconds != 0 && (settings.HeartbeatIntervalSeconds < noderuntime.MinHeartbeatIntervalSeconds || settings.HeartbeatIntervalSeconds > noderuntime.MaxHeartbeatIntervalSeconds) {
 		return errors.New("invalid heartbeat interval")
+	}
+	if settings.MaxEphemeralSessions < 0 || settings.MaxEphemeralSessions > 64 {
+		return errors.New("max ephemeral sessions must be between 0 and 64")
 	}
 	node, err := s.store.GetNode(nodeID)
 	if err != nil {

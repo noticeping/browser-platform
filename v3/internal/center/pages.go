@@ -425,8 +425,18 @@ func (s *Server) handlePagePost(w http.ResponseWriter, r *http.Request, sessionI
 	}
 	if len(parts) == 3 && parts[0] == "tokens" && parts[2] == "revoke" {
 		msg, tone := "全局 MCP 令牌已吊销", "success"
-		if err := s.store.RevokeMCPTokenByPrefix(parts[1], s.now().Unix()); err != nil {
+		record, getErr := s.store.GetMCPToken(parts[1])
+		if getErr != nil {
 			msg, tone = "令牌吊销失败", "danger"
+		}
+		if getErr == nil {
+			revokeErr := s.store.RevokeMCPTokenByPrefix(record.TokenHash, s.now().Unix())
+			if revokeErr != nil {
+				msg, tone = "令牌吊销失败", "danger"
+			}
+			if revokeErr == nil {
+				s.RevokeAutomationSessionsForToken(record.TokenHash)
+			}
 		}
 		s.setFlash(sessionID, msg, tone)
 		http.Redirect(w, r, "/tokens", http.StatusSeeOther)
@@ -434,8 +444,18 @@ func (s *Server) handlePagePost(w http.ResponseWriter, r *http.Request, sessionI
 	}
 	if len(parts) == 3 && parts[0] == "tokens" && parts[2] == "delete" {
 		msg, tone := "手动 MCP 令牌已永久删除", "success"
-		if err := s.store.DeleteMCPToken(parts[1]); err != nil {
-			msg, tone = "删除令牌失败："+err.Error(), "danger"
+		record, getErr := s.store.GetMCPToken(parts[1])
+		if getErr != nil {
+			msg, tone = "删除令牌失败", "danger"
+		}
+		if getErr == nil {
+			deleteErr := s.store.DeleteMCPToken(record.TokenHash)
+			if deleteErr != nil {
+				msg, tone = "删除令牌失败："+deleteErr.Error(), "danger"
+			}
+			if deleteErr == nil {
+				s.RevokeAutomationSessionsForToken(record.TokenHash)
+			}
 		}
 		s.setFlash(sessionID, msg, tone)
 		http.Redirect(w, r, "/tokens", http.StatusSeeOther)

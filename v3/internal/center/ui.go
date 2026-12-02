@@ -162,6 +162,8 @@ type NodeSummaryRow struct {
 	ViewModeLabel             string
 	BrowserCount              int
 	ActiveBrowsers            int
+	MaxEphemeralSessions      int
+	ActiveEphemeralSessions   int
 	InstalledEngines          []NodeEnginePill
 	DisplayDrivers            []string
 	CapabilitiesMetaJSON      string
@@ -201,6 +203,7 @@ type DirectoryView struct {
 	CSRF            string
 	HasTransitional bool
 	Browsers        []BrowserSummaryRow
+	ActiveSessions  []ActiveSessionRow
 	Nodes           []NodeSummaryRow
 	AllTags         []string
 	Regions         []fptemplates.RegionTemplate
@@ -422,27 +425,28 @@ type TokenBrowserCheck struct {
 }
 
 type TokenSummaryRow struct {
-	Kind                string
-	ID                  string
-	ShortID             string
-	Label               string
-	SourceLabel         string
-	SecretPlain         string
-	ScopeMode           string
-	ScopeBrowserID      string
-	ScopeBrowserChecks  []TokenBrowserCheck
-	ScopeTagsCSV        string
-	ScopeSummary        string
-	ScopeChips          []string
-	AllowCredentialFill bool
-	ExpiresDate         string
-	ExpiresText         string
-	LastUsedText        string
-	CreatedText         string
-	StatusText          string
-	StatusTone          string
-	Revoked             bool
-	Active              bool
+	Kind                    string
+	ID                      string
+	ShortID                 string
+	Label                   string
+	SourceLabel             string
+	SecretPlain             string
+	ScopeMode               string
+	ScopeBrowserID          string
+	ScopeBrowserChecks      []TokenBrowserCheck
+	ScopeTagsCSV            string
+	ScopeSummary            string
+	ScopeChips              []string
+	AllowCredentialFill     bool
+	AllowAutomationSessions bool
+	ExpiresDate             string
+	ExpiresText             string
+	LastUsedText            string
+	CreatedText             string
+	StatusText              string
+	StatusTone              string
+	Revoked                 bool
+	Active                  bool
 }
 
 type TokensPageView struct {
