@@ -24,7 +24,7 @@ Status: implemented
    - 将 `/settings?tab=backup` 扩展为 URL 参数可控（`data-tab-param="subtab"`）的四标签结构：「存储目标」「浏览器备份」「中心灾备」「浏览器恢复」——「存储目标」按所选目标类型（`none` / `s3` / `local`）动态展示对应输入项；「浏览器备份」统一配置中心本地金库保留份数（`1..30`，目录固定 `<--dir>/capsules` 只读展示）与外部存储开关及保留份数；「中心灾备」提供状态 Hero 卡、4 格紧凑元数据网格、定时策略表单、立即执行/下载操作栏与按当前存储配置自动生成的 `bp-center restore` 命令卡；「浏览器恢复」聚合中心本地金库、外部存储（按需扫描 + 流式拉取）与本地文件上传三来源恢复；
    - 重构 `/settings?tab=system` 与 `/nodes` 升级弹窗为统一的 Hero 状态卡 + 2×2 元数据网格 + 卡片式集群节点版本清单（`.fleet-ver-list`）+ 可横向滚动不撑破布局的命令卡（`.sys-cmd-card`）；
    - 在 `uikit.css` 的 `@media (max-width: 760px)` 中新增横向惯性滑动胶囊标签栏（`uikit.js` 自动滚动当前选中项入视口）、移动端底部抽屉弹窗（`dialog` 贴底圆角滑出）及 `/nodes` 手机端卡片布局（`.nodes-mobile-cards`），基础规则严格置于媒体查询之前以保证层叠优先级正确。
-4. **浏览器胶囊双副本保留与三来源安全恢复**：中心将外部备份开关、外部保留份数（`0..30`）与中心本地金库保留份数（`1..30`）保存至 `browser_capsule_backup_json`（默认启用、双边各留 5 份）；保存时立即按上限裁剪中心已有金库目录（同时保护活跃实例当前引用的胶囊）。节点上传外部存储与中心 `mirrorCapsule` 兜底上传均受开关控制并在上传后执行 `Prune`，关闭开关不影响节点向中心本地金库的强制同步。`backupsink` 新增 `ScopeLister` 支持按需枚举外部存储中的 `br-*` 备份；`ImportCapsuleToNode` 在写入中心 DB 与胶囊库前用已解封的 DEK 读取 manifest 并校验目标引擎，再按目标节点能力适配显示驱动；已有期望配置在激活成功后同步适配后的显示驱动与非空引擎。节点 `centerActivateCapsule` 拒绝覆盖运行中实例、跨节点恢复自动递增 `OwnerEpoch`，并通过 `resume_seq` 维持 `StateSeq` 单调不撞号；`ephemeral_cache` 在清理解封的 profile 前用目标节点自己的密钥与签名重封有效序号的本地胶囊，`local_cached` 保留原始 profile 与下载胶囊记录。`seal-for-move` 对序号大于零的实例先校验本地胶囊并计算摘要再围栏源节点，序号为零的新建实例直接围栏并迁移配置。Failover 复活与 `getCapsule` 在本地缺胶囊时通过 `ensureCenterCapsule` 自动从外部存储拉取兜底；中心本地 `deleted_browser_names_json` 仅记录本机已删除实例名称（云端自动热备时剔除，保持云端零明文）。
+4. **浏览器胶囊双副本保留与三来源安全恢复**：中心将外部备份开关、外部保留份数（`0..30`）与中心本地金库保留份数（`1..30`）保存至 `browser_capsule_backup_json`（默认启用、双边各留 5 份）；保存时立即按上限裁剪中心已有金库目录（同时保护活跃实例当前引用的胶囊）。节点上传外部存储与中心 `mirrorCapsule` 兜底上传均受开关控制并在上传后执行 `Prune`，关闭开关不影响节点向中心本地金库的强制同步。`backupsink` 新增 `ScopeLister` 支持按需枚举外部存储中的 `br-*` 备份；节点 `writeCapsuleFile` 封存 `capsule.Manifest` 时将 `cache_mode`、`lease_policy`、`tags` 与 `os_persona` 写入顶层字段（激活时优先读取顶层字段并兼容回退 `manifest.policy`），避免跨节点搬家或恢复导致 `ephemeral_cache` 降级为 `local_cached`、`strict_lease` 丢失或标签清空。`ImportCapsuleToNode` 在写入中心 DB 与胶囊库前用已解封的 DEK 读取 manifest 并校验目标引擎，再按目标节点能力适配显示驱动，并将 `lease_policy` 同步落库（已有期望配置一并更新 `cache_mode`、`lease_policy`、`display_driver` 与非空 `engine`）；同时综合胶囊序号、活跃目录序号、中心金库最大序号与外部存储 `ListSeqs` 最大序号计算 `resume_seq`，保证删除实例后再恢复旧序号胶囊仍单调递增、不覆写历史胶囊。节点 `centerActivateCapsule` 拒绝覆盖运行中实例、跨节点恢复自动递增 `OwnerEpoch`；`ephemeral_cache` 在清理解封的 profile 前用目标节点自己的密钥与签名重封有效序号的本地胶囊，`local_cached` 保留原始 profile 与下载胶囊记录。`seal-for-move` 对序号大于零的实例先校验本地胶囊并计算摘要再围栏源节点，序号为零的新建实例直接围栏并迁移配置；`ActivateFailoverTarget` 在修改归属与纪元前同样执行目标节点引擎预检。Failover 复活与 `getCapsule` 在本地缺胶囊时通过 `ensureCenterCapsule` 自动从外部存储拉取兜底；中心本地 `deleted_browser_names_json` 仅记录本机已删除实例名称（云端自动热备时剔除，保持云端零明文）。
 
 ## Wire & Crypto Contract
 
@@ -32,6 +32,7 @@ Status: implemented
 - **固定白名单成员**：`center.db`、`ca.json`、`secret.key`、`vault_key.json`（解压严格拒绝缺失、重复、软硬链接与路径穿越，单档解压上限 512 MiB）；
 - **单调序列保护**：每次云端上传前先通过 `ListSeqs(ctx, "_center")` 与本地 `LastSeq` 取最大值再 `+1`，确保新机恢复后继续备份不会覆写或倒退已有云端序号。
 - **节点胶囊保留契约**：`backup_config_json.keep_count` 表示每个浏览器远端保留的最近份数，范围 `0..30`；大于零时节点每次上传成功后裁剪，中心与节点使用各自的存储配置状态。
+- **胶囊 Manifest 策略保真契约**：`capsule.Manifest` 顶层携带可选字段 `cache_mode`、`lease_policy`、`tags` 与 `os_persona`，与纯业务策略 JSON（`policy`）解耦；目标节点与中心导入路径均优先读取顶层字段，缺省时兼容回退至旧版 `policy` 内嵌字段。
 
 ## Alternatives considered
 

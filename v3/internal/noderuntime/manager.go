@@ -1367,9 +1367,19 @@ func (m *Manager) writeCapsuleFile(browser sqlstore.NodeBrowser, profileDir stri
 	defer os.Remove(temporaryPath)
 	hasher := sha256.New()
 	writer := io.MultiWriter(temporary, hasher)
+	var tags []string
+	_ = json.Unmarshal([]byte(browser.Config.TagsJSON), &tags)
+	if tags == nil {
+		tags = []string{}
+	}
+	var fingerprint struct {
+		OSPersona string `json:"os_persona"`
+	}
+	_ = json.Unmarshal([]byte(browser.Config.FingerprintJSON), &fingerprint)
 	manifest := capsule.Manifest{
 		BrowserID: browser.ID, Name: browser.Config.Name, Engine: browser.Config.Engine, EngineVersion: browser.Config.EngineVersion,
-		OriginPlatform: "linux", Tags: []string{}, Notes: browser.Config.Notes,
+		OriginPlatform: "linux", Tags: tags, OSPersona: fingerprint.OSPersona, CacheMode: browser.Config.CacheMode,
+		LeasePolicy: browser.Config.LeasePolicy, Notes: browser.Config.Notes,
 		Fingerprint: json.RawMessage(rawJSON(browser.Config.FingerprintJSON)), ResinState: json.RawMessage(rawJSON(browser.Config.ResinJSON)),
 		Policy: json.RawMessage(rawJSON(browser.Config.PolicyJSON)), UpdatedAt: time.Now().UTC(),
 	}

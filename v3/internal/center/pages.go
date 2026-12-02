@@ -3179,9 +3179,12 @@ func (s *Server) moveBrowser(w http.ResponseWriter, r *http.Request, sessionID, 
 func (s *Server) failoverBrowser(w http.ResponseWriter, r *http.Request, sessionID, browserID string) {
 	err := s.ActivateFailoverTarget(browserID, r.FormValue("target_node_id"), r.FormValue("confirm_autonomous_force") == "1")
 	if err != nil {
-		status := "失联租约宽限期尚未结束，或离线自治接管未确认"
-		if errors.Is(err, sqlstore.ErrFenced) {
+		status := "异地灾备接管失败：" + err.Error()
+		switch {
+		case errors.Is(err, sqlstore.ErrFenced):
 			status = "浏览器已处于冲突围栏状态，无法接管"
+		case errors.Is(err, sqlstore.ErrStateConflict):
+			status = "失联租约宽限期尚未结束，或离线自治接管未确认"
 		}
 		s.setFlash(sessionID, status, "danger")
 		http.Redirect(w, r, "/browsers/"+browserID+"?tab=migrate", http.StatusSeeOther)

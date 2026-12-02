@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -109,6 +110,95 @@ func TestSealImportedLocalCapsuleUsesNodeVaultWithoutOutbox(t *testing.T) {
 	browser, err := store.LoadBrowser("imported")
 	if err != nil || browser.StateSeq != 0 || browser.RunState != "stopped" {
 		t.Fatalf("browser state changed during local reseal = %#v, %v", browser, err)
+	}
+}
+
+func TestManagerCapsulePreservesRuntimeConfiguration(t *testing.T) {
+	root := t.TempDir()
+	store, err := sqlstore.OpenNodeStore(filepath.Join(root, "node"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.CreateBrowser("manifest-browser", 1); err != nil {
+		t.Fatal(err)
+	}
+	fingerprint, err := json.Marshal(FingerprintConfig{Seed: 17, Persona: fptemplates.DeriveRoundPersona("manifest-browser", "chromix", "test", ""),
+		Region: fptemplates.BuiltinRegions()[0], Display: fptemplates.BuiltinDisplays()[0], OSPersona: "windows"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateBrowserConfig("manifest-browser", func(config *sqlstore.BrowserConfig) error {
+		config.Name = "Manifest browser"
+		config.Engine = "chromix"
+		config.DisplayDriver = "selkies"
+		config.CacheMode = "ephemeral_cache"
+		config.LeasePolicy = "strict_lease"
+		config.TagsJSON = `["vip","hk"]`
+		config.FingerprintJSON = string(fingerprint)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, signerKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault, err := capsule.GenerateVaultKey("manifest-key", "manifest capsule passphrase")
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateVaultKey := append([]byte(nil), vault.PrivateKey...)
+	vault.PublicOnly()
+	engineRoot := filepath.Join(root, "engines")
+	if err := os.MkdirAll(engineRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(engineRoot, "browser.sh"), []byte("#!/bin/sh\nmkdir -p \"$BP_PROFILE_DIR\"\nprintf 'manifest-cookie' > \"$BP_PROFILE_DIR/Cookies\"\ntrap 'exit 0' INT TERM\nwhile :; do sleep 0.05; done\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	backend, err := NewNativeBackend(NativeBackendConfig{EngineRoot: engineRoot, SelkiesCommand: displayCommand(), XvncCommand: displayCommand()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := NewManager(ManagerConfig{Signer: capsule.Signer{SigKeyID: "manifest-signer", PrivateKey: signerKey}, VaultPub: vault,
+		EncKeyID: "manifest-key", Store: store, Backend: backend, EngineRoot: engineRoot,
+		ProfileRoot: filepath.Join(root, "profiles"), RuntimeRoot: filepath.Join(root, "runtime"), CapsulesDir: filepath.Join(root, "capsules"),
+		Plugins: map[string]engines.Plugin{"chromix": testPlugin{}}, LeaseTTL: 30 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	handle, err := manager.Start(context.Background(), "manifest-browser", UnlockMaterial{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitContents(t, filepath.Join(root, "profiles", "manifest-browser", "Cookies"), "manifest-cookie")
+	stop(t, handle)
+	waitSeq(t, store, "manifest-browser", 1)
+	header, err := manager.InspectLatestCapsuleHeader("manifest-browser")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dek, err := capsule.UnwrapDEK(header, privateVaultKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	capsulePath := filepath.Join(root, "capsules", "manifest-browser", capsuleFileName(1))
+	file, err := os.Open(capsulePath)
+	if err != nil {
+		clear(dek)
+		t.Fatal(err)
+	}
+	opened, openErr := capsule.OpenWithDEK(file, dek, t.TempDir(), capsule.Limits{})
+	file.Close()
+	clear(dek)
+	if openErr != nil {
+		t.Fatal(openErr)
+	}
+	if opened.Manifest.CacheMode != "ephemeral_cache" || opened.Manifest.LeasePolicy != "strict_lease" ||
+		!reflect.DeepEqual(opened.Manifest.Tags, []string{"vip", "hk"}) || opened.Manifest.OSPersona != "windows" {
+		t.Fatalf("sealed capsule manifest lost browser configuration: %#v", opened.Manifest)
 	}
 }
 

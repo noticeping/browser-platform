@@ -1324,12 +1324,21 @@ func (s *Server) centerActivateCapsule(w http.ResponseWriter, r *http.Request, b
 		LeasePolicy string `json:"lease_policy"`
 	}
 	_ = json.Unmarshal([]byte(policy), &fields)
+	if manifest.CacheMode != "" {
+		fields.CacheMode = manifest.CacheMode
+	}
+	if manifest.LeasePolicy != "" {
+		fields.LeasePolicy = manifest.LeasePolicy
+	}
 	displayDriver := s.activationDisplayDriver(request.DisplayDriver, "")
 	if fields.CacheMode != "ephemeral_cache" {
 		fields.CacheMode = "local_cached"
 	}
 	if fields.LeasePolicy != "strict_lease" {
 		fields.LeasePolicy = "offline_autonomous"
+	}
+	if manifest.Tags == nil {
+		manifest.Tags = []string{}
 	}
 	var proxy proxyConfig
 	var proxyCipher []byte

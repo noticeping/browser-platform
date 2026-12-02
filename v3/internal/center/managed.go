@@ -692,6 +692,24 @@ func (s *Server) LiveMoveManagedBrowser(browserID, targetNodeID string) (actionE
 
 func (s *Server) ActivateFailoverTarget(browserID, targetNodeID string, confirmAutonomousForce bool) (actionErr error) {
 	defer func() { s.appendCommandLog("failover", targetNodeID, browserID, actionErr) }()
+	browser, err := s.store.GetBrowser(browserID)
+	if err != nil {
+		return err
+	}
+	if browser.OwnerNodeID == targetNodeID {
+		return errors.New("target node is already the owner")
+	}
+	targetNode, err := s.store.GetNode(targetNodeID)
+	if err != nil {
+		return err
+	}
+	engine, err := managedBrowserEngine(s, browser)
+	if err != nil {
+		return err
+	}
+	if err := validateTargetEngine(targetNode, engine); err != nil {
+		return err
+	}
 	if _, err := s.store.FailoverBrowser(browserID, targetNodeID, s.now().Unix(), confirmAutonomousForce); err != nil {
 		return err
 	}

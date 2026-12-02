@@ -58,6 +58,8 @@ type Manifest struct {
 	OriginPlatform string          `json:"origin_platform"`
 	OSPersona      string          `json:"os_persona"`
 	Tags           []string        `json:"tags"`
+	CacheMode      string          `json:"cache_mode,omitempty"`
+	LeasePolicy    string          `json:"lease_policy,omitempty"`
 	Notes          string          `json:"notes"`
 	Proxy          string          `json:"proxy"`
 	Fingerprint    json.RawMessage `json:"fingerprint"`

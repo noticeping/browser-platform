@@ -115,6 +115,25 @@ func (s *Server) ensureCenterCapsule(ctx context.Context, browserID string, seq 
 	return canonicalPath, nil
 }
 
+func (s *Server) maxCenterCapsuleSeq(browserID string) uint64 {
+	entries, err := os.ReadDir(filepath.Join(s.cfg.Dir, "capsules", browserID))
+	if err != nil {
+		return 0
+	}
+	var maximum uint64
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".bpbundle") {
+			continue
+		}
+		seq, err := strconv.ParseUint(strings.TrimSuffix(name, ".bpbundle"), 10, 64)
+		if err == nil && seq > maximum {
+			maximum = seq
+		}
+	}
+	return maximum
+}
+
 func (s *Server) pruneCenterCapsules(browserID string, keep int, protectSeq uint64) {
 	directory := filepath.Join(s.cfg.Dir, "capsules", browserID)
 	entries, err := os.ReadDir(directory)

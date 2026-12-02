@@ -27,6 +27,38 @@ func TestEvaluateFP5MatchesFrozenSignalsAndMarksUnknownUserAgentPending(t *testi
 	}
 }
 
+func TestEvaluateFP5CamoufoxPrimaryLanguage(t *testing.T) {
+	expected := FingerprintConfig{OSPersona: "linux", Persona: fptemplates.Persona{HWConcurrency: 8, DeviceMemory: 8, StorageQuotaMB: 512},
+		Region:  fptemplates.RegionTemplate{Languages: []string{"en-US", "en"}, Timezone: "America/New_York"},
+		Display: fptemplates.DisplayTemplate{Mode: "fixed", DPR: "fixed-1", Width: 1280, Height: 720}}
+	observed := &FP5Observed{UserAgent: "Mozilla/5.0", HTTPUserAgent: "Mozilla/5.0", HTTPAcceptLanguage: "en-US,en;q=0.9",
+		IntlLocale: "en-US", WebGLRenderer: "Test Vendor / Test Renderer", CanvasHash: "1234abcd", WebRTCLeak: "none", StorageQuotaMB: 512,
+		Platform: "Linux x86_64", Language: "en-US", Languages: []string{"en-US"},
+		Timezone: "America/New_York", HardwareConcurrency: 8, DeviceMemory: 8, ScreenWidth: 1280, ScreenHeight: 720,
+		AvailWidth: 1280, AvailHeight: 720, InnerWidth: 1280, InnerHeight: 640, DevicePixelRatio: 1}
+
+	report := EvaluateFP5("browser-a", "camoufox", "159.0", expected, observed, 1234)
+	languagesRow := report.Rows[3]
+	if report.Level != "pass" || report.MismatchCount != 0 || languagesRow.Status != "match" || languagesRow.Expected != "en-US" || languagesRow.Actual != "en-US" {
+		t.Fatalf("Camoufox primary language report = %#v", report)
+	}
+	if report.ObservedCount != 22 || report.MatchedCount != 22 {
+		t.Fatalf("Camoufox primary language counts = %#v", report)
+	}
+
+	observed.Languages = []string{"fr-FR"}
+	report = EvaluateFP5("browser-a", "camoufox", "159.0", expected, observed, 1235)
+	if report.Rows[3].Status != "mismatch" || report.MismatchCount != 1 {
+		t.Fatalf("Camoufox wrong language report = %#v", report)
+	}
+
+	observed.Languages = []string{"en-US"}
+	report = EvaluateFP5("browser-a", "chromix", "157.0", expected, observed, 1236)
+	if report.Rows[3].Status != "mismatch" || report.MismatchCount != 1 {
+		t.Fatalf("Chromix single language report = %#v", report)
+	}
+}
+
 func TestEvaluateFP5FlagsWebRTCLeak(t *testing.T) {
 	expected := FingerprintConfig{Region: fptemplates.BuiltinRegions()[0], Display: fptemplates.BuiltinDisplays()[0]}
 	observed := &FP5Observed{WebRTCLeak: "192.168.1.20,2001:db8::1"}

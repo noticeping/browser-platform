@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"browser-platform/v3/internal/backupsink"
 	"browser-platform/v3/internal/capsule"
@@ -420,6 +421,9 @@ func (s *Server) ImportCapsuleToNode(targetNodeID string, reader io.Reader, pass
 	browserExists := browserErr == nil
 	targetEpoch := header.OwnerEpoch
 	resumeSeq := header.StateSeq
+	if centerSeq := s.maxCenterCapsuleSeq(header.BrowserID); centerSeq > resumeSeq {
+		resumeSeq = centerSeq
+	}
 	snapshotJSON := "{}"
 	if browserExists {
 		var snapshot browserSnapshot
@@ -472,6 +476,37 @@ func (s *Server) ImportCapsuleToNode(targetNodeID string, reader io.Reader, pass
 	if closeErr != nil {
 		return "", closeErr
 	}
+	var manifestPolicy struct {
+		CacheMode   string `json:"cache_mode"`
+		LeasePolicy string `json:"lease_policy"`
+	}
+	_ = json.Unmarshal(manifest.Policy, &manifestPolicy)
+	cacheMode := manifest.CacheMode
+	if cacheMode == "" {
+		cacheMode = manifestPolicy.CacheMode
+	}
+	if cacheMode != "ephemeral_cache" {
+		cacheMode = "local_cached"
+	}
+	leasePolicy := manifest.LeasePolicy
+	if leasePolicy == "" {
+		leasePolicy = manifestPolicy.LeasePolicy
+	}
+	if leasePolicy != "strict_lease" {
+		leasePolicy = "offline_autonomous"
+	}
+	if seqLister, ok := s.currentRemoteSink().(backupsink.SeqLister); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		seqs, listErr := seqLister.ListSeqs(ctx, header.BrowserID)
+		cancel()
+		if listErr == nil {
+			for _, seq := range seqs {
+				if seq > resumeSeq {
+					resumeSeq = seq
+				}
+			}
+		}
+	}
 	if err := validateTargetEngine(node, manifest.Engine); err != nil {
 		return "", err
 	}
@@ -509,7 +544,7 @@ func (s *Server) ImportCapsuleToNode(targetNodeID string, reader io.Reader, pass
 		return "", err
 	}
 	if !browserExists {
-		if err := s.store.RegisterNodeBrowser(header.BrowserID, targetNodeID, targetEpoch, "offline_autonomous", 0, snapshotJSON); err != nil {
+		if err := s.store.RegisterNodeBrowser(header.BrowserID, targetNodeID, targetEpoch, leasePolicy, 0, snapshotJSON); err != nil {
 			return "", err
 		}
 	}
@@ -537,10 +572,12 @@ func (s *Server) ImportCapsuleToNode(targetNodeID string, reader io.Reader, pass
 	if err != nil {
 		return "", err
 	}
-	if err := s.syncManagedBrowser(header.BrowserID, state, "", 0); err != nil {
+	if err := s.syncManagedBrowser(header.BrowserID, state, leasePolicy, 0); err != nil {
 		return "", err
 	}
 	if browserExists && len(browser.DesiredConfigCipher) != 0 {
+		desired.LeasePolicy = leasePolicy
+		desired.CacheMode = cacheMode
 		if displayDriver != "" {
 			desired.DisplayDriver = displayDriver
 		}

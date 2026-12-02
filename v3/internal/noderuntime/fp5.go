@@ -116,7 +116,15 @@ func EvaluateFP5(browserID, engine, engineVersion string, expected FingerprintCo
 		language = expected.Region.Languages[0]
 	}
 	compare("language", "主语言 (navigator.language)", language, actual.Language, true)
-	compare("languages", "语言链 (navigator.languages)", strings.Join(expected.Region.Languages, ","), strings.Join(actual.Languages, ","), true)
+	camoufoxPrimaryLanguage := engine == "camoufox" && language != "" && len(actual.Languages) == 1 && strings.EqualFold(actual.Languages[0], language)
+	if camoufoxPrimaryLanguage {
+		rows = append(rows, FP5FieldRow{Key: "languages", Label: "语言链 (navigator.languages)", Expected: language, Actual: strings.Join(actual.Languages, ","), Status: "match", Note: "Camoufox 原生仅暴露主语言标签，完整语言链见 HTTP Accept-Language"})
+		report.ObservedCount++
+		report.MatchedCount++
+	}
+	if !camoufoxPrimaryLanguage {
+		compare("languages", "语言链 (navigator.languages)", strings.Join(expected.Region.Languages, ","), strings.Join(actual.Languages, ","), true)
+	}
 	compare("timezone", "IANA 时区 (Intl.DateTimeFormat)", expected.Region.Timezone, actual.Timezone, true)
 	compare("hardware_concurrency", "CPU 逻辑核心数", integerString(expected.Persona.HWConcurrency), integerString(actual.HardwareConcurrency), expected.Persona.HWConcurrency > 0)
 	if engine == "camoufox" && actual.DeviceMemory == 0 {
