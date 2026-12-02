@@ -20,9 +20,12 @@ services:
     image: ghcr.io/noticeping/bp-node-aio:${BP_TAG:-v3}-${BP_DISPLAY:-xvnc}
     container_name: ${BP_NODE_CONTAINER:-bp-node-aio}
     restart: unless-stopped
+    # 同时运行 3+ 个 Chromix 实例时建议按需上调至 2gb
     shm_size: 1gb
     ports:
       - "${BP_NODE_HTTP_BIND:-127.0.0.1:17980:17980}"
+      # 如在中心启用「受管 DNS + 节点内置自动 HTTPS」直连看屏，取消下方注释并在 command 加上 --tls-listen :28443：
+      # - "28443:28443"
     volumes:
       - ${BP_NODE_DATA_DIR:-./bp-node-data}:/data
     command:
@@ -31,5 +34,7 @@ services:
       - /data
       - --listen
       - ${BP_NODE_LISTEN:-0.0.0.0:17980}
+      # - --tls-listen
+      # - ":28443"
       - --backend
       - native

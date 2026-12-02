@@ -460,6 +460,42 @@ func (s *Server) ImportCapsuleToNode(targetNodeID string, reader io.Reader, pass
 	if err != nil {
 		return "", err
 	}
+	manifestFile, err := os.Open(temporaryPath)
+	if err != nil {
+		return "", err
+	}
+	manifest, inspectErr := capsule.InspectManifestWithDEK(manifestFile, dek)
+	closeErr := manifestFile.Close()
+	if inspectErr != nil {
+		return "", inspectErr
+	}
+	if closeErr != nil {
+		return "", closeErr
+	}
+	if err := validateTargetEngine(node, manifest.Engine); err != nil {
+		return "", err
+	}
+	var desired centerDispatchedBrowser
+	displayDriver := ""
+	if browserExists && len(browser.DesiredConfigCipher) != 0 {
+		encoded, err := s.store.OpenDesiredBrowserConfig(browser.DesiredConfigCipher)
+		if err != nil {
+			return "", err
+		}
+		if err := json.Unmarshal([]byte(encoded), &desired); err != nil {
+			return "", err
+		}
+		displayDriver = desired.DisplayDriver
+	}
+	if browserExists && len(browser.DesiredConfigCipher) == 0 {
+		var snapshot browserSnapshot
+		_ = json.Unmarshal([]byte(browser.SnapshotJSON), &snapshot)
+		displayDriver = snapshot.DisplayDriver
+	}
+	targetCaps := parseNodeRuntimeCaps(node.CapabilitiesJSON)
+	if len(targetCaps.DisplayDrivers) > 0 && !containsString(targetCaps.DisplayDrivers, displayDriver) {
+		displayDriver = targetCaps.DisplayDrivers[0]
+	}
 	capsuleDir := filepath.Join(s.cfg.Dir, "capsules", header.BrowserID)
 	if err := os.MkdirAll(capsuleDir, 0o700); err != nil {
 		return "", err
@@ -488,11 +524,12 @@ func (s *Server) ImportCapsuleToNode(targetNodeID string, reader io.Reader, pass
 	s.pruneCenterCapsules(header.BrowserID, s.GetBrowserCapsuleBackupConfig().CenterKeepCount, header.StateSeq)
 	s.mirrorCapsule(header.BrowserID, header.StateSeq, path, digest)
 	payload, err := json.Marshal(struct {
-		OwnerEpoch uint64 `json:"owner_epoch"`
-		StateSeq   uint64 `json:"state_seq"`
-		ResumeSeq  uint64 `json:"resume_seq"`
-		DEKHex     string `json:"dek_hex"`
-	}{targetEpoch, header.StateSeq, resumeSeq, hex.EncodeToString(dek)})
+		OwnerEpoch    uint64 `json:"owner_epoch"`
+		StateSeq      uint64 `json:"state_seq"`
+		ResumeSeq     uint64 `json:"resume_seq"`
+		DEKHex        string `json:"dek_hex"`
+		DisplayDriver string `json:"display_driver,omitempty"`
+	}{OwnerEpoch: targetEpoch, StateSeq: header.StateSeq, ResumeSeq: resumeSeq, DEKHex: hex.EncodeToString(dek), DisplayDriver: displayDriver})
 	if err != nil {
 		return "", err
 	}
@@ -502,6 +539,21 @@ func (s *Server) ImportCapsuleToNode(targetNodeID string, reader io.Reader, pass
 	}
 	if err := s.syncManagedBrowser(header.BrowserID, state, "", 0); err != nil {
 		return "", err
+	}
+	if browserExists && len(browser.DesiredConfigCipher) != 0 {
+		if displayDriver != "" {
+			desired.DisplayDriver = displayDriver
+		}
+		if manifest.Engine != "" {
+			desired.Engine = manifest.Engine
+		}
+		encoded, err := json.Marshal(desired)
+		if err != nil {
+			return "", err
+		}
+		if err := s.store.SaveDesiredBrowserConfig(header.BrowserID, string(encoded)); err != nil {
+			return "", err
+		}
 	}
 	if !browserExists {
 		if err := s.deleteDeletedBrowserName(header.BrowserID); err != nil {

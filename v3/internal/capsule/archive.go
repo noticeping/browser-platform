@@ -305,6 +305,67 @@ func makeChunkAAD(headerHash []byte, index uint64, final byte) []byte {
 	return append(aad, final)
 }
 
+func newArchiveReader(r io.Reader, hdr PublicHeader, encoded, dek []byte) (*zstd.Decoder, *chunkReader, error) {
+	block, err := aes.NewCipher(dek)
+	if err != nil {
+		return nil, nil, err
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, nil, err
+	}
+	headerHash := sha256.Sum256(encoded)
+	chunks := &chunkReader{r: r, aead: aead, hash: headerHash[:], baseNonce: hdr.StreamBaseNonce}
+	zstdReader, err := zstd.NewReader(chunks, zstd.WithDecoderMaxWindow(8<<20), zstd.WithDecoderConcurrency(1))
+	if err != nil {
+		return nil, nil, err
+	}
+	return zstdReader, chunks, nil
+}
+
+func inspectArchiveManifest(r io.Reader, hdr PublicHeader, encoded, dek []byte) (Manifest, error) {
+	zstdReader, _, err := newArchiveReader(r, hdr, encoded, dek)
+	if err != nil {
+		return Manifest{}, err
+	}
+	defer zstdReader.Close()
+	tarReader := tar.NewReader(zstdReader)
+	manifestHeader, err := tarReader.Next()
+	if err != nil {
+		return Manifest{}, err
+	}
+	if manifestHeader.Name != "manifest.json" || manifestHeader.Typeflag != tar.TypeReg && manifestHeader.Typeflag != tar.TypeRegA {
+		return Manifest{}, errors.New("manifest.json must be the first archive entry")
+	}
+	if manifestHeader.Size < 0 || manifestHeader.Size > 4<<20 {
+		return Manifest{}, errors.New("capsule manifest exceeds size limit")
+	}
+	manifestBytes, err := io.ReadAll(io.LimitReader(tarReader, 4<<20+1))
+	if err != nil {
+		return Manifest{}, err
+	}
+	if len(manifestBytes) > 4<<20 {
+		return Manifest{}, errors.New("capsule manifest exceeds size limit")
+	}
+	return decodeManifest(manifestBytes, hdr.BrowserID)
+}
+
+func decodeManifest(manifestBytes []byte, browserID string) (Manifest, error) {
+	decoder := json.NewDecoder(bytes.NewReader(manifestBytes))
+	decoder.DisallowUnknownFields()
+	var manifest Manifest
+	if err := decoder.Decode(&manifest); err != nil {
+		return Manifest{}, err
+	}
+	if err := decoder.Decode(new(json.RawMessage)); err != io.EOF {
+		return Manifest{}, errors.New("invalid manifest JSON")
+	}
+	if manifest.BrowserID != browserID {
+		return Manifest{}, errors.New("manifest browser ID does not match public header")
+	}
+	return manifest, nil
+}
+
 func openArchive(r io.Reader, hdr PublicHeader, encoded, dek []byte, dstProfileDir string, limits Limits) (OpenResult, error) {
 	if limits.MaxBytes <= 0 {
 		limits.MaxBytes = defaultLimits.MaxBytes
@@ -340,17 +401,7 @@ func openArchive(r io.Reader, hdr PublicHeader, encoded, dek []byte, dstProfileD
 		return OpenResult{}, err
 	}
 	defer root.Close()
-	block, err := aes.NewCipher(dek)
-	if err != nil {
-		return OpenResult{}, err
-	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return OpenResult{}, err
-	}
-	headerHash := sha256.Sum256(encoded)
-	chunks := &chunkReader{r: r, aead: aead, hash: headerHash[:], baseNonce: hdr.StreamBaseNonce}
-	zstdReader, err := zstd.NewReader(chunks, zstd.WithDecoderMaxWindow(8<<20), zstd.WithDecoderConcurrency(1))
+	zstdReader, chunks, err := newArchiveReader(r, hdr, encoded, dek)
 	if err != nil {
 		return OpenResult{}, err
 	}
@@ -393,16 +444,9 @@ func openArchive(r io.Reader, hdr PublicHeader, encoded, dek []byte, dstProfileD
 			if err != nil {
 				return OpenResult{}, err
 			}
-			decoder := json.NewDecoder(bytes.NewReader(manifestBytes))
-			decoder.DisallowUnknownFields()
-			if err := decoder.Decode(&result.Manifest); err != nil {
+			result.Manifest, err = decodeManifest(manifestBytes, hdr.BrowserID)
+			if err != nil {
 				return OpenResult{}, err
-			}
-			if err := decoder.Decode(new(json.RawMessage)); err != io.EOF {
-				return OpenResult{}, errors.New("invalid manifest JSON")
-			}
-			if result.Manifest.BrowserID != hdr.BrowserID {
-				return OpenResult{}, errors.New("manifest browser ID does not match public header")
 			}
 			manifestSeen = true
 			continue

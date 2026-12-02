@@ -193,6 +193,17 @@ func OpenWithDEK(r io.Reader, dek []byte, dstProfileDir string, limits Limits) (
 	return openArchive(r, hdr, encoded, dek, dstProfileDir, limits)
 }
 
+func InspectManifestWithDEK(r io.Reader, dek []byte) (Manifest, error) {
+	hdr, encoded, err := readPublicHeader(r)
+	if err != nil {
+		return Manifest{}, err
+	}
+	if len(dek) != 32 {
+		return Manifest{}, errors.New("invalid data encryption key")
+	}
+	return inspectArchiveManifest(r, hdr, encoded, dek)
+}
+
 func OpenWithPrivateKey(r io.Reader, recipientPrivKey []byte, dstProfileDir string, limits Limits) (OpenResult, error) {
 	hdr, encoded, err := readPublicHeader(r)
 	if err != nil {

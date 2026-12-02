@@ -107,6 +107,45 @@ func TestCenterActivateCapsuleRejectsRunningBrowser(t *testing.T) {
 	}
 }
 
+func TestCenterSealForMoveUnstartedBrowser(t *testing.T) {
+	node := startTestNode(t)
+	if err := node.store.CreateBrowser("unstarted-move", 1); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/_center/browsers/unstarted-move/seal-for-move", strings.NewReader(`{"next_epoch":2}`))
+	response := httptest.NewRecorder()
+	node.internalTunnelHandler().ServeHTTP(response, request)
+	var result struct {
+		StateSeq      uint64 `json:"state_seq"`
+		CapsuleSHA256 string `json:"capsule_sha256"`
+	}
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &result) != nil || result.StateSeq != 0 || result.CapsuleSHA256 != "" {
+		t.Fatalf("unstarted seal response = %d %s", response.Code, response.Body.String())
+	}
+	browser, err := node.store.LoadBrowser("unstarted-move")
+	if err != nil || !browser.Fenced {
+		t.Fatalf("unstarted browser was not fenced = %#v, %v", browser, err)
+	}
+}
+
+func TestCenterSealForMoveMissingCapsuleDoesNotFence(t *testing.T) {
+	node := startTestNode(t)
+	if err := node.store.UpsertImportedBrowser(sqlstore.NodeBrowser{ID: "missing-capsule-move", OwnerEpoch: 1, StateSeq: 3,
+		RunState: "stopped", Config: sqlstore.BrowserConfig{Name: "Missing capsule"}}); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/_center/browsers/missing-capsule-move/seal-for-move", strings.NewReader(`{"next_epoch":2}`))
+	response := httptest.NewRecorder()
+	node.internalTunnelHandler().ServeHTTP(response, request)
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("missing capsule response = %d %s", response.Code, response.Body.String())
+	}
+	browser, err := node.store.LoadBrowser("missing-capsule-move")
+	if err != nil || browser.Fenced || browser.OwnerEpoch != 1 {
+		t.Fatalf("missing capsule fenced source browser = %#v, %v", browser, err)
+	}
+}
+
 func TestCenterProxyConnectivityTestLoopback(t *testing.T) {
 	node := startTestNode(t)
 	proxyListener, err := net.Listen("tcp", "127.0.0.1:0")

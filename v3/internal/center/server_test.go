@@ -882,6 +882,31 @@ func TestManagedTunnelViewMoveAndPendingDispatchEndToEnd(t *testing.T) {
 		t.Fatal("all nodes did not establish mTLS tunnels")
 	}
 	waitForNodeBrowser(t, storeB, "browser-pending")
+	if err := service.SaveNodeEngine(context.Background(), "node-b", "chromix", "test", "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.store.RecordNodeHeartbeat("node-b", time.Now().Unix(), `{"display_drivers":["xvnc"],"installed_engines":[{"engine":"chromix","version":"test"}]}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.CreateManagedBrowser(ManagedBrowserConfig{BrowserID: "browser-never-started", OwnerNodeID: "node-a",
+		Name: "Never started", Engine: "chromix", DisplayDriver: "selkies", RegionID: "region-us", DisplayID: "auto"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.LiveMoveManagedBrowser("browser-never-started", "node-b"); err != nil {
+		t.Fatalf("move unstarted browser over mTLS: %v", err)
+	}
+	unstartedCenter, err := service.store.GetBrowser("browser-never-started")
+	if err != nil || unstartedCenter.OwnerNodeID != "node-b" || unstartedCenter.LatestStateSeq != 0 {
+		t.Fatalf("unstarted moved center browser = %#v, %v", unstartedCenter, err)
+	}
+	unstartedSource, err := storeA.LoadBrowser("browser-never-started")
+	if err != nil || !unstartedSource.Fenced {
+		t.Fatalf("unstarted source was not fenced = %#v, %v", unstartedSource, err)
+	}
+	unstartedTarget, err := storeB.LoadBrowser("browser-never-started")
+	if err != nil || unstartedTarget.StateSeq != 0 || unstartedTarget.Config.Name != "Never started" {
+		t.Fatalf("unstarted target did not receive configuration = %#v, %v", unstartedTarget, err)
+	}
 
 	_, err = service.CreateManagedBrowser(ManagedBrowserConfig{BrowserID: "browser-managed", OwnerNodeID: "node-a",
 		Name: "Managed browser", Engine: "chromix", RegionID: "region-us", DisplayID: "auto", Tags: []string{"e2e"}})
@@ -1723,7 +1748,7 @@ func TestImportCapsuleToNodeOverMTLSTunnel(t *testing.T) {
 	mtls.TLS = tlsConfig
 	mtls.StartTLS()
 	t.Cleanup(mtls.Close)
-	node, nodeStore, _, _ := startCenterTunnelNode(t, test.http.URL, mtls.URL, enrollment, true)
+	node, nodeStore, _, nodeDir := startCenterTunnelNode(t, test.http.URL, mtls.URL, enrollment, true)
 	defer node.Close()
 	defer nodeStore.Close()
 	if !waitForNodeTunnels(t, test.server, "import-node") {
@@ -1756,6 +1781,26 @@ func TestImportCapsuleToNodeOverMTLSTunnel(t *testing.T) {
 		if len(capabilities[key]) == 0 {
 			t.Errorf("node report omitted %q: %s", key, reportedNode.CapabilitiesJSON)
 		}
+	}
+	if err := test.server.SaveNodeEngine(ctx, "import-node", "chromix", "test-version", "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := test.server.TriggerNodeReport(ctx, "import-node"); err != nil {
+		t.Fatal(err)
+	}
+	noEngineEnrollment := test.enroll(t, "no-engine-target", "")
+	if err := test.server.store.RecordNodeHeartbeat(noEngineEnrollment.NodeID, time.Now().Unix(), `{"display_drivers":["xvnc"],"installed_engines":[]}`); err != nil {
+		t.Fatal(err)
+	}
+	unsupportedCapsule := createRestoreTestCapsule(t, test.server, "unsupported-import", 1, 1, "Unsupported target")
+	if _, err := test.server.ImportCapsuleToNode("no-engine-target", bytes.NewReader(unsupportedCapsule), ""); err == nil || !strings.Contains(err.Error(), "chromix") {
+		t.Fatalf("import to target without engine returned %v", err)
+	}
+	if _, err := test.server.store.GetBrowser("unsupported-import"); err == nil {
+		t.Fatal("engine rejection created a center browser")
+	}
+	if _, err := os.Stat(filepath.Join(test.server.cfg.Dir, "capsules", "unsupported-import")); !os.IsNotExist(err) {
+		t.Fatalf("engine rejection wrote a capsule directory: %v", err)
 	}
 	backupDir := filepath.Join(t.TempDir(), "center-mirror")
 	synced, failed, err := test.server.SaveAndSyncBackupConfig(CenterBackupConfig{Kind: "local", LocalDir: backupDir}, "", true)
@@ -1798,6 +1843,17 @@ func TestImportCapsuleToNodeOverMTLSTunnel(t *testing.T) {
 	if err := test.server.store.UpdateBrowserSnapshot("imported-browser", 0, 12, "", "", priorSnapshot); err != nil {
 		t.Fatal(err)
 	}
+	desired, err := json.Marshal(centerDispatchedBrowser{BrowserID: "imported-browser", OwnerEpoch: 7,
+		Name: "Before Restore", Engine: "old-engine", DisplayDriver: "selkies"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := test.server.store.SaveDesiredBrowserConfig("imported-browser", string(desired)); err != nil {
+		t.Fatal(err)
+	}
+	if err := test.server.store.RecordNodeHeartbeat("import-node", time.Now().Unix(), `{"display_drivers":["xvnc"],"installed_engines":[{"engine":"chromix","version":"test-version"}]}`); err != nil {
+		t.Fatal(err)
+	}
 	source, err = os.Open(sourcePath)
 	if err != nil {
 		t.Fatal(err)
@@ -1819,9 +1875,80 @@ func TestImportCapsuleToNodeOverMTLSTunnel(t *testing.T) {
 	if err != nil || importedNodeBrowser.OwnerEpoch != 8 || importedNodeBrowser.StateSeq != 12 || importedNodeBrowser.Config.Name != "Imported" {
 		t.Fatalf("node imported browser state = %#v, %v", importedNodeBrowser, err)
 	}
+	if importedNodeBrowser.Config.DisplayDriver != "xvnc" {
+		t.Fatalf("adapted node display driver = %q, want xvnc", importedNodeBrowser.Config.DisplayDriver)
+	}
 	importedCapsules, err := nodeStore.ListCapsules(browserID)
 	if err != nil || len(importedCapsules) != 1 || importedCapsules[0].StateSeq != 1 {
 		t.Fatalf("node imported capsule records = %#v, %v", importedCapsules, err)
+	}
+	updatedDesiredJSON, err := test.server.store.OpenDesiredBrowserConfig(browser.DesiredConfigCipher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var updatedDesired centerDispatchedBrowser
+	if err := json.Unmarshal([]byte(updatedDesiredJSON), &updatedDesired); err != nil || updatedDesired.DisplayDriver != "xvnc" || updatedDesired.Engine != "chromix" {
+		t.Fatalf("adapted desired config = %#v, %v", updatedDesired, err)
+	}
+	ephemeralVault, err := capsule.GenerateVaultKey("foreign-enc-key", "foreign node recovery passphrase")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ephemeralSigner, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ephemeralProfile := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ephemeralProfile, "Cookies"), []byte("foreign ephemeral profile"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var ephemeralCapsule bytes.Buffer
+	_, err = capsule.Seal(&ephemeralCapsule, ephemeralProfile, nil,
+		capsule.SealMeta{BrowserID: "ephemeral-import", OwnerEpoch: 1, StateSeq: 2, EncKeyID: "foreign-enc-key"},
+		capsule.Manifest{BrowserID: "ephemeral-import", Name: "Ephemeral restore", Engine: "chromix",
+			Policy: json.RawMessage(`{"cache_mode":"ephemeral_cache"}`)},
+		capsule.VaultKeyPair{PublicKey: ephemeralVault.PublicKey, CenterPublicKey: test.server.vaultKey.PublicKey},
+		capsule.Signer{SigKeyID: "ephemeral-import-signer", PrivateKey: ephemeralSigner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := test.server.store.RegisterNodeBrowser("ephemeral-import", "previous-node", 4, "offline_autonomous", 0,
+		`{"name":"Ephemeral restore","run_state":"stopped"}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := test.server.store.UpdateBrowserSnapshot("ephemeral-import", 0, 6, "", "",
+		`{"name":"Ephemeral restore","run_state":"stopped"}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := test.server.ImportCapsuleToNode("import-node", bytes.NewReader(ephemeralCapsule.Bytes()), ""); err != nil {
+		t.Fatalf("ephemeral capsule import = %v", err)
+	}
+	ephemeralProfileDir := filepath.Join(nodeDir, "profiles", "ephemeral-import")
+	if _, err := os.Stat(ephemeralProfileDir); !os.IsNotExist(err) {
+		t.Fatalf("ephemeral profile remained after activation: %v", err)
+	}
+	localEphemeralCapsule := filepath.Join(nodeDir, "capsules", "ephemeral-import", "seq-00000000000000000006.bpbundle")
+	if _, err := os.Stat(filepath.Join(nodeDir, "capsules", "ephemeral-import", "seq-00000000000000000002.bpbundle")); !os.IsNotExist(err) {
+		t.Fatalf("old downloaded capsule remained after reseal: %v", err)
+	}
+	resealedFile, err := os.Open(localEphemeralCapsule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resealedHeader, err := capsule.InspectHeader(resealedFile)
+	resealedFile.Close()
+	if err != nil || resealedHeader.EncKeyID == "foreign-enc-key" || resealedHeader.StateSeq != 6 {
+		t.Fatalf("target-local capsule header = %#v, %v", resealedHeader, err)
+	}
+	started, err := test.server.StartManagedBrowser("ephemeral-import", "")
+	if err != nil || started.RunState != "running" {
+		t.Fatalf("start from target-local capsule without passphrase = %#v, %v", started, err)
+	}
+	if content, err := os.ReadFile(filepath.Join(ephemeralProfileDir, "Cookies")); err != nil || string(content) != "foreign ephemeral profile" {
+		t.Fatalf("restored ephemeral profile = %q, %v", content, err)
+	}
+	if _, err := test.server.StopManagedBrowser("ephemeral-import"); err != nil {
+		t.Fatalf("stop restored ephemeral browser: %v", err)
 	}
 	mirrored := filepath.Join(backupDir, browserID, fmt.Sprintf("seq-%020d.bpbundle", 1))
 	deadline := time.Now().Add(2 * time.Second)

@@ -1148,41 +1148,43 @@ func (s *Server) centerSealForMove(w http.ResponseWriter, r *http.Request, brows
 			return
 		}
 	}
-	client, enrollment, err := s.centerSyncClient()
-	if err != nil {
-		http.Error(w, "center synchronization unavailable", http.StatusBadGateway)
-		return
-	}
-	if err := s.uploadCenterOutbox(client, enrollment); err != nil {
-		http.Error(w, "capsule upload failed", http.StatusBadGateway)
-		return
+	capsuleSHA := ""
+	if browser.StateSeq > 0 {
+		path := filepath.Join(s.cfg.Dir, "capsules", browserID, fmt.Sprintf("seq-%020d.bpbundle", browser.StateSeq))
+		file, err := os.Open(path)
+		if err != nil {
+			http.Error(w, "sealed capsule unavailable", http.StatusNotFound)
+			return
+		}
+		hasher := sha256.New()
+		if _, err := io.Copy(hasher, file); err != nil {
+			file.Close()
+			http.Error(w, "sealed capsule read failed", http.StatusInternalServerError)
+			return
+		}
+		if err := file.Close(); err != nil {
+			http.Error(w, "sealed capsule read failed", http.StatusInternalServerError)
+			return
+		}
+		capsuleSHA = hex.EncodeToString(hasher.Sum(nil))
+		client, enrollment, err := s.centerSyncClient()
+		if err != nil {
+			http.Error(w, "center synchronization unavailable", http.StatusBadGateway)
+			return
+		}
+		if err := s.uploadCenterOutbox(client, enrollment); err != nil {
+			http.Error(w, "capsule upload failed", http.StatusBadGateway)
+			return
+		}
 	}
 	if err := s.manager.ObserveEpoch(browserID, request.NextEpoch, false); err != nil {
 		http.Error(w, "browser fencing failed", http.StatusConflict)
 		return
 	}
-	browser, err = s.store.LoadBrowser(browserID)
-	if err != nil {
-		http.Error(w, "browser state unavailable", http.StatusInternalServerError)
-		return
-	}
-	path := filepath.Join(s.cfg.Dir, "capsules", browserID, fmt.Sprintf("seq-%020d.bpbundle", browser.StateSeq))
-	file, err := os.Open(path)
-	if err != nil {
-		http.Error(w, "sealed capsule unavailable", http.StatusNotFound)
-		return
-	}
-	hasher := sha256.New()
-	if _, err := io.Copy(hasher, file); err != nil {
-		file.Close()
-		http.Error(w, "sealed capsule read failed", http.StatusInternalServerError)
-		return
-	}
-	file.Close()
 	writeNodeJSON(w, http.StatusOK, struct {
 		StateSeq      uint64 `json:"state_seq"`
 		CapsuleSHA256 string `json:"capsule_sha256"`
-	}{StateSeq: browser.StateSeq, CapsuleSHA256: hex.EncodeToString(hasher.Sum(nil))})
+	}{StateSeq: browser.StateSeq, CapsuleSHA256: capsuleSHA})
 }
 
 func (s *Server) centerActivateCapsule(w http.ResponseWriter, r *http.Request, browserID string) {
@@ -1351,13 +1353,35 @@ func (s *Server) centerActivateCapsule(w http.ResponseWriter, r *http.Request, b
 		http.Error(w, "browser activation failed", http.StatusConflict)
 		return
 	}
-	if err := s.store.AddImportedCapsule(sqlstore.CapsuleRecord{BrowserID: browserID, StateSeq: request.StateSeq, Path: path,
-		SHA256: hex.EncodeToString(hasher.Sum(nil)), CreatedAt: time.Now().Unix()}); err != nil {
+	capsuleSeq := request.StateSeq
+	capsulePath := path
+	capsuleSHA := hex.EncodeToString(hasher.Sum(nil))
+	if fields.CacheMode == "ephemeral_cache" {
+		capsulePath, capsuleSHA, err = s.manager.SealImportedLocalCapsule(browserID, profileDir, effectiveSeq)
+		if err != nil {
+			_ = os.RemoveAll(profileDir)
+			http.Error(w, "local capsule reseal failed", http.StatusInternalServerError)
+			return
+		}
+		capsuleSeq = effectiveSeq
+		if effectiveSeq != request.StateSeq {
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				_ = os.RemoveAll(profileDir)
+				http.Error(w, "old capsule cleanup failed", http.StatusInternalServerError)
+				return
+			}
+		}
+	}
+	if err := s.store.AddImportedCapsule(sqlstore.CapsuleRecord{BrowserID: browserID, StateSeq: capsuleSeq, Path: capsulePath,
+		SHA256: capsuleSHA, CreatedAt: time.Now().Unix()}); err != nil {
 		http.Error(w, "capsule index failed", http.StatusInternalServerError)
 		return
 	}
 	if fields.CacheMode == "ephemeral_cache" {
-		_ = os.RemoveAll(profileDir)
+		if err := os.RemoveAll(profileDir); err != nil {
+			http.Error(w, "profile cleanup failed", http.StatusInternalServerError)
+			return
+		}
 	}
 	writeManagedBrowserState(w, s, browserID)
 }

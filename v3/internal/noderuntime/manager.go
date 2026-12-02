@@ -1317,33 +1317,54 @@ func (m *Manager) sealProfileSequence(browserID, profileDir string, seq uint64, 
 	if err != nil {
 		return err
 	}
-	dir := filepath.Join(m.config.CapsulesDir, browserID)
-	if err := osutil.EnsurePrivateDir(dir); err != nil {
+	finalPath, digest, err := m.writeCapsuleFile(browser, profileDir, seq)
+	if err != nil {
 		return err
+	}
+	if applyCacheMode && browser.Config.CacheMode == "ephemeral_cache" {
+		if err := os.RemoveAll(profileDir); err != nil {
+			return err
+		}
+	}
+	return m.config.Store.CompleteLocalSeal(browserID, seq, finalPath, digest)
+}
+
+func (m *Manager) SealImportedLocalCapsule(browserID, profileDir string, seq uint64) (string, string, error) {
+	browser, err := m.config.Store.LoadBrowser(browserID)
+	if err != nil {
+		return "", "", err
+	}
+	return m.writeCapsuleFile(browser, profileDir, seq)
+}
+
+func (m *Manager) writeCapsuleFile(browser sqlstore.NodeBrowser, profileDir string, seq uint64) (string, string, error) {
+	dir := filepath.Join(m.config.CapsulesDir, browser.ID)
+	if err := osutil.EnsurePrivateDir(dir); err != nil {
+		return "", "", err
 	}
 	finalPath := filepath.Join(dir, capsuleFileName(seq))
 	temporary, err := os.CreateTemp(dir, ".capsule-*.tmp")
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	temporaryPath := temporary.Name()
 	defer os.Remove(temporaryPath)
 	hasher := sha256.New()
 	writer := io.MultiWriter(temporary, hasher)
 	manifest := capsule.Manifest{
-		BrowserID: browserID, Name: browser.Config.Name, Engine: browser.Config.Engine, EngineVersion: browser.Config.EngineVersion,
+		BrowserID: browser.ID, Name: browser.Config.Name, Engine: browser.Config.Engine, EngineVersion: browser.Config.EngineVersion,
 		OriginPlatform: "linux", Tags: []string{}, Notes: browser.Config.Notes,
 		Fingerprint: json.RawMessage(rawJSON(browser.Config.FingerprintJSON)), ResinState: json.RawMessage(rawJSON(browser.Config.ResinJSON)),
 		Policy: json.RawMessage(rawJSON(browser.Config.PolicyJSON)), UpdatedAt: time.Now().UTC(),
 	}
 	proxy, err := m.readProxy(browser.Config.ProxyCipher)
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	if proxy.Mode != localrelay.ModeDirect {
 		proxyJSON, err := json.Marshal(proxy)
 		if err != nil {
-			return err
+			return "", "", err
 		}
 		manifest.Proxy = string(proxyJSON)
 	}
@@ -1357,31 +1378,23 @@ func (m *Manager) sealProfileSequence(browserID, profileDir string, seq uint64, 
 		vaultPub.PassSlot = &slot
 	}
 	m.keyMu.RUnlock()
-	_, err = capsule.Seal(writer, profileDir, nil, capsule.SealMeta{BrowserID: browserID, OwnerEpoch: browser.OwnerEpoch, StateSeq: seq, EncKeyID: m.config.EncKeyID}, manifest, vaultPub, m.config.Signer)
+	_, err = capsule.Seal(writer, profileDir, nil, capsule.SealMeta{BrowserID: browser.ID, OwnerEpoch: browser.OwnerEpoch, StateSeq: seq, EncKeyID: m.config.EncKeyID}, manifest, vaultPub, m.config.Signer)
 	if err != nil {
 		temporary.Close()
-		return err
+		return "", "", err
 	}
 	if err := temporary.Sync(); err != nil {
 		temporary.Close()
-		return err
+		return "", "", err
 	}
 	if err := temporary.Close(); err != nil {
-		return err
+		return "", "", err
 	}
 	if err := os.Rename(temporaryPath, finalPath); err != nil {
-		return err
+		return "", "", err
 	}
 	digest := hex.EncodeToString(hasher.Sum(nil))
-	if applyCacheMode && browser.Config.CacheMode == "ephemeral_cache" {
-		if err := os.RemoveAll(profileDir); err != nil {
-			return err
-		}
-	}
-	if err := m.config.Store.CompleteLocalSeal(browserID, seq, finalPath, digest); err != nil {
-		return err
-	}
-	return nil
+	return finalPath, digest, nil
 }
 
 func (m *Manager) uploadLoop() {

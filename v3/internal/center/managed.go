@@ -146,6 +146,18 @@ func validateNodeCapability(node sqlstore.CenterNodeRecord, engine, displayDrive
 	return nil
 }
 
+func validateTargetEngine(targetNode sqlstore.CenterNodeRecord, engine string) error {
+	caps := parseNodeRuntimeCaps(targetNode.CapabilitiesJSON)
+	if engine != "" && caps.InstalledEnginesReported && len(caps.InstalledEngines) == 0 {
+		nodeLabel := targetNode.Name
+		if nodeLabel == "" {
+			nodeLabel = targetNode.ID
+		}
+		return fmt.Errorf("节点 %s 尚未安装引擎 %s，请先在「节点管理 → 引擎管理」安装", nodeLabel, engine)
+	}
+	return validateNodeCapability(targetNode, engine, "")
+}
+
 func managedBrowserEngine(s *Server, browser sqlstore.CenterBrowserRecord) (string, error) {
 	var snapshot browserSnapshot
 	_ = json.Unmarshal([]byte(browser.SnapshotJSON), &snapshot)
@@ -619,15 +631,7 @@ func (s *Server) LiveMoveManagedBrowser(browserID, targetNodeID string) (actionE
 	if err != nil {
 		return err
 	}
-	targetCaps := parseNodeRuntimeCaps(targetNode.CapabilitiesJSON)
-	if engine != "" && targetCaps.InstalledEnginesReported && len(targetCaps.InstalledEngines) == 0 {
-		nodeLabel := targetNode.Name
-		if nodeLabel == "" {
-			nodeLabel = targetNode.ID
-		}
-		return fmt.Errorf("节点 %s 尚未安装引擎 %s，请先在「节点管理 → 引擎管理」安装", nodeLabel, engine)
-	}
-	if err := validateNodeCapability(targetNode, engine, ""); err != nil {
+	if err := validateTargetEngine(targetNode, engine); err != nil {
 		return err
 	}
 	sourceOnline := s.HasNodeTunnel(browser.OwnerNodeID)

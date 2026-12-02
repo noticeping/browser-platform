@@ -170,6 +170,28 @@ func TestCapsuleRoundTripAndRecovery(t *testing.T) {
 	}
 }
 
+func TestInspectManifestWithDEK(t *testing.T) {
+	fixture := newTestCapsule(t, false)
+	header, err := InspectHeader(bytes.NewReader(fixture.data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dek, err := UnwrapDEK(header, fixture.vault.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := InspectManifestWithDEK(bytes.NewReader(fixture.data), dek)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(manifestContent(t, manifest), manifestContent(t, fixture.manifest)) {
+		t.Fatalf("manifest mismatch: %#v", manifest)
+	}
+	if _, err := InspectManifestWithDEK(bytes.NewReader(fixture.data), make([]byte, 32)); err == nil {
+		t.Fatal("incorrect data encryption key was accepted")
+	}
+}
+
 func TestCapsuleKeyRotationAndHeaderSignature(t *testing.T) {
 	oldCapsule := newTestCapsule(t, false)
 	oldHeader, err := InspectHeader(bytes.NewReader(oldCapsule.data))

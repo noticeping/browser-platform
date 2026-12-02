@@ -1,9 +1,12 @@
 package noderuntime
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +23,94 @@ import (
 	"browser-platform/v3/internal/fptemplates"
 	"browser-platform/v3/internal/sqlstore"
 )
+
+func TestSealImportedLocalCapsuleUsesNodeVaultWithoutOutbox(t *testing.T) {
+	root := t.TempDir()
+	store, err := sqlstore.OpenNodeStore(filepath.Join(root, "node"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.CreateBrowser("imported", 4); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateBrowserConfig("imported", func(config *sqlstore.BrowserConfig) error {
+		config.Name = "Imported browser"
+		config.Engine = "chromix"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	vault, err := capsule.GenerateVaultKey("target-enc-key", "target node recovery passphrase")
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateKey := append([]byte(nil), vault.PrivateKey...)
+	_, signerKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engineRoot := filepath.Join(root, "engines")
+	if err := os.MkdirAll(engineRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manager, err := NewManager(ManagerConfig{
+		Signer: capsule.Signer{SigKeyID: "target-sig", PrivateKey: signerKey}, VaultPub: vault.PublicOnly(), EncKeyID: "target-enc-key",
+		Store: store, Backend: &stubBackend{}, EngineRoot: engineRoot, ProfileRoot: filepath.Join(root, "profiles"),
+		RuntimeRoot: filepath.Join(root, "runtime"), CapsulesDir: filepath.Join(root, "capsules"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	profileDir := filepath.Join(root, "profiles", "imported")
+	if err := os.MkdirAll(profileDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(profileDir, "Cookies"), []byte("imported profile"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	capsulePath, digest, err := manager.SealImportedLocalCapsule("imported", profileDir, 11)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(capsulePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	if digest != hex.EncodeToString(sum[:]) {
+		t.Fatalf("capsule digest = %q, want %x", digest, sum)
+	}
+	header, err := capsule.InspectHeader(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if header.EncKeyID != "target-enc-key" || header.StateSeq != 11 {
+		t.Fatalf("local capsule header = %#v", header)
+	}
+	dek, err := capsule.UnwrapDEK(header, privateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := capsule.InspectManifestWithDEK(bytes.NewReader(data), dek)
+	clear(dek)
+	if err != nil || manifest.BrowserID != "imported" || manifest.Name != "Imported browser" {
+		t.Fatalf("local capsule manifest = %#v, %v", manifest, err)
+	}
+	pending, err := store.PendingOutbox()
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("pending node outbox = %#v, %v", pending, err)
+	}
+	pendingCenter, err := store.PendingCenterOutbox()
+	if err != nil || len(pendingCenter) != 0 {
+		t.Fatalf("pending center outbox = %#v, %v", pendingCenter, err)
+	}
+	browser, err := store.LoadBrowser("imported")
+	if err != nil || browser.StateSeq != 0 || browser.RunState != "stopped" {
+		t.Fatalf("browser state changed during local reseal = %#v, %v", browser, err)
+	}
+}
 
 func TestWriteControlStateNormalizesResinDefaultsAndPreservesInactive(t *testing.T) {
 	for _, test := range []struct {

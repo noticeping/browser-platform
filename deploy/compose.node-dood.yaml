@@ -25,6 +25,8 @@ services:
     restart: unless-stopped
     ports:
       - "${BP_NODE_HTTP_BIND:-127.0.0.1:17980:17980}"
+      # 如在中心启用「受管 DNS + 节点内置自动 HTTPS」直连看屏，取消下方注释并在 command 加上 --tls-listen :28443：
+      # - "28443:28443"
     volumes:
       - ${BP_HOST_DATA_DIR:-/var/lib/bp-node}:/data
       - /var/run/docker.sock:/var/run/docker.sock
@@ -40,5 +42,7 @@ services:
       - /data
       - --listen
       - ${BP_NODE_LISTEN:-0.0.0.0:17980}
+      # - --tls-listen
+      # - ":28443"
       - --backend
       - docker
