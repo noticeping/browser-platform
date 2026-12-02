@@ -717,15 +717,6 @@
           const rootDir = dataDir || '$HOME/bp-node';
           if (activeTab === 'secondary') {
             const unitRoot = toSystemdUserPath(rootDir);
-            const envLines = display === 'selkies'
-              ? [
-                  `Environment=BP_SELKIES_LAUNCHER=${unitRoot}/bin/bp-selkies`,
-                  'Environment=BP_SELKIES_BIN=/opt/selkies/bin/selkies'
-                ]
-              : [
-                  `Environment=BP_XVNC_LAUNCHER=${unitRoot}/bin/bp-display`,
-                  'Environment=BP_NOVNC_DIR=/usr/share/novnc'
-                ];
             const serviceText = [
               '[Unit]',
               `Description=Browser Platform Node (${nodeName})`,
@@ -733,10 +724,7 @@
               '',
               '[Service]',
               'Type=simple',
-              `Environment=TMPDIR=${unitRoot}/tmp`,
-              ...envLines,
-              'Environment=BP_WAIT_DISPLAY_SOCKET=1',
-              `ExecStart=${unitRoot}/bin/bp-node serve --dir ${unitRoot}/data ${nativeServeFlags} --backend native`,
+              `ExecStart=${unitRoot}/bin/bp-node-user serve --dir ${unitRoot}/data ${nativeServeFlags} --backend native`,
               'Restart=on-failure',
               'RestartSec=3',
               '',
@@ -747,34 +735,23 @@
             setDownload('bp-node.service', 'text/plain;charset=utf-8', serviceText);
             if (followupBox && followupOut) {
               followupBox.hidden = false;
-              if (followupTitle) followupTitle.textContent = '下载或保存为 bp-node.service 后，在普通用户下启用用户级常驻服务并注册：';
+              if (followupTitle) followupTitle.textContent = '下载或保存为 bp-node.service 后，在普通用户下零 sudo 构建用户态 sysroot、启用服务并注册：';
               followupOut.textContent = [
                 `export BP_ROOT="${rootDir}"`,
-                'mkdir -p "$BP_ROOT"/{bin,data,novnc,logs,tmp} ~/.config/systemd/user',
+                'mkdir -p "$BP_ROOT"/{bin,data,logs,tmp} ~/.config/systemd/user',
                 'ARCH=$(uname -m | sed \'s/x86_64/amd64/;s/aarch64/arm64/\')',
                 `curl -fsSL "${RELEASE_BASE}/bp-node-linux-\${ARCH}.tar.gz" | tar -xz -C "$BP_ROOT/bin"`,
-                'chmod +x "$BP_ROOT/bin/bp-node" "$BP_ROOT/bin/"bp-*',
+                'chmod +x "$BP_ROOT/bin/bp-node" "$BP_ROOT/bin/"bp-* "$BP_ROOT/bin/install-node.sh"',
+                `"$BP_ROOT/bin/install-node.sh" --user --prefix "$BP_ROOT" --bin-dir "$BP_ROOT/bin" --display ${display}`,
                 'cp bp-node.service ~/.config/systemd/user/bp-node.service',
                 'systemctl --user daemon-reload && systemctl --user enable --now bp-node',
                 '',
                 '# 等待 1 秒后执行一次性注册',
-                `sleep 1 && "$BP_ROOT/bin/bp-node" enroll --dir "$BP_ROOT/data" --name "${nodeName}" \\`,
+                `sleep 1 && "$BP_ROOT/bin/bp-node-user" enroll --dir "$BP_ROOT/data" --name "${nodeName}" \\`,
                 `  ${enrollTail}`
               ].join('\n');
             }
           } else {
-            const launcherEnvLines = display === 'selkies'
-              ? [
-                  'BP_SELKIES_LAUNCHER="$BP_ROOT/bin/bp-selkies" \\',
-                  'BP_SELKIES_BIN="${BP_SELKIES_BIN:-/opt/selkies/bin/selkies}" \\'
-                ]
-              : [
-                  'BP_XVNC_LAUNCHER="$BP_ROOT/bin/bp-display" \\',
-                  'BP_NOVNC_DIR="${BP_NOVNC_DIR:-/usr/share/novnc}" \\'
-                ];
-            const prepHint = display === 'selkies'
-              ? '# 前提：宿主机已预装 /opt/selkies、Xvfb 与浏览器依赖库（可用 BP_SELKIES_BIN 改指自定义路径）'
-              : '# 前提：宿主机已预装 Xvnc / openbox 与 /usr/share/novnc（可用 BP_NOVNC_DIR 改指自定义目录）';
             const nativeFlagLines = isHeadless
               ? ['  --listen "" \\']
               : (isDirect
@@ -784,32 +761,30 @@
                       : ['  --listen 127.0.0.1:17980 \\']));
             outEl.textContent = [
               `export BP_ROOT="${rootDir}"`,
-              'mkdir -p "$BP_ROOT"/{bin,data,novnc,logs,tmp}',
+              'mkdir -p "$BP_ROOT"/{bin,data,logs,tmp}',
               'ARCH=$(uname -m | sed \'s/x86_64/amd64/;s/aarch64/arm64/\')',
               `curl -fsSL "${RELEASE_BASE}/bp-node-linux-\${ARCH}.tar.gz" | tar -xz -C "$BP_ROOT/bin"`,
-              prepHint,
-              'chmod +x "$BP_ROOT/bin/bp-node" "$BP_ROOT/bin/"bp-*',
+              'chmod +x "$BP_ROOT/bin/bp-node" "$BP_ROOT/bin/"bp-* "$BP_ROOT/bin/install-node.sh"',
+              '# Debian/Ubuntu 裸机零 Root 自动构建纯用户态 sysroot（若宿主机已由管理员预装依赖，可跳过此行直接用 bp-node 启动）',
+              `"$BP_ROOT/bin/install-node.sh" --user --prefix "$BP_ROOT" --bin-dir "$BP_ROOT/bin" --display ${display}`,
               '',
-              '# 后台启动节点（全部数据、SQLite、密钥与浏览器内核收敛在 $BP_ROOT/data，无需 root）',
-              'TMPDIR="$BP_ROOT/tmp" \\',
-              ...launcherEnvLines,
-              'BP_WAIT_DISPLAY_SOCKET=1 \\',
-              'nohup "$BP_ROOT/bin/bp-node" serve \\',
+              '# 后台启动节点（程序、用户态 sysroot、数据与浏览器内核全部收敛在 $BP_ROOT，全程零 root/sudo）',
+              'nohup "$BP_ROOT/bin/bp-node-user" serve \\',
               '  --dir "$BP_ROOT/data" \\',
               ...nativeFlagLines,
               '  --backend native > "$BP_ROOT/logs/bp-node.log" 2>&1 &',
               '',
               '# 等待 1 秒后执行一次性注册',
-              `sleep 1 && "$BP_ROOT/bin/bp-node" enroll --dir "$BP_ROOT/data" --name "${nodeName}" \\`,
+              `sleep 1 && "$BP_ROOT/bin/bp-node-user" enroll --dir "$BP_ROOT/data" --name "${nodeName}" \\`,
               `  ${enrollTail}`
             ].join('\n');
           }
           if (noteEl) {
             noteEl.hidden = false;
             noteEl.innerHTML = '<div><strong>非 Root / 单目录部署要点：</strong>'
-              + '① <code>bp-node</code> 与浏览器引擎（默认 <code>--no-sandbox</code>）均无需 root，全部状态收敛在 <code>$BP_ROOT/data</code>（需本地盘，不支持 NFS/SMB），执行 <code>enroll</code> 后约 2 秒自动入网无需重启；'
-              + '② 该模式要求宿主机已由管理员安装显示运行时与浏览器共享库（如 <code>install-node.sh</code> 安装的 <code>Xvnc</code> / <code>openbox</code> / <code>/opt/selkies</code>），业务账号本身零 <code>sudo</code>；若目标机既无 root 也未装 X11，建议改用 <strong>AIO 单容器</strong>（Docker / Rootless Podman）；'
-              + '③ 使用 <code>systemd --user</code> 时，如需退出 SSH 后持续运行，需开启用户 linger（<code>loginctl enable-linger "$USER"</code>）或改用 <code>nohup</code> / <code>tmux</code>（前提为可写 <code>/tmp/.X11-unix</code>）。</div>'
+              + '① 全程零 <code>root</code>/<code>sudo</code>，<code>bp-node</code>、用户态 <code>sysroot</code>、数据与浏览器内核（默认 <code>--no-sandbox</code>）全部收敛在 <code>$BP_ROOT</code>（需本地盘，不支持 NFS/SMB），卸载只需删除该目录，执行 <code>enroll</code> 后约 2 秒自动入网无需重启；'
+              + '② <strong>Debian 12/13 与 Ubuntu 24.04 裸机</strong>可直接执行 <code>install-node.sh --user</code> 免 root 拉取 <code>.deb</code> 解包至 <code>$BP_ROOT/sysroot</code>（支持 <code>xvnc</code> / <code>selkies</code> / <code>both</code>，仅对 <code>Xvnc</code>/<code>Xvfb</code> 套极薄 <code>proot</code>，浏览器与 Selkies 编码器原生直跑）；非 Debian/Ubuntu（如 Alpine / RHEL）或禁用 <code>ptrace</code> 的受限容器请改用 <strong>AIO 单容器</strong>（Docker / Rootless Podman）；'
+              + '③ 使用 <code>systemd --user</code> 时，如需退出 SSH 后持续运行，需开启用户 linger（<code>loginctl enable-linger "$USER"</code>）或改用 <code>nohup</code> / <code>tmux</code>。</div>'
               + builtinTLSNote(true);
           }
           return;

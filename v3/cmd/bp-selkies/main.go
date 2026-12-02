@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -203,8 +204,7 @@ func run() error {
 	processes := processSet{xvfb: xvfb, xvfbDone: xvfbDone, viewSock: viewSock}
 	defer processes.stop()
 	displayNumber := strings.SplitN(strings.TrimPrefix(display, ":"), ".", 2)[0]
-	xSock := filepath.Join("/tmp", ".X11-unix", "X"+displayNumber)
-	if err := waitForPath(ctx.Done(), xSock, 5*time.Second, "Xvfb", xvfbDone, "", nil); err != nil {
+	if err := waitForXDisplay(ctx.Done(), displayNumber, 5*time.Second, xvfbDone); err != nil {
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -273,6 +273,49 @@ func run() error {
 		return processExitError("selkies", err)
 	case err := <-xvfbDone:
 		return processExitError("Xvfb", err)
+	}
+}
+
+func xDisplayReady(displayNumber string) bool {
+	xSock := filepath.Join("/tmp", ".X11-unix", "X"+displayNumber)
+	if _, err := os.Stat(xSock); err == nil {
+		return true
+	}
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	procNetUnix, err := os.ReadFile("/proc/net/unix")
+	if err != nil {
+		return false
+	}
+	abstractSocket := "@/tmp/.X11-unix/X" + displayNumber
+	for _, line := range strings.Split(string(procNetUnix), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 8 && fields[7] == abstractSocket {
+			return true
+		}
+	}
+	return false
+}
+
+func waitForXDisplay(ctxDone <-chan struct{}, displayNumber string, timeout time.Duration, xvfbDone <-chan error) error {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	ticker := time.NewTicker(40 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if xDisplayReady(displayNumber) {
+			return nil
+		}
+		select {
+		case <-ctxDone:
+			return errors.New("startup interrupted")
+		case err := <-xvfbDone:
+			return processExitError("Xvfb", err)
+		case <-timer.C:
+			return fmt.Errorf("timed out waiting for X display :%s", displayNumber)
+		case <-ticker.C:
+		}
 	}
 }
 

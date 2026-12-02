@@ -180,30 +180,34 @@ sleep 1 && sudo "${INSTALL_DIR}/bin/bp-node" enroll \
   --token "<TOKEN>"
 ```
 
-### 4. 宿主机原生（非 Root · 单目录收敛）
+### 4. 宿主机原生（零 Root · 纯用户态 `sysroot` 单目录收敛）
 
-业务账号无需 `sudo`，二进制、数据、日志与临时目录全部收敛于 `$BP_ROOT`：
+支持 Debian 12/13 与 Ubuntu 24.04（`amd64` / `arm64`），**全程无需 `root`/`sudo`、无需 Docker、无需管理员预装 X11/GTK**；二进制、用户态 `sysroot`、数据、日志与临时目录全部收敛于 `$BP_ROOT`，卸载只需删除该目录：
 
 ```bash
 export BP_ROOT="$HOME/bp-node"
-mkdir -p "$BP_ROOT"/{bin,data,novnc,logs,tmp} ~/.config/systemd/user
+DISPLAY_DRV=xvnc   # 可选 xvnc / selkies / both
+mkdir -p "$BP_ROOT"/{bin,data,logs,tmp} ~/.config/systemd/user
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fsSL "https://github.com/noticeping/browser-platform/releases/latest/download/bp-node-linux-${ARCH}.tar.gz" \
   | tar -xz -C "$BP_ROOT/bin"
-chmod +x "$BP_ROOT/bin/bp-node" "$BP_ROOT/bin/"bp-*
+chmod +x "$BP_ROOT/bin/bp-node" "$BP_ROOT/bin/"bp-* "$BP_ROOT/bin/install-node.sh"
 
-# 将中心向导生成的用户级 bp-node.service 放入 ~/.config/systemd/user/ 并启动（或使用向导的 nohup 命令）：
+# 零 Root 自动构建纯用户态 sysroot（含 Xvnc/Xvfb 包装器、Selkies venv 包装器、env.sh 与 bp-node-user 启动器）
+"$BP_ROOT/bin/install-node.sh" --user --prefix "$BP_ROOT" --bin-dir "$BP_ROOT/bin" --display "${DISPLAY_DRV}"
+
+# 将中心向导生成的用户级 bp-node.service 放入 ~/.config/systemd/user/ 并启动（或用 nohup "$BP_ROOT/bin/bp-node-user" serve ...）：
 cp bp-node.service ~/.config/systemd/user/bp-node.service
 systemctl --user daemon-reload && systemctl --user enable --now bp-node
 
-sleep 1 && "$BP_ROOT/bin/bp-node" enroll \
+sleep 1 && "$BP_ROOT/bin/bp-node-user" enroll \
   --dir "$BP_ROOT/data" --name "edge-user-01" \
   --center https://center.example.com \
   --mtls-url https://center.example.com:29900 \
   --token "<TOKEN>"
 ```
 
-> 非 Root 下若需退出 SSH 后保持 `systemd --user` 常驻，需开启 linger（`loginctl enable-linger "$USER"`）或使用 `nohup` / `tmux`。该模式要求宿主机已由管理员安装显示运行时与浏览器共享库（如 `install-node.sh` 提供的 `Xvnc`/`openbox`/`/usr/share/novnc` 或 `/opt/selkies`，且 `/tmp/.X11-unix` 可写）；若目标机器既无 root 权限也未预装 X11/共享库，建议直接选用 **AIO 单容器**（Docker / Rootless Podman）。
+> 非 Root 下若需退出 SSH 后保持 `systemd --user` 常驻，需开启 linger（`loginctl enable-linger "$USER"`）或使用 `nohup` / `tmux`。`--user` 模式仅对 `Xvnc`/`Xvfb` 套薄层 `proot` 解决 `/usr/bin/xkbcomp` 路径，浏览器内核与 Selkies 编码器均 100% 原生直跑（无需 `/tmp/.X11-unix` 目录写权限，自动兼容 Linux 抽象 X11 套接字）。若目标机器已由管理员预装系统依赖，可直接跳过 `install-node.sh --user` 用 `$BP_ROOT/bin/bp-node` 启动；非 Debian/Ubuntu（如 Alpine / RHEL）或禁用 `ptrace` 的受限容器建议选用 **AIO 单容器**（Docker / Rootless Podman）。
 
 ---
 

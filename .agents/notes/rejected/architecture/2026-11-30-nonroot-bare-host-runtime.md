@@ -1,6 +1,6 @@
 # Agent Note: 极简裸机真·无 Root 免 Docker 节点运行时方案
 
-Status: proposed
+Status: rejected — 被纯用户态 sysroot + 精准单进程 proot 方案替代，见 [2026-12-02-nonroot-userspace-sysroot.md](../../implemented/architecture/2026-12-02-nonroot-userspace-sysroot.md)
 
 ## Problem
 

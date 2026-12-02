@@ -20,6 +20,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	_ "time/tzdata"
 
 	"browser-platform/v3/internal/buildinfo"
 	"browser-platform/v3/internal/nodeweb"

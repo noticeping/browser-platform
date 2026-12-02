@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -39,6 +40,12 @@ func allocDisplayNumber() string {
 	if runtime.GOOS == "windows" {
 		return ":99"
 	}
+	occupied := make(map[int]bool)
+	if runtime.GOOS == "linux" {
+		if procNetUnix, err := os.ReadFile("/proc/net/unix"); err == nil {
+			occupied = occupiedAbstractX11Displays(string(procNetUnix))
+		}
+	}
 	displayMu.Lock()
 	defer displayMu.Unlock()
 	for attempts := 0; attempts < 500; attempts++ {
@@ -46,6 +53,9 @@ func allocDisplayNumber() string {
 		nextDisplay++
 		if nextDisplay > 599 {
 			nextDisplay = 100
+		}
+		if occupied[number] {
+			continue
 		}
 		lockPath := filepath.Join("/tmp", fmt.Sprintf(".X%d-lock", number))
 		if _, err := os.Stat(lockPath); err == nil || !errors.Is(err, os.ErrNotExist) {
@@ -58,6 +68,27 @@ func allocDisplayNumber() string {
 		return fmt.Sprintf(":%d", number)
 	}
 	return ":99"
+}
+
+func occupiedAbstractX11Displays(procNetUnix string) map[int]bool {
+	occupied := make(map[int]bool)
+	const socketPrefix = "@/tmp/.X11-unix/X"
+	for _, line := range strings.Split(procNetUnix, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 8 {
+			continue
+		}
+		numberText, ok := strings.CutPrefix(fields[7], socketPrefix)
+		if !ok {
+			continue
+		}
+		number, err := strconv.Atoi(numberText)
+		if err != nil {
+			continue
+		}
+		occupied[number] = true
+	}
+	return occupied
 }
 
 func NewNativeBackend(config NativeBackendConfig) (*NativeBackend, error) {
@@ -235,8 +266,20 @@ func appendSystemCJKFonts(config string) string {
 	if idx < 0 {
 		return config
 	}
+	dirs := append([]string(nil), systemCJKFontDirs...)
+	if sysroot := strings.TrimSpace(os.Getenv("BP_SYSROOT")); sysroot != "" {
+		dirs = append(dirs,
+			filepath.Join(sysroot, "usr", "share", "fonts", "opentype", "noto"),
+			filepath.Join(sysroot, "usr", "share", "fonts", "truetype", "noto"),
+		)
+	}
 	var extra strings.Builder
-	for _, dir := range systemCJKFontDirs {
+	seen := make(map[string]bool)
+	for _, dir := range dirs {
+		if seen[dir] {
+			continue
+		}
+		seen[dir] = true
 		info, err := os.Stat(dir)
 		if err != nil || !info.IsDir() {
 			continue

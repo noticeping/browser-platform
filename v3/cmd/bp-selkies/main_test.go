@@ -1,11 +1,33 @@
 package main
 
 import (
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 )
+
+func TestXDisplayReadyForAbstractSocket(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("abstract Unix sockets are Linux-specific")
+	}
+	listener, err := net.Listen("unix", "\x00/tmp/.X11-unix/X588")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !xDisplayReady("588") {
+		listener.Close()
+		t.Fatal("xDisplayReady() did not detect the abstract X11 socket")
+	}
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if xDisplayReady("588") {
+		t.Fatal("xDisplayReady() still detected the closed abstract X11 socket")
+	}
+}
 
 func TestParseDisplayMode(t *testing.T) {
 	tests := []struct {
