@@ -252,3 +252,64 @@ sleep 1 && "$BP_ROOT/bin/bp-node-user" enroll \
     *(若从手动下载的离线包恢复，改为 `BP_RECOVERY_PASSPHRASE="<恢复主口令>" bp-center restore --dir /var/lib/bp-center --file ./bp-center-backup-*.bpcenter`；覆盖非空目录需显式加 `--force`。)*
 - **将存量节点换绑到新中心**：在新中心签发令牌后，于节点执行 `bp-node enroll --replace-center --dir <数据目录> --center <新中心> --mtls-url <新mTLS> --token <TOKEN>`。
 - **更多运维规格**：S3 / R2 异地备份、mTLS 双阶段证书轮换与 Vaultwarden `cred-broker` 接入详见 [docs/operations.md](../docs/operations.md)。
+
+---
+
+## 五、原生部署卸载与清理
+
+> **卸载前提醒**：请先在管理中心停止或搬迁该节点上的浏览器实例，并确认所需胶囊与中心 `.bpcenter` 灾备包已备份；节点停服后可在管理中心 **节点管理** 删除对应节点记录。
+
+### 1. 原生节点（零 Root · 纯用户态 `sysroot` 单目录）
+
+```bash
+export BP_ROOT="$HOME/bp-node"   # 替换为你的实际目录
+
+# 若使用 systemd --user 常驻：
+systemctl --user disable --now bp-node 2>/dev/null || true
+rm -f ~/.config/systemd/user/bp-node.service
+systemctl --user daemon-reload 2>/dev/null || true
+
+# 若使用 nohup / tmux 后台运行：
+pkill -f "$BP_ROOT/bin/bp-node serve" 2>/dev/null || true
+
+# 彻底删除单目录（二进制、用户态 sysroot、数据、日志与内核一次性清空，宿主机零残留）
+rm -rf "$BP_ROOT"
+```
+
+### 2. 原生节点（Root · 系统级 `systemd`）
+
+```bash
+INSTALL_DIR=/opt/bp-v3       # 替换为你的实际程序目录
+DATA_DIR=/var/lib/bp-node    # 替换为你的实际数据目录
+
+sudo systemctl disable --now bp-node
+sudo rm -f /etc/systemd/system/bp-node.service
+sudo systemctl daemon-reload
+
+# 删除节点二进制（若同机还在运行 bp-center，只删节点文件，勿整目录删 ${INSTALL_DIR}）
+sudo rm -f "${INSTALL_DIR}/bin/bp-node" "${INSTALL_DIR}/bin/bp-display" \
+           "${INSTALL_DIR}/bin/bp-selkies" "${INSTALL_DIR}/bin/install-node.sh"
+# 若该目录仅用于节点，可直接清理整个目录：
+# sudo rm -rf "${INSTALL_DIR}"
+
+# 确认无需保留本地胶囊、内核与配置后再删除数据目录（不可逆）：
+sudo rm -rf "${DATA_DIR}"
+
+# 可选：若安装过 Selkies 2.2.1 隔离包（/opt/selkies）或 Xvnc，可按需卸载：
+# sudo apt-get purge -y selkies tigervnc-standalone-server novnc
+# sudo apt-get autoremove -y   # 执行前请确认宿主机无其他程序依赖这些共享库
+```
+
+### 3. 原生管理中心（`bp-center`）
+
+- **Root（`systemd`）**：
+  ```bash
+  sudo systemctl disable --now bp-center
+  sudo rm -f /etc/systemd/system/bp-center.service
+  sudo systemctl daemon-reload
+  sudo rm -f /opt/bp-v3/bin/bp-center
+  # 确认已备份 .bpcenter 与恢复主口令后，再删除中心数据目录（不可逆）：
+  sudo rm -rf /var/lib/bp-center
+  ```
+- **非 Root（单目录）**：停止 `bp-center` 进程（或移除 `~/.config/systemd/user/bp-center.service`），确认备份妥当后直接执行 `rm -rf "$HOME/bp-center"`。
+- 若曾配置 Caddy / Nginx 反代或防火墙端口，按需一并移除对应站点块与放行规则。
