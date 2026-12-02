@@ -1197,6 +1197,8 @@
     let pollTimer = null;
     let lastEnginesSig = '';
     const latestUpstream = new Map();
+    const latestRelations = new Map();
+    const checkedInstalled = new Map();
     const installedVersions = new Map();
     cards.forEach(card => {
       if (card.dataset.installedVersion) installedVersions.set(card.dataset.engineCard, card.dataset.installedVersion);
@@ -1383,6 +1385,17 @@
       pollTimer = setInterval(fetchStatus, 1000);
     };
 
+    const normVer = v => String(v || '').trim().replace(/^[vV]/, '');
+
+    const resolveRelation = (eng, installedVer, rel) => {
+      if (!installedVer || !rel || !rel.version) return '';
+      if (normVer(installedVer) === normVer(rel.version)) return 'up_to_date';
+      if (latestRelations.has(eng) && checkedInstalled.get(eng) === installedVer) {
+        return latestRelations.get(eng);
+      }
+      return 'update_patch';
+    };
+
     const renderUpstreamUpdate = (card, activeJob) => {
       const eng = card.dataset.engineCard;
       const bar = card.querySelector('[data-engine-update-bar]');
@@ -1394,7 +1407,7 @@
       if (!bar || !rel) return;
 
       bar.hidden = false;
-      bar.classList.remove('is-available', 'is-latest', 'is-error');
+      bar.classList.remove('is-available', 'is-major', 'is-custom', 'is-latest', 'is-error');
       if (linkEl) {
         linkEl.hidden = !rel.release_url;
         if (rel.release_url) linkEl.href = rel.release_url;
@@ -1410,33 +1423,68 @@
       const defaultVer = card.dataset.defaultVersion || '';
       const sizeHint = rel.size_bytes > 0 ? `（约 ${fmtBytes(rel.size_bytes)}）` : '';
 
-      if (installedVer && installedVer === rel.version) {
+      if (!installedVer) {
+        if (normVer(rel.version) === normVer(defaultVer)) {
+          bar.classList.add('is-latest');
+          if (textEl) textEl.textContent = `上游最新 v${rel.version}${sizeHint}（与下方一键安装一致）`;
+          if (upgradeBtn) upgradeBtn.hidden = true;
+          return;
+        }
+        bar.classList.add('is-available');
+        if (textEl) textEl.textContent = `发现上游新版 v${rel.version}${sizeHint}`;
+        if (upgradeBtn) {
+          upgradeBtn.className = 'btn-primary btn-sm';
+          upgradeBtn.hidden = false;
+          upgradeBtn.disabled = !online || !!activeJob?.active;
+        }
+        if (upgradeLabel) upgradeLabel.textContent = `安装新版 v${rel.version}`;
+        return;
+      }
+
+      const relation = resolveRelation(eng, installedVer, rel);
+      if (relation === 'up_to_date') {
         bar.classList.add('is-latest');
         if (textEl) textEl.textContent = `上游最新 v${rel.version} · 当前已是最新`;
         if (upgradeBtn) upgradeBtn.hidden = true;
         return;
       }
-
-      if (!installedVer && rel.version === defaultVer) {
+      if (relation === 'ahead') {
         bar.classList.add('is-latest');
-        if (textEl) textEl.textContent = `上游最新 v${rel.version}${sizeHint}（与下方一键安装一致）`;
+        if (textEl) textEl.textContent = `上游最新 v${rel.version} · 当前版本（${installedVer}）高于上游，无需降级`;
         if (upgradeBtn) upgradeBtn.hidden = true;
+        return;
+      }
+      if (relation === 'custom') {
+        bar.classList.add('is-custom');
+        if (textEl) textEl.textContent = `上游最新 v${rel.version}${sizeHint}（当前为自定义版本 ${installedVer}，可按需切换）`;
+        if (upgradeBtn) {
+          upgradeBtn.className = 'btn-quiet btn-sm';
+          upgradeBtn.hidden = false;
+          upgradeBtn.disabled = !online || !!activeJob?.active;
+        }
+        if (upgradeLabel) upgradeLabel.textContent = `切换为上游 v${rel.version}`;
+        return;
+      }
+      if (relation === 'update_major') {
+        bar.classList.add('is-major');
+        if (textEl) textEl.textContent = `发现跨主版本新版 v${rel.version}${sizeHint}（当前 ${installedVer} · 同协议兼容，建议升级后跑一次 FP5 体检）`;
+        if (upgradeBtn) {
+          upgradeBtn.className = 'btn-primary btn-sm';
+          upgradeBtn.hidden = false;
+          upgradeBtn.disabled = !online || !!activeJob?.active;
+        }
+        if (upgradeLabel) upgradeLabel.textContent = `一键升级至 v${rel.version}`;
         return;
       }
 
       bar.classList.add('is-available');
-      if (textEl) {
-        textEl.textContent = installedVer
-          ? `发现上游新版 v${rel.version}${sizeHint}（当前 ${installedVer}）`
-          : `发现上游新版 v${rel.version}${sizeHint}`;
-      }
+      if (textEl) textEl.textContent = `发现同主版本新版 v${rel.version}${sizeHint}（当前 ${installedVer}）`;
       if (upgradeBtn) {
+        upgradeBtn.className = 'btn-primary btn-sm';
         upgradeBtn.hidden = false;
         upgradeBtn.disabled = !online || !!activeJob?.active;
       }
-      if (upgradeLabel) {
-        upgradeLabel.textContent = installedVer ? `一键升级至 v${rel.version}` : `安装新版 v${rel.version}`;
-      }
+      if (upgradeLabel) upgradeLabel.textContent = `一键升级至 v${rel.version}`;
     };
 
     const applyStatus = payload => {
@@ -1500,21 +1548,23 @@
       }
     };
 
-    const checkUpdates = async () => {
+    const checkUpdates = async (force = true) => {
       if (!checkUpdatesURL || !checkBtn) return;
       checkBtn.disabled = true;
-      if (checkStatusEl) {
+      if (checkStatusEl && force) {
         checkStatusEl.hidden = false;
         checkStatusEl.textContent = '正在查询上游 GitHub Releases…';
       }
       try {
-        const resp = await fetch(`${checkUpdatesURL}?force=1`, { headers: { Accept: 'application/json' }, cache: 'no-store' });
+        const query = force ? '?force=1' : '';
+        const resp = await fetch(`${checkUpdatesURL}${query}`, { headers: { Accept: 'application/json' }, cache: 'no-store' });
         const payload = await resp.json().catch(() => ({}));
         if (!resp.ok) {
-          if (checkStatusEl) checkStatusEl.textContent = payload.error || `检查失败（HTTP ${resp.status}）`;
+          if (checkStatusEl && force) checkStatusEl.textContent = payload.error || `检查失败（HTTP ${resp.status}）`;
           return;
         }
         const releases = payload.releases || {};
+        const relations = payload.relations || {};
         let updates = 0;
         let failures = 0;
         cards.forEach(card => {
@@ -1522,30 +1572,42 @@
           const rel = releases[eng];
           if (!rel) return;
           latestUpstream.set(eng, rel);
+          const installedVer = installedVersions.get(eng) || '';
+          if (relations[eng]) {
+            latestRelations.set(eng, relations[eng]);
+            checkedInstalled.set(eng, installedVer);
+          } else {
+            latestRelations.delete(eng);
+            checkedInstalled.delete(eng);
+          }
           if (rel.error) {
             failures++;
           } else {
-            const installedVer = installedVersions.get(eng) || '';
             const defaultVer = card.dataset.defaultVersion || '';
-            if ((installedVer && installedVer !== rel.version) || (!installedVer && rel.version !== defaultVer)) {
+            const relState = installedVer ? resolveRelation(eng, installedVer, rel) : '';
+            if ((installedVer && (relState === 'update_patch' || relState === 'update_major')) || (!installedVer && normVer(rel.version) !== normVer(defaultVer))) {
               updates++;
             }
           }
           renderUpstreamUpdate(card, null);
         });
         if (checkStatusEl) {
+          checkStatusEl.hidden = false;
           if (failures > 0 && updates === 0) checkStatusEl.textContent = `部分上游查询失败（${failures} 项）`;
           else if (updates > 0) checkStatusEl.textContent = `发现 ${updates} 个上游新版本`;
-          else checkStatusEl.textContent = '已核验上游：当前均为最新';
+          else checkStatusEl.textContent = '已核验上游：当前无需升级';
         }
       } catch (err) {
-        if (checkStatusEl) checkStatusEl.textContent = `检查上游失败：${err?.message || err}`;
+        if (checkStatusEl && force) checkStatusEl.textContent = `检查上游失败：${err?.message || err}`;
       } finally {
         checkBtn.disabled = false;
       }
     };
 
-    checkBtn?.addEventListener('click', checkUpdates);
+    checkBtn?.addEventListener('click', () => checkUpdates(true));
+    if (root.dataset.hasCachedUpdates === '1') {
+      checkUpdates(false);
+    }
 
     cards.forEach(card => {
       const eng = card.dataset.engineCard;

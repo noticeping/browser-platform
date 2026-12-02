@@ -1193,7 +1193,8 @@
             <div class="cap-grid">
               <div class="cap-row">
                 <span class="cap-key">内核</span>
-                {{range .InstalledEngines}}<span class="spec-tag" title="{{.Engine}} {{.Version}}">{{.Engine}}</span>{{else}}<span class="cell-sub" style="margin:0">待登记</span>{{end}}
+                {{$nodeID := .ID}}
+                {{range .InstalledEngines}}{{if .UpdateRelation}}<a class="spec-tag engine-update-link{{if eq .UpdateRelation "update_major"}} is-major{{end}}" href="/nodes/{{$nodeID}}/engines" title="{{.Engine}} {{.Version}} · {{if eq .UpdateRelation "update_major"}}发现跨主版本新版 v{{.UpstreamVersion}}（同协议兼容，建议单节点试跑 FP5 后再同步）{{else}}发现同主版本新版 v{{.UpstreamVersion}}，点击前往升级{{end}}">{{.Engine}} ↑</a>{{else}}<span class="spec-tag" title="{{.Engine}} {{.Version}}">{{.Engine}}</span>{{end}}{{else}}<span class="cell-sub" style="margin:0">待登记</span>{{end}}
               </div>
               <div class="cap-row">
                 <span class="cap-key">显示</span>
@@ -1542,7 +1543,8 @@
   data-check-updates-url="/nodes/{{.Node.ID}}/engines/check-updates"
   data-csrf="{{.CSRF}}"
   data-online="{{if .Online}}1{{else}}0{{end}}"
-  data-has-active="{{if .HasActiveInstall}}1{{else}}0{{end}}">
+  data-has-active="{{if .HasActiveInstall}}1{{else}}0{{end}}"
+  data-has-cached-updates="{{if .HasCachedUpdates}}1{{else}}0{{end}}">
   <div class="panel-heading">
     <div>
       <h2>在线一键安装上游预编译内核</h2>
