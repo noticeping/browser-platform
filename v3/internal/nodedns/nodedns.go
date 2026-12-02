@@ -369,7 +369,8 @@ var (
 )
 
 type Server struct {
-	provider Provider
+	provider    Provider
+	maxTCPConns int
 }
 
 const (
@@ -379,6 +380,13 @@ const (
 
 func NewServer(provider Provider) *Server {
 	return &Server{provider: provider}
+}
+
+func (s *Server) tcpConnectionLimit() int {
+	if s.maxTCPConns <= 0 {
+		return maxTCPConnections
+	}
+	return s.maxTCPConns
 }
 
 func (s *Server) Serve(ctx context.Context, addr string) error {
@@ -467,7 +475,7 @@ func (s *Server) serveTCP(ctx context.Context, ln net.Listener) error {
 			return err
 		}
 		connections.Lock()
-		if len(active) >= maxTCPConnections {
+		if len(active) >= s.tcpConnectionLimit() {
 			connections.Unlock()
 			conn.Close()
 			continue

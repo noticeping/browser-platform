@@ -463,6 +463,22 @@ func (m *Manager) RunningPID(browserID string) int {
 	return process.ProcessPID()
 }
 
+func (m *Manager) ProcessMemMiB(browserID string) uint64 {
+	m.mu.Lock()
+	entry := m.running[browserID]
+	m.mu.Unlock()
+	if entry == nil {
+		return 0
+	}
+	if process, ok := entry.handle.(interface{ ProcessMemMiB() uint64 }); ok {
+		return process.ProcessMemMiB()
+	}
+	if process, ok := entry.handle.(interface{ ProcessPID() int }); ok {
+		return osutil.ProcessRSSMiB(process.ProcessPID())
+	}
+	return 0
+}
+
 func (m *Manager) IsRunning(browserID string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()

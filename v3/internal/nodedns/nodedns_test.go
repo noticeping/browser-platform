@@ -504,10 +504,15 @@ func TestTCPConnectionLimitClosesAdditionalConnections(t *testing.T) {
 	}
 	tracked := &countingTCPListener{Listener: listener}
 	server := NewServer(newConfiguredStore(t, "example.com"))
+	if server.tcpConnectionLimit() != maxTCPConnections {
+		t.Fatalf("default TCP connection limit = %d, want %d", server.tcpConnectionLimit(), maxTCPConnections)
+	}
+	server.maxTCPConns = 16
+	connectionLimit := server.tcpConnectionLimit()
 	ctx, cancel := context.WithCancel(context.Background())
 	serverErr := make(chan error, 1)
 	go func() { serverErr <- server.serveTCP(ctx, tracked) }()
-	clients := make([]net.Conn, 0, maxTCPConnections+1)
+	clients := make([]net.Conn, 0, connectionLimit+1)
 	defer func() {
 		cancel()
 		listener.Close()
@@ -519,38 +524,43 @@ func TestTCPConnectionLimitClosesAdditionalConnections(t *testing.T) {
 		}
 	}()
 
-	for index := 0; index < maxTCPConnections; index++ {
-		client, err := net.DialTimeout("tcp", listener.Addr().String(), time.Second)
+	for index := 0; index < connectionLimit; index++ {
+		client, err := net.DialTimeout("tcp", listener.Addr().String(), 3*time.Second)
 		if err != nil {
 			t.Fatalf("dial TCP client %d: %v", index, err)
 		}
 		clients = append(clients, client)
 	}
 	deadline := time.Now().Add(3 * time.Second)
-	for tracked.accepted.Load() < maxTCPConnections && time.Now().Before(deadline) {
+	for int(tracked.accepted.Load()) < connectionLimit && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
-	if tracked.accepted.Load() != maxTCPConnections {
+	if tracked.accepted.Load() != int32(connectionLimit) {
 		t.Fatalf("accepted TCP connections = %d", tracked.accepted.Load())
 	}
-	extra, err := net.DialTimeout("tcp", listener.Addr().String(), time.Second)
+	extra, err := net.DialTimeout("tcp", listener.Addr().String(), 3*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	clients = append(clients, extra)
 	deadline = time.Now().Add(3 * time.Second)
-	for tracked.accepted.Load() < maxTCPConnections+1 && time.Now().Before(deadline) {
+	for int(tracked.accepted.Load()) < connectionLimit+1 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
-	if tracked.accepted.Load() != maxTCPConnections+1 {
+	if tracked.accepted.Load() != int32(connectionLimit+1) {
 		t.Fatalf("accepted TCP connections after overflow = %d", tracked.accepted.Load())
 	}
 	if err := extra.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	var response [1]byte
-	if _, err := extra.Read(response[:]); err == nil {
+	_, err = extra.Read(response[:])
+	if err == nil {
 		t.Fatal("connection above the TCP limit remained open")
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		t.Fatalf("connection above the TCP limit was not closed before the read timeout: %v", err)
 	}
 }
 

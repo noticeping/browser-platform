@@ -1469,7 +1469,7 @@ func (s *Server) browserSnapshotJSON(browser sqlstore.NodeBrowser) string {
 		DiskWarnMode: policy.DiskWarnMode, DiskWarnMiB: policy.DiskWarnMiB,
 		AccountPoolFolder: policy.AccountPoolFolder, Accounts: policy.Accounts,
 		ProfileDiskMiB: osutil.DirSizeMiB(filepath.Join(s.cfg.Dir, "profiles", browser.ID)),
-		ProcessMemMiB:  osutil.ProcessRSSMiB(s.manager.RunningPID(browser.ID)),
+		ProcessMemMiB:  s.manager.ProcessMemMiB(browser.ID),
 		ActiveRound:    roundStatus.Active, PinnedSnapshotsCount: len(pinned), CollabState: collabState})
 	return string(encoded)
 }

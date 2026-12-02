@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -269,6 +270,73 @@ func TestDockerEngineUnixSocketMethods(t *testing.T) {
 		if cleanup.Query.Get("force") != "true" {
 			t.Fatalf("failed run cleanup query = %v", cleanup.Query)
 		}
+	}
+}
+
+func TestDockerEngineMemoryMiB(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		payload string
+		want    uint64
+	}{
+		{
+			name:    "cgroup v2 inactive file and round up",
+			payload: `{"memory_stats":{"usage":2097153,"stats":{"inactive_file":1048576,"total_inactive_file":0,"cache":0}}}`,
+			want:    2,
+		},
+		{
+			name:    "cgroup v1 total inactive file",
+			payload: `{"memory_stats":{"usage":6291456,"stats":{"inactive_file":0,"total_inactive_file":2097152,"cache":1048576}}}`,
+			want:    4,
+		},
+		{
+			name:    "cgroup v1 cache fallback",
+			payload: `{"memory_stats":{"usage":5242880,"stats":{"inactive_file":0,"total_inactive_file":0,"cache":3145728}}}`,
+			want:    2,
+		},
+		{
+			name:    "cache is not subtracted when it reaches usage",
+			payload: `{"memory_stats":{"usage":2097152,"stats":{"inactive_file":0,"total_inactive_file":0,"cache":3145728}}}`,
+			want:    2,
+		},
+		{
+			name:    "zero usage",
+			payload: `{"memory_stats":{"usage":0,"stats":{"inactive_file":0,"total_inactive_file":0,"cache":0}}}`,
+			want:    0,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			socketDir, err := os.MkdirTemp("", "bpd-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
+			socketPath := filepath.Join(socketDir, "docker.sock")
+			listener, err := net.Listen("unix", socketPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.EscapedPath() != dockerAPIPrefix+"/containers/worker%2Fid/stats" {
+					t.Errorf("memory stats request = %s %s", r.Method, r.URL.EscapedPath())
+				}
+				if r.URL.Query().Get("stream") != "false" || r.URL.Query().Get("one-shot") != "true" {
+					t.Errorf("memory stats query = %v", r.URL.Query())
+				}
+				io.WriteString(w, test.payload)
+			})}
+			go server.Serve(listener)
+			t.Cleanup(func() {
+				server.Close()
+				listener.Close()
+			})
+
+			engine := NewDockerEngine(socketPath)
+			got, err := engine.MemoryMiB(context.Background(), "worker/id")
+			if err != nil || got != test.want {
+				t.Fatalf("MemoryMiB() = %d, %v, want %d", got, err, test.want)
+			}
+		})
 	}
 }
 

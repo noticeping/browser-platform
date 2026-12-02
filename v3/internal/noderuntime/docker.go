@@ -55,6 +55,10 @@ type ContainerEngine interface {
 	List(context.Context, string, string) ([]ContainerInfo, error)
 }
 
+type containerMemoryReader interface {
+	MemoryMiB(context.Context, string) (uint64, error)
+}
+
 type DockerBackendConfig struct {
 	GuardRelayImage  string
 	WorkerImages     map[string]string
@@ -298,6 +302,9 @@ type dockerHandle struct {
 	events     chan ExitEvent
 	stopOnce   sync.Once
 	cutOnce    sync.Once
+	memMu      sync.Mutex
+	memMiB     uint64
+	memUpdated time.Time
 }
 
 func newDockerHandle(spec BackendStartSpec, engine ContainerEngine, workerID, relayID, network string) *dockerHandle {
@@ -313,6 +320,27 @@ func newDockerHandle(spec BackendStartSpec, engine ContainerEngine, workerID, re
 }
 
 func (h *dockerHandle) ID() string { return h.spec.BrowserID }
+
+func (h *dockerHandle) ProcessMemMiB() uint64 {
+	h.memMu.Lock()
+	defer h.memMu.Unlock()
+	if time.Since(h.memUpdated) < 3*time.Second {
+		return h.memMiB
+	}
+	reader, ok := h.engine.(containerMemoryReader)
+	if !ok || h.workerID == "" {
+		return 0
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	memMiB, err := reader.MemoryMiB(ctx, h.workerID)
+	if err != nil {
+		return 0
+	}
+	h.memMiB = memMiB
+	h.memUpdated = time.Now()
+	return h.memMiB
+}
 
 func (h *dockerHandle) DisplaySocketPath() string { return h.display }
 

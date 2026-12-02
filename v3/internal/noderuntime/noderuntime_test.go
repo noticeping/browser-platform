@@ -434,7 +434,10 @@ func TestDockerReattachDisplaySocketAndManagerRunningIDs(t *testing.T) {
 	}
 	vault.PublicOnly()
 	script := "trap 'exit 0' INT TERM; while :; do sleep 0.05; done"
-	containerEngine := &testContainerEngine{script: script, processes: make(map[string]*testContainer)}
+	containerEngine := &memoryReportingEngine{
+		ContainerEngine: &testContainerEngine{script: script, processes: make(map[string]*testContainer)},
+		memoryMiB:       37,
+	}
 	labels := map[string]string{BrowserIDLabel: browserID}
 	if _, err := containerEngine.Run(context.Background(), ContainerSpec{Name: "bp-v3-" + browserID, Labels: labels}); err != nil {
 		t.Fatal(err)
@@ -476,6 +479,9 @@ func TestDockerReattachDisplaySocketAndManagerRunningIDs(t *testing.T) {
 	if got := manager.RunningIDs(); len(got) != 1 || got[0] != browserID {
 		t.Fatalf("running IDs = %v, want [%s]", got, browserID)
 	}
+	if got := manager.ProcessMemMiB(browserID); got != 37 {
+		t.Fatalf("running container memory = %d MiB, want 37", got)
+	}
 	manager.mu.Lock()
 	entry := manager.running[browserID]
 	manager.mu.Unlock()
@@ -493,10 +499,27 @@ func TestDockerReattachDisplaySocketAndManagerRunningIDs(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-entry.exited
+	if got := manager.ProcessMemMiB(browserID); got != 0 {
+		t.Fatalf("stopped container memory = %d MiB, want 0", got)
+	}
 	for _, name := range []string{"fp5-probe.addr", "fp5-probe.sock"} {
 		if _, err := os.Stat(filepath.Join(entry.controlDir, name)); !os.IsNotExist(err) {
 			t.Fatalf("probe file remains after exit: %s, %v", name, err)
 		}
+	}
+}
+
+func TestDockerHandleProcessMemMiBCachesContainerMemory(t *testing.T) {
+	engine := &memoryReportingEngine{memoryMiB: 23}
+	handle := newDockerHandle(BackendStartSpec{BrowserID: "browser"}, engine, "worker-id", "", "")
+	if got := handle.ProcessMemMiB(); got != 23 {
+		t.Fatalf("container memory = %d MiB, want 23", got)
+	}
+	if got := handle.ProcessMemMiB(); got != 23 {
+		t.Fatalf("cached container memory = %d MiB, want 23", got)
+	}
+	if engine.memoryCalls != 1 {
+		t.Fatalf("container memory reads = %d, want 1", engine.memoryCalls)
 	}
 }
 
@@ -721,6 +744,18 @@ type testContainerEngine struct {
 	workers    []ContainerSpec
 	containers []ContainerSpec
 }
+
+type memoryReportingEngine struct {
+	ContainerEngine
+	memoryMiB   uint64
+	memoryCalls int
+}
+
+func (e *memoryReportingEngine) MemoryMiB(context.Context, string) (uint64, error) {
+	e.memoryCalls++
+	return e.memoryMiB, nil
+}
+
 type testContainer struct {
 	info ContainerInfo
 	cmd  *exec.Cmd

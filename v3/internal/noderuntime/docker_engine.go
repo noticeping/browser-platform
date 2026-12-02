@@ -293,6 +293,45 @@ func (e *DockerEngine) List(ctx context.Context, key, value string) ([]Container
 	return result, nil
 }
 
+func (e *DockerEngine) MemoryMiB(ctx context.Context, id string) (uint64, error) {
+	query := url.Values{"stream": []string{"false"}, "one-shot": []string{"true"}}
+	path := dockerAPIPrefix + "/containers/" + url.PathEscape(id) + "/stats?" + query.Encode()
+	response, err := e.request(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer response.Body.Close()
+	var stats struct {
+		MemoryStats struct {
+			Usage uint64 `json:"usage"`
+			Stats struct {
+				InactiveFile      uint64 `json:"inactive_file"`
+				TotalInactiveFile uint64 `json:"total_inactive_file"`
+				Cache             uint64 `json:"cache"`
+			} `json:"stats"`
+		} `json:"memory_stats"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&stats); err != nil {
+		return 0, err
+	}
+
+	usage := stats.MemoryStats.Usage
+	reclaimable := stats.MemoryStats.Stats.InactiveFile
+	if reclaimable == 0 {
+		reclaimable = stats.MemoryStats.Stats.TotalInactiveFile
+	}
+	if reclaimable == 0 {
+		reclaimable = stats.MemoryStats.Stats.Cache
+	}
+	if reclaimable < usage {
+		usage -= reclaimable
+	}
+	if usage == 0 {
+		return 0, nil
+	}
+	return (usage + (1 << 20) - 1) >> 20, nil
+}
+
 func (e *DockerEngine) request(ctx context.Context, method, path string, payload interface{}) (*http.Response, error) {
 	var body io.Reader
 	if payload != nil {
