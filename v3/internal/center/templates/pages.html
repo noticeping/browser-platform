@@ -1,6 +1,45 @@
 {{define "directory-header"}}{{end}}
 
 {{define "directory-body"}}
+{{if .ActiveSessions}}
+<section class="panel ephemeral-sessions-bar" aria-label="活跃临时自动化会话">
+  <div class="ephemeral-sessions-head">
+    <div class="ephemeral-sessions-title">
+      {{icon "command"}}
+      <strong>活跃临时自动化会话</strong>
+      <span class="badge info tabular">{{len .ActiveSessions}}</span>
+    </div>
+    <span class="ephemeral-sessions-hint">与受管持久化浏览器完全隔离，到期或令牌吊销后自动清理</span>
+  </div>
+  <div class="ephemeral-session-list">
+    {{range .ActiveSessions}}
+    <div class="ephemeral-session-item">
+      <div class="ephemeral-session-main">
+        <div class="ephemeral-session-title">
+          <strong class="ephemeral-session-name">{{if .Label}}{{.Label}}{{else}}{{.SessionID}}{{end}}</strong>
+          {{if .Label}}<span class="mono cell-sub">{{.SessionID}}</span>{{end}}
+          {{if .HasView}}<span class="badge info">xvnc</span>{{else}}<span class="badge">headless</span>{{end}}
+          {{if .Recovered}}<span class="badge warning" title="中心重启后由节点心跳重建观测索引，仅支持观测、看屏与强杀">恢复追踪</span>{{end}}
+        </div>
+        <div class="ephemeral-session-meta tabular">
+          <span>节点：{{.NodeName}}</span>
+          <span>{{.Engine}} · {{.Protocol}}</span>
+          <span>客户端 {{.ActiveClients}}</span>
+          <span>{{.RemainingText}}</span>
+        </div>
+      </div>
+      <div class="ephemeral-session-actions">
+        {{if .HasView}}<a class="button btn-quiet btn-sm" href="/sessions/{{.SessionID}}/view/" target="_blank" rel="noopener">{{icon "eye"}}看屏</a>{{end}}
+        <form method="post" action="/sessions/{{.SessionID}}/stop" style="margin:0">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <button type="submit" class="btn-danger btn-sm">{{icon "stop"}}强杀</button>
+        </form>
+      </div>
+    </div>
+    {{end}}
+  </div>
+</section>
+{{end}}
 <section class="panel" data-filter-root data-batch-root{{if .HasTransitional}} data-auto-refresh="3000"{{end}}{{if .Clone.Active}} data-auto-open-modal="center-create-browser"{{end}}>
   <div class="table-toolbar">
     <input type="search" class="search-input" data-filter-search placeholder="搜索名称、ID、节点、地区、网络代理、标签、账号或备注…">
@@ -1207,6 +1246,11 @@
               <strong>{{.ActiveBrowsers}} / {{.BrowserCount}}</strong>
               <span>运行 / 受管</span>
             </div>
+            {{if or (gt .MaxEphemeralSessions 0) (gt .ActiveEphemeralSessions 0)}}
+            <div class="node-load-auto tabular" title="临时自动化会话：活跃 / 上限">
+              <span class="badge info">自动化 {{.ActiveEphemeralSessions}} / {{.MaxEphemeralSessions}}</span>
+            </div>
+            {{end}}
             <div class="res-grid">
               <div class="res-row" title="内存{{if ge .MemPct 0}} {{.MemPct}}%（{{.MemText}}）{{else}} 待上报{{end}}">
                 <span class="res-label">内存</span>
@@ -1254,6 +1298,10 @@
                       <input type="number" name="heartbeat_interval_seconds" min="0" max="300" value="{{if gt .HeartbeatIntervalSeconds 0}}{{.HeartbeatIntervalSeconds}}{{end}}" placeholder="留空跟随（当前 {{.EffectiveHeartbeatSeconds}}s）">
                     </label>
                   </div>
+                  <label>临时自动化会话并发上限（0 = 禁用，默认 0 保护主力养号节点）
+                    <input type="number" name="max_ephemeral_sessions" min="0" max="64" value="{{.MaxEphemeralSessions}}">
+                    <span class="field-help">填 <code>0</code> 时调度器不会向该节点派发 <code>/api/v1/sessions</code> 临时脚本会话；专用自动化节点建议从 <code>4</code> 起步（上限 64）。</span>
+                  </label>
                   <label>节点直连看屏方式
                     <select name="direct_mode" data-node-direct-mode>
                       <option value="manual" {{if or (eq .DirectMode "") (eq .DirectMode "manual")}}selected{{end}}>手动直连域名 / 仅中心转发</option>
@@ -2682,7 +2730,12 @@
               <span class="cell-primary">{{.Label}}</span>
               <span class="mono cell-sub">{{.ShortID}}</span>
             </div>
-            {{if .AllowCredentialFill}}<span class="badge warning" style="margin-top:4px">允许 AI 填密</span>{{end}}
+            {{if or .AllowCredentialFill .AllowAutomationSessions}}
+            <div class="inline-chips" style="margin-top:4px">
+              {{if .AllowCredentialFill}}<span class="badge warning">允许 AI 填密</span>{{end}}
+              {{if .AllowAutomationSessions}}<span class="badge info">临时 CDP 会话</span>{{end}}
+            </div>
+            {{end}}
           </td>
           <td><span class="badge{{if eq .Kind "oauth"}} info{{end}}">{{.SourceLabel}}</span></td>
           <td>
@@ -2785,6 +2838,10 @@
                   <label class="check-label">
                     <input type="checkbox" name="allow_credential_fill" value="1" {{if .AllowCredentialFill}}checked{{end}}>
                     <span>允许此令牌调用凭据注入工具（高权限：仅对受信任 AI 助手开启）</span>
+                  </label>
+                  <label class="check-label">
+                    <input type="checkbox" name="allow_automation_sessions" value="1" {{if .AllowAutomationSessions}}checked{{end}}>
+                    <span>允许此令牌通过 <code>/api/v1/sessions</code> 创建与连接临时自动化会话（关闭后立即终止该令牌名下活跃会话）</span>
                   </label>
                 </div>
                 <div class="modal-footer">
@@ -2895,6 +2952,10 @@
       <label class="check-label">
         <input type="checkbox" name="allow_credential_fill" value="1">
         <span>允许此令牌调用凭据注入工具（高权限：默认关闭）</span>
+      </label>
+      <label class="check-label">
+        <input type="checkbox" name="allow_automation_sessions" value="1">
+        <span>允许此令牌通过 <code>/api/v1/sessions</code> 创建与连接临时自动化会话（默认关闭）</span>
       </label>
     </div>
     <div class="modal-footer">

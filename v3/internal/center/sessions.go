@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httputil"
@@ -42,6 +43,7 @@ type ActiveSessionRow struct {
 	Label         string
 	CreatedAt     int64
 	ExpiresAt     int64
+	RemainingText string
 	ActiveClients int
 	HasView       bool
 	Recovered     bool
@@ -593,18 +595,43 @@ func automationSessionView(session *centerAutomationSession, wsURL, viewURL stri
 }
 
 func (s *Server) ListAllAutomationSessions() []ActiveSessionRow {
+	nowUnix := s.now().Unix()
 	s.autoSessMu.Lock()
 	rows := make([]ActiveSessionRow, 0, len(s.autoSessions))
 	for _, session := range s.autoSessions {
 		summary := session.Summary
 		rows = append(rows, ActiveSessionRow{SessionID: summary.SessionID, NodeID: session.NodeID, NodeName: session.NodeName,
 			Engine: summary.Engine, Protocol: summary.Protocol, DisplayMode: summary.DisplayMode, Label: summary.Label,
-			CreatedAt: summary.CreatedAt, ExpiresAt: summary.ExpiresAt, ActiveClients: summary.ActiveClients,
-			HasView: summary.HasView, Recovered: session.Recovered})
+			CreatedAt: summary.CreatedAt, ExpiresAt: summary.ExpiresAt,
+			RemainingText: formatSessionRemaining(summary.ExpiresAt, nowUnix),
+			ActiveClients: summary.ActiveClients, HasView: summary.HasView, Recovered: session.Recovered})
 	}
 	s.autoSessMu.Unlock()
 	sort.Slice(rows, func(i, j int) bool { return rows[i].CreatedAt > rows[j].CreatedAt })
 	return rows
+}
+
+func formatSessionRemaining(expiresAt, nowUnix int64) string {
+	if expiresAt <= 0 {
+		return "运行中"
+	}
+	remaining := expiresAt - nowUnix
+	if remaining <= 0 {
+		return "即将到期"
+	}
+	if remaining < 60 {
+		return "剩余 <1 分钟"
+	}
+	minutes := (remaining + 30) / 60
+	if minutes < 60 {
+		return fmt.Sprintf("剩余 %d 分钟", minutes)
+	}
+	hours := minutes / 60
+	remMinutes := minutes % 60
+	if remMinutes == 0 {
+		return fmt.Sprintf("剩余 %d 小时", hours)
+	}
+	return fmt.Sprintf("剩余 %d 小时 %d 分钟", hours, remMinutes)
 }
 
 func (s *Server) trackedAutomationSessions(nodeID string, reported *noderuntime.AutomationCapabilities) int {

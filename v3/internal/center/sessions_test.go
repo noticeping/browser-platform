@@ -509,3 +509,159 @@ func assertSessionError(t *testing.T, response *httptest.ResponseRecorder, statu
 		t.Fatalf("session error response = %d %#v, want %d %q", response.Code, result, status, code)
 	}
 }
+
+func TestAutomationSessionUIAndControls(t *testing.T) {
+	test := newCenterTest(t)
+	enrollment := test.enroll(t, "ui-auto-node", "")
+	client, csrf := test.login(t)
+
+	getHTML := func(path string) string {
+		t.Helper()
+		resp, err := client.Get(test.http.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s status = %d: %s", path, resp.StatusCode, string(body))
+		}
+		return string(body)
+	}
+
+	idleHTML := getHTML("/")
+	if strings.Contains(idleHTML, "ephemeral-sessions-bar") {
+		t.Fatalf("idle directory should hide active ephemeral sessions bar")
+	}
+
+	now := test.now.Unix()
+	test.server.reconcileNodeAutomationSessions(enrollment.NodeID, "ui-auto-node", &noderuntime.AutomationCapabilities{
+		Protocols:      []string{"cdp"},
+		DisplayModes:   []string{"headless", "xvnc"},
+		ActiveSessions: 2,
+		Sessions: []noderuntime.EphemeralSessionSummary{
+			{
+				SessionID: "sess-xvnc-1", Engine: "chromix", Protocol: "cdp", DisplayMode: "xvnc",
+				Label: "watch-job", CreatedAt: now - 30, ExpiresAt: now + 1500, ActiveClients: 1, HasView: true,
+			},
+			{
+				SessionID: "sess-headless-2", Engine: "chromix", Protocol: "cdp", DisplayMode: "headless",
+				CreatedAt: now - 10, ExpiresAt: now + 4500, ActiveClients: 0, HasView: false,
+			},
+		},
+	})
+
+	activeHTML := getHTML("/")
+	for _, want := range []string{
+		"ephemeral-sessions-bar",
+		"watch-job",
+		"sess-xvnc-1",
+		"sess-headless-2",
+		"/sessions/sess-xvnc-1/view/",
+		"/sessions/sess-xvnc-1/stop",
+		"/sessions/sess-headless-2/stop",
+		"恢复追踪",
+		"剩余 25 分钟",
+		"剩余 1 小时 15 分钟",
+	} {
+		if !strings.Contains(activeHTML, want) {
+			t.Fatalf("active directory HTML missing %q", want)
+		}
+	}
+	if strings.Contains(activeHTML, "/sessions/sess-headless-2/view/") {
+		t.Fatalf("headless session must not render view link")
+	}
+
+	nodesHTML := getHTML("/nodes")
+	if !strings.Contains(nodesHTML, `name="max_ephemeral_sessions"`) {
+		t.Fatalf("/nodes edit dialog missing max_ephemeral_sessions field")
+	}
+	resp, err := client.PostForm(test.http.URL+"/nodes/"+enrollment.NodeID+"/direct", url.Values{
+		"csrf":                   {csrf},
+		"node_name":              {"ui-auto-node"},
+		"direct_mode":            {"manual"},
+		"max_ephemeral_sessions": {"4"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("POST /nodes/.../direct status = %d", resp.StatusCode)
+	}
+	cfg, err := test.server.NodeDirectConfig(enrollment.NodeID)
+	if err != nil || cfg.MaxEphemeralSessions != 4 {
+		t.Fatalf("saved MaxEphemeralSessions = %d, err = %v", cfg.MaxEphemeralSessions, err)
+	}
+	nodesUpdatedHTML := getHTML("/nodes")
+	if !strings.Contains(nodesUpdatedHTML, "自动化 2 / 4") {
+		t.Fatalf("/nodes load cell missing automation quota badge")
+	}
+
+	tokensHTML := getHTML("/tokens")
+	if !strings.Contains(tokensHTML, `name="allow_automation_sessions"`) {
+		t.Fatalf("/tokens create modal missing allow_automation_sessions checkbox")
+	}
+	resp, err = client.PostForm(test.http.URL+"/tokens", url.Values{
+		"csrf":                      {csrf},
+		"label":                     {"bot-cdp"},
+		"scope_mode":                {"all"},
+		"expiry_mode":               {"permanent"},
+		"allow_automation_sessions": {"1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("POST /tokens status = %d", resp.StatusCode)
+	}
+	tokensAfterCreate := getHTML("/tokens")
+	if !strings.Contains(tokensAfterCreate, "临时 CDP 会话") {
+		t.Fatalf("/tokens missing automation session badge after create")
+	}
+	records, err := test.server.store.ListMCPTokensRich()
+	if err != nil || len(records) != 1 || !records[0].AllowAutomationSessions {
+		t.Fatalf("stored token allow_automation_sessions = %+v, err = %v", records, err)
+	}
+	resp, err = client.PostForm(test.http.URL+"/tokens/"+records[0].TokenHash+"/edit", url.Values{
+		"csrf":        {csrf},
+		"label":       {"bot-cdp"},
+		"scope_mode":  {"all"},
+		"expiry_mode": {"permanent"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("POST /tokens/.../edit status = %d", resp.StatusCode)
+	}
+	tokensAfterEdit := getHTML("/tokens")
+	if strings.Contains(tokensAfterEdit, "临时 CDP 会话") {
+		t.Fatalf("/tokens still renders automation badge after disabling permission")
+	}
+}
+
+func TestFormatSessionRemaining(t *testing.T) {
+	cases := []struct {
+		expiresAt int64
+		now       int64
+		want      string
+	}{
+		{expiresAt: 0, now: 100, want: "运行中"},
+		{expiresAt: 90, now: 100, want: "即将到期"},
+		{expiresAt: 130, now: 100, want: "剩余 <1 分钟"},
+		{expiresAt: 100 + 600, now: 100, want: "剩余 10 分钟"},
+		{expiresAt: 100 + 3600, now: 100, want: "剩余 1 小时"},
+		{expiresAt: 100 + 5400, now: 100, want: "剩余 1 小时 30 分钟"},
+	}
+	for _, tc := range cases {
+		if got := formatSessionRemaining(tc.expiresAt, tc.now); got != tc.want {
+			t.Fatalf("formatSessionRemaining(%d, %d) = %q, want %q", tc.expiresAt, tc.now, got, tc.want)
+		}
+	}
+}
