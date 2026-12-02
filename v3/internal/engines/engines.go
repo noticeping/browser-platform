@@ -30,10 +30,12 @@ const (
 )
 
 type LaunchSpec struct {
-	ExecutableRel string
-	Args          []string
-	Env           map[string]string
-	GracefulStop  GracefulStopKind
+	ExecutableRel       string
+	Args                []string
+	Env                 map[string]string
+	GracefulStop        GracefulStopKind
+	ControlProtocol     string
+	ControlEndpointFile string
 }
 
 type Plugin interface {
@@ -42,16 +44,18 @@ type Plugin interface {
 }
 
 type LaunchInput struct {
-	Seed          uint64
-	Persona       fptemplates.Persona
-	Region        fptemplates.RegionTemplate
-	Display       fptemplates.DisplayTemplate
-	OSPersona     string
-	ProxyAddr     string
-	UserDataDir   string
-	FrozenConfig  []byte
-	StartURL      string
-	CacheLimitMiB int
+	Seed            uint64
+	Persona         fptemplates.Persona
+	Region          fptemplates.RegionTemplate
+	Display         fptemplates.DisplayTemplate
+	OSPersona       string
+	ProxyAddr       string
+	UserDataDir     string
+	FrozenConfig    []byte
+	StartURL        string
+	CacheLimitMiB   int
+	Headless        bool
+	ControlProtocol string
 }
 
 type ChromixPlugin struct{}
@@ -102,6 +106,9 @@ type camoufoxFrozenOverrides struct {
 func (ChromixPlugin) Name() string { return "chromix" }
 
 func (ChromixPlugin) BuildLaunchSpec(input LaunchInput) (LaunchSpec, error) {
+	if input.ControlProtocol != "" && input.ControlProtocol != "cdp" {
+		return LaunchSpec{}, fmt.Errorf("unsupported control protocol %q", input.ControlProtocol)
+	}
 	if input.Seed == 0 || input.UserDataDir == "" {
 		return LaunchSpec{}, errors.New("chromix requires a seed and user data directory")
 	}
@@ -163,6 +170,16 @@ func (ChromixPlugin) BuildLaunchSpec(input LaunchInput) (LaunchSpec, error) {
 		"--uxr-languages=" + strings.Join(input.Region.Languages, ","),
 		"--deny-permission-prompts",
 	}
+	gracefulStop := GracefulStopX11WMDelete
+	if input.Headless {
+		args = append([]string{"--headless=new", "--disable-gpu"}, args[1:]...)
+		gracefulStop = GracefulStopProcessSignal
+	}
+	controlEndpointFile := ""
+	if input.ControlProtocol == "cdp" {
+		args = append(args, "--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1")
+		controlEndpointFile = "DevToolsActivePort"
+	}
 	if input.CacheLimitMiB > 0 {
 		cacheBytes := int64(input.CacheLimitMiB) * 1024 * 1024
 		args = append(args, "--disk-cache-size="+strconv.FormatInt(cacheBytes, 10), "--media-cache-size="+strconv.FormatInt(cacheBytes, 10))
@@ -180,12 +197,19 @@ func (ChromixPlugin) BuildLaunchSpec(input LaunchInput) (LaunchSpec, error) {
 		}
 		args = append(args, input.StartURL)
 	}
-	return LaunchSpec{ExecutableRel: "chromix/chrome", Args: args, Env: map[string]string{"TZ": input.Region.Timezone}, GracefulStop: GracefulStopX11WMDelete}, nil
+	return LaunchSpec{ExecutableRel: "chromix/chrome", Args: args, Env: map[string]string{"TZ": input.Region.Timezone}, GracefulStop: gracefulStop,
+		ControlProtocol: input.ControlProtocol, ControlEndpointFile: controlEndpointFile}, nil
 }
 
 func (CamoufoxPlugin) Name() string { return "camoufox" }
 
 func (CamoufoxPlugin) BuildLaunchSpec(input LaunchInput) (LaunchSpec, error) {
+	if input.Headless {
+		return LaunchSpec{}, errors.New("camoufox does not support headless launch")
+	}
+	if input.ControlProtocol != "" {
+		return LaunchSpec{}, errors.New("camoufox does not support control protocols")
+	}
 	if input.UserDataDir == "" {
 		return LaunchSpec{}, errors.New("camoufox requires a user data directory")
 	}

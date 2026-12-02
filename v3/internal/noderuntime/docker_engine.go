@@ -265,6 +265,13 @@ func (e *DockerEngine) List(ctx context.Context, key, value string) ([]Container
 	if key == "label" {
 		filters["label"] = []string{value}
 	}
+	if key != "" && key != "label" {
+		label := key
+		if value != "" {
+			label += "=" + value
+		}
+		filters["label"] = []string{label}
+	}
 	encodedFilters, err := json.Marshal(filters)
 	if err != nil {
 		return nil, err

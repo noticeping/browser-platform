@@ -503,6 +503,74 @@ func TestRuntimeMatrixSealRestartAndDockerSafety(t *testing.T) {
 	}
 }
 
+func TestDockerHeadlessEphemeralCleanupAndControlEnvironment(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		images map[string]string
+		want   string
+	}{
+		{name: "prefer xvnc image", images: map[string]string{"xvnc": "worker-xvnc:test", "selkies": "worker-selkies:test"}, want: "worker-xvnc:test"},
+		{name: "fall back to selkies image", images: map[string]string{"selkies": "worker-selkies:test"}, want: "worker-selkies:test"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			containerEngine := &testContainerEngine{script: "trap 'exit 0' TERM INT; while :; do sleep 0.05; done", processes: make(map[string]*testContainer)}
+			backend, err := NewDockerBackend(DockerBackendConfig{
+				GuardRelayImage: "relay:test", WorkerImages: test.images, ContainerEngine: containerEngine,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sessionID := "session-ephemeral"
+			runtimeDir := filepath.Join(root, "runtime", sessionID)
+			_, err = backend.Start(context.Background(), BackendStartSpec{
+				BrowserID: sessionID, RuntimeDir: runtimeDir, ProfileDir: filepath.Join(root, "profiles", sessionID),
+				ControlDir: filepath.Join(root, "control", sessionID), EngineRoot: filepath.Join(root, "engines"),
+				DisplayDriver: "headless", Ephemeral: true,
+				Launch: engines.LaunchSpec{ExecutableRel: "chromix/chrome", ControlProtocol: "cdp", ControlEndpointFile: "DevToolsActivePort"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			containerEngine.mu.Lock()
+			var workerSpec ContainerSpec
+			for _, spec := range containerEngine.workers {
+				if spec.Name == "bp-v3-ephem-"+sessionID {
+					workerSpec = spec
+				}
+			}
+			if workerSpec.Name == "" || workerSpec.Image != test.want || workerSpec.Env["BP_DISPLAY_DRIVER"] != "headless" ||
+				workerSpec.Env["BP_CONTROL_PROTOCOL"] != "cdp" || workerSpec.Env["BP_CONTROL_ENDPOINT_FILE"] != "DevToolsActivePort" ||
+				workerSpec.Labels[EphemeralSessionLabel] != sessionID || workerSpec.Labels[BrowserIDLabel] != "" {
+				containerEngine.mu.Unlock()
+				t.Fatalf("ephemeral worker spec = %+v", workerSpec)
+			}
+			mountedRuntime := false
+			for _, mount := range workerSpec.Mounts {
+				if mount.Source == runtimeDir && mount.Target == "/run/bp-display" {
+					mountedRuntime = true
+				}
+			}
+			containerEngine.mu.Unlock()
+			if !mountedRuntime {
+				t.Fatalf("runtime directory was not mounted for the worker: %+v", workerSpec.Mounts)
+			}
+			reattached, err := backend.Reattach(context.Background())
+			if err != nil || len(reattached) != 0 {
+				t.Fatalf("ephemeral container was reattached: handles=%d error=%v", len(reattached), err)
+			}
+			if err := backend.CleanupEphemeral(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			containerEngine.mu.Lock()
+			defer containerEngine.mu.Unlock()
+			if len(containerEngine.processes) != 0 || len(containerEngine.networks) != 0 {
+				t.Fatalf("ephemeral resources remain: containers=%d networks=%v", len(containerEngine.processes), containerEngine.networks)
+			}
+		})
+	}
+}
+
 func TestDockerReattachDisplaySocketAndManagerRunningIDs(t *testing.T) {
 	root := t.TempDir()
 	store, err := sqlstore.OpenNodeStore(filepath.Join(root, "node"))
@@ -926,6 +994,7 @@ type testContainerEngine struct {
 	processes  map[string]*testContainer
 	workers    []ContainerSpec
 	containers []ContainerSpec
+	networks   map[string]bool
 }
 
 type memoryReportingEngine struct {
@@ -947,13 +1016,24 @@ type testContainer struct {
 	err  error
 }
 
-func (e *testContainerEngine) CreateNetwork(_ context.Context, _ string, internal bool) error {
+func (e *testContainerEngine) CreateNetwork(_ context.Context, name string, internal bool) error {
 	if !internal {
 		return errors.New("network must be internal")
 	}
+	e.mu.Lock()
+	if e.networks == nil {
+		e.networks = make(map[string]bool)
+	}
+	e.networks[name] = true
+	e.mu.Unlock()
 	return nil
 }
-func (*testContainerEngine) RemoveNetwork(context.Context, string) error { return nil }
+func (e *testContainerEngine) RemoveNetwork(_ context.Context, name string) error {
+	e.mu.Lock()
+	delete(e.networks, name)
+	e.mu.Unlock()
+	return nil
+}
 func (e *testContainerEngine) Run(_ context.Context, spec ContainerSpec) (string, error) {
 	e.mu.Lock()
 	e.next++
@@ -1013,15 +1093,42 @@ func (e *testContainerEngine) Wait(ctx context.Context, id string) error {
 }
 func (e *testContainerEngine) Remove(_ context.Context, id string) error {
 	e.mu.Lock()
+	container := e.processes[id]
 	delete(e.processes, id)
 	e.mu.Unlock()
+	if container == nil {
+		return nil
+	}
+	if err := container.cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		return err
+	}
+	container.once.Do(func() {
+		go func() {
+			container.err = container.cmd.Wait()
+			close(container.done)
+		}()
+	})
+	<-container.done
 	return nil
 }
-func (e *testContainerEngine) List(context.Context, string, string) ([]ContainerInfo, error) {
+func (e *testContainerEngine) List(_ context.Context, key, value string) ([]ContainerInfo, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var result []ContainerInfo
 	for _, container := range e.processes {
+		labelKey, labelValue := key, value
+		if key == "label" {
+			labelKey, labelValue, _ = strings.Cut(value, "=")
+			if labelValue == "" {
+				labelValue = container.info.Labels[labelKey]
+			}
+		}
+		if key != "" && container.info.Labels[labelKey] == "" {
+			continue
+		}
+		if labelValue != "" && container.info.Labels[labelKey] != labelValue {
+			continue
+		}
 		result = append(result, container.info)
 	}
 	return result, nil
@@ -1044,9 +1151,9 @@ func assertWorkerSpec(t *testing.T, e *testContainerEngine, id string) {
 		}
 		if len(spec.Mounts) != 3 || spec.Env["USER_DATA_DIR"] != "/profile/engine-data" ||
 			spec.Env["BP_PROFILE_DIR"] != "/profile" || spec.Env["BP_ENGINE_ROOT"] != "/engines" ||
-			spec.Env["DISPLAY_SOCKET"] != "/run/bp-display/view.sock" || spec.Env["BP_AUTOMATION_SOCKET"] != "/run/bp-display/automation.sock" ||
-			spec.Env["SELKIES_VIEW_SOCKET"] != "/run/bp-display/view.sock" ||
-			spec.Env["PULSE_SERVER"] != "unix:/run/bp-display/pulse.sock" {
+			spec.Env["DISPLAY_SOCKET"] != "/run/bp-display/display/view.sock" || spec.Env["BP_AUTOMATION_SOCKET"] != "/run/bp-display/display/automation.sock" ||
+			spec.Env["SELKIES_VIEW_SOCKET"] != "/run/bp-display/display/view.sock" ||
+			spec.Env["PULSE_SERVER"] != "unix:/run/bp-display/display/pulse.sock" {
 			t.Fatalf("worker environment or mounts = %#v", spec)
 		}
 		for _, value := range spec.Env {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,6 +17,8 @@ import (
 )
 
 const BrowserIDLabel = "io.bp.v3.browser_id"
+
+const EphemeralSessionLabel = "io.bp.v3.ephemeral_session"
 
 type Mount struct {
 	Source   string
@@ -144,16 +147,34 @@ func (b *DockerBackend) PullConfiguredImages(ctx context.Context) ([]string, err
 
 func (b *DockerBackend) Start(ctx context.Context, spec BackendStartSpec) (InstanceHandle, error) {
 	workerImage := b.config.WorkerImages[spec.DisplayDriver]
+	if spec.DisplayDriver == "headless" {
+		workerImage = b.config.WorkerImages["xvnc"]
+		if workerImage == "" {
+			workerImage = b.config.WorkerImages["selkies"]
+		}
+	}
 	if workerImage == "" {
 		return nil, fmt.Errorf("display driver %s is not configured on this node", spec.DisplayDriver)
 	}
+	displaySocket := "/run/bp-display/view.sock"
+	if spec.Display.SocketPath != "" {
+		relativeSocket, err := filepath.Rel(spec.RuntimeDir, spec.Display.SocketPath)
+		if err != nil || relativeSocket == ".." || strings.HasPrefix(relativeSocket, ".."+string(filepath.Separator)) {
+			return nil, fmt.Errorf("display socket %q is outside runtime directory", spec.Display.SocketPath)
+		}
+		displaySocket = path.Join("/run/bp-display", filepath.ToSlash(relativeSocket))
+	}
 	instanceName := "bp-v3-" + spec.BrowserID
+	labels := map[string]string{BrowserIDLabel: spec.BrowserID}
+	if spec.Ephemeral {
+		instanceName = "bp-v3-ephem-" + spec.BrowserID
+		labels = map[string]string{EphemeralSessionLabel: spec.BrowserID}
+	}
 	network := instanceName + "-net"
 	if err := b.config.ContainerEngine.CreateNetwork(ctx, network, true); err != nil {
 		return nil, err
 	}
 	removeNetwork := func() { _ = b.config.ContainerEngine.RemoveNetwork(context.Background(), network) }
-	labels := map[string]string{BrowserIDLabel: spec.BrowserID}
 	controlMount := Mount{Source: b.hostPath(spec.ControlDir), Target: "/run/bp-control"}
 	relayEnv := map[string]string{"BP_RELAY_LISTEN": "0.0.0.0:1080"}
 	if !spec.LeaseDeadline.IsZero() {
@@ -181,11 +202,21 @@ func (b *DockerBackend) Start(ctx context.Context, spec BackendStartSpec) (Insta
 	workerEnv["BP_ENGINE_ROOT"] = "/engines"
 	workerEnv["BP_OS_PERSONA"] = spec.OSPersona
 	workerEnv["DISPLAY"] = ":99"
-	workerEnv["DISPLAY_SOCKET"] = "/run/bp-display/view.sock"
-	workerEnv["BP_AUTOMATION_SOCKET"] = "/run/bp-display/automation.sock"
-	workerEnv["SELKIES_VIEW_SOCKET"] = "/run/bp-display/view.sock"
-	workerEnv["PULSE_SERVER"] = "unix:/run/bp-display/pulse.sock"
 	workerEnv["BP_DISPLAY_ARGS"] = string(displayArgs)
+	workerEnv["DISPLAY_SOCKET"] = displaySocket
+	workerEnv["BP_AUTOMATION_SOCKET"] = path.Join(path.Dir(displaySocket), "automation.sock")
+	workerEnv["SELKIES_VIEW_SOCKET"] = displaySocket
+	workerEnv["PULSE_SERVER"] = "unix:" + path.Join(path.Dir(displaySocket), "pulse.sock")
+	if spec.DisplayDriver == "headless" {
+		workerEnv["BP_DISPLAY_DRIVER"] = "headless"
+	}
+	if spec.Launch.ControlProtocol != "" {
+		workerEnv["BP_CONTROL_PROTOCOL"] = spec.Launch.ControlProtocol
+		workerEnv["BP_CONTROL_SOCKET"] = path.Join("/run/bp-display", ControlSocketName)
+	}
+	if spec.Launch.ControlEndpointFile != "" {
+		workerEnv["BP_CONTROL_ENDPOINT_FILE"] = spec.Launch.ControlEndpointFile
+	}
 	engineRoot := b.hostPath(spec.EngineRoot)
 	workerSpec := ContainerSpec{
 		Name: instanceName, Image: workerImage, User: containerUser(),
@@ -193,7 +224,7 @@ func (b *DockerBackend) Start(ctx context.Context, spec BackendStartSpec) (Insta
 		Env:     workerEnv, Labels: labels, Network: network,
 		Mounts: []Mount{
 			{Source: b.hostPath(spec.ProfileDir), Target: "/profile"},
-			{Source: b.hostPath(filepath.Dir(spec.Display.SocketPath)), Target: "/run/bp-display"},
+			{Source: b.hostPath(spec.RuntimeDir), Target: "/run/bp-display"},
 			{Source: engineRoot, Target: "/engines", ReadOnly: true},
 		},
 		Privileged: false, CapDrop: []string{"NET_ADMIN", "NET_RAW"}, NoNewPrivileges: true,
@@ -252,6 +283,29 @@ func (b *DockerBackend) Start(ctx context.Context, spec BackendStartSpec) (Insta
 	handle := newDockerHandle(spec, b.config.ContainerEngine, workerID, relayID, network)
 	go handle.wait()
 	return handle, nil
+}
+
+func (b *DockerBackend) CleanupEphemeral(ctx context.Context) error {
+	containers, err := b.config.ContainerEngine.List(ctx, EphemeralSessionLabel, "")
+	if err != nil {
+		return err
+	}
+	var cleanupErr error
+	networks := make(map[string]bool)
+	for _, container := range containers {
+		if err := b.config.ContainerEngine.Remove(ctx, container.ID); err != nil {
+			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("remove ephemeral container %s: %w", container.ID, err))
+		}
+		if sessionID := container.Labels[EphemeralSessionLabel]; sessionID != "" {
+			networks["bp-v3-ephem-"+sessionID+"-net"] = true
+		}
+	}
+	for network := range networks {
+		if err := b.config.ContainerEngine.RemoveNetwork(ctx, network); err != nil {
+			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("remove ephemeral network %s: %w", network, err))
+		}
+	}
+	return cleanupErr
 }
 
 func containerUser() string {

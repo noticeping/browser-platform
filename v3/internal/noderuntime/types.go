@@ -73,6 +73,7 @@ type BackendStartSpec struct {
 	Display       DisplayPlan
 	Launch        engines.LaunchSpec
 	EngineDisplay fptemplates.DisplayTemplate
+	Ephemeral     bool
 }
 
 type UnlockMaterial struct {

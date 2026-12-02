@@ -240,6 +240,24 @@ func TestDockerEngineUnixSocketMethods(t *testing.T) {
 	if err != nil || len(containers) != 1 || containers[0].Name != "browser-one" || containers[0].ID != "listed-id" {
 		t.Fatalf("container list = %#v, %v", containers, err)
 	}
+	if _, err := engine.List(ctx, EphemeralSessionLabel, ""); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	var ephemeralFilter map[string][]string
+	for _, record := range records {
+		if record.Method != http.MethodGet || record.Path != dockerAPIPrefix+"/containers/json" {
+			continue
+		}
+		if err := json.Unmarshal([]byte(record.Query.Get("filters")), &ephemeralFilter); err != nil {
+			mu.Unlock()
+			t.Fatal(err)
+		}
+	}
+	mu.Unlock()
+	if len(ephemeralFilter["label"]) != 1 || ephemeralFilter["label"][0] != EphemeralSessionLabel {
+		t.Fatalf("ephemeral label filter = %#v", ephemeralFilter)
+	}
 	if _, err := engine.Run(ctx, ContainerSpec{Name: "start-failure", Image: "worker", Network: "private-net"}); err == nil || !strings.Contains(err.Error(), "start failed") {
 		t.Fatalf("start failure = %v", err)
 	}

@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -37,6 +40,91 @@ func TestParseWorkerConfigAndResolvePaths(t *testing.T) {
 	config, err = parseWorkerConfig([]string{"chromix/chrome"}, func(key string) string { return values[key] })
 	if err != nil || config.AutomationSocket != "/run/custom-automation.sock" {
 		t.Fatalf("configured automation socket = %q, %v", config.AutomationSocket, err)
+	}
+	values["BP_DISPLAY_DRIVER"] = "headless"
+	values["BP_CONTROL_PROTOCOL"] = "cdp"
+	values["BP_CONTROL_ENDPOINT_FILE"] = "DevToolsActivePort"
+	delete(values, "BP_DISPLAY_LAUNCHER")
+	config, err = parseWorkerConfig([]string{"chromix/chrome"}, func(key string) string { return values[key] })
+	if err != nil || config.DisplayDriver != "headless" || config.ControlProtocol != "cdp" {
+		t.Fatalf("headless worker config = %+v, %v", config, err)
+	}
+}
+
+func TestHeadlessWorkerControlBridgeRoundTripAndShutdown(t *testing.T) {
+	root := shortWorkerTempDir(t)
+	profileDir := filepath.Join(root, "profile")
+	if err := os.MkdirAll(profileDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	echoListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer echoListener.Close()
+	go func() {
+		for {
+			connection, acceptErr := echoListener.Accept()
+			if acceptErr != nil {
+				return
+			}
+			go func() {
+				defer connection.Close()
+				_, _ = io.Copy(connection, connection)
+			}()
+		}
+	}()
+	address, ok := echoListener.Addr().(*net.TCPAddr)
+	if !ok {
+		t.Fatalf("echo listener address = %T", echoListener.Addr())
+	}
+	t.Setenv("BP_TEST_CDP_PORT", strconv.Itoa(address.Port))
+	t.Setenv("FONTCONFIG_FILE", "/etc/fonts/fonts.conf")
+	enginePath := filepath.Join(root, "browser.sh")
+	writeExecutable(t, enginePath, "#!/bin/sh\nprintf '%s\\n/devtools/browser/echo-test\\n' \"$BP_TEST_CDP_PORT\" > \"$BP_PROFILE_DIR/DevToolsActivePort\"\ntrap 'exit 0' INT TERM\nwhile :; do sleep 0.02; done\n")
+	controlSocket := filepath.Join(root, "display", noderuntime.ControlSocketName)
+	config := workerConfig{
+		EnginePath: enginePath, DisplayDriver: "headless", DisplaySocket: filepath.Join(root, "display", "view.sock"),
+		ProfileDir: profileDir, EngineRoot: root, ControlProtocol: "cdp", ControlEndpointFile: "DevToolsActivePort",
+	}
+	signals := make(chan os.Signal, 1)
+	done := make(chan error, 1)
+	go func() { done <- runWorker(config, signals) }()
+	waitFile(t, controlSocket)
+	info, err := os.Stat(controlSocket)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("control socket mode = %v, %v", info, err)
+	}
+	connection, err := net.Dial("unix", controlSocket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	if err := connection.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	message := []byte("bridge-round-trip")
+	if _, err := connection.Write(message); err != nil {
+		t.Fatal(err)
+	}
+	response := make([]byte, len(message))
+	if _, err := io.ReadFull(connection, response); err != nil || string(response) != string(message) {
+		t.Fatalf("control bridge response = %q, %v", response, err)
+	}
+	signals <- os.Interrupt
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("headless worker did not stop after the signal")
+	}
+	if _, err := os.Stat(controlSocket); !os.IsNotExist(err) {
+		t.Fatalf("control socket remains after worker shutdown: %v", err)
+	}
+	if _, err := os.Stat(config.AutomationSocket); !os.IsNotExist(err) {
+		t.Fatalf("headless worker started the automation server: %v", err)
 	}
 }
 

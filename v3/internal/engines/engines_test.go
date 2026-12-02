@@ -2,6 +2,7 @@ package engines
 
 import (
 	"encoding/json"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -52,6 +53,9 @@ func TestChromixLaunchSpec(t *testing.T) {
 			t.Errorf("missing Chromix argument %q", arg)
 		}
 	}
+	if !reflect.DeepEqual(spec.Args, wantArgs) || spec.ControlProtocol != "" || spec.ControlEndpointFile != "" {
+		t.Fatalf("default Chromix launch changed: args=%v control=%q endpoint=%q", spec.Args, spec.ControlProtocol, spec.ControlEndpointFile)
+	}
 	if count(spec.Args, "--force-device-scale-factor=1") != 1 {
 		t.Fatalf("scale-factor flag count = %d", count(spec.Args, "--force-device-scale-factor=1"))
 	}
@@ -62,6 +66,26 @@ func TestChromixLaunchSpec(t *testing.T) {
 	}
 	if spec.GracefulStop != GracefulStopX11WMDelete {
 		t.Fatalf("Chromix graceful stop = %q", spec.GracefulStop)
+	}
+	headlessSpec, err := (ChromixPlugin{}).BuildLaunchSpec(LaunchInput{
+		Seed: persona.FingerprintSeed, Persona: persona, Region: region, Display: display,
+		ProxyAddr: "127.0.0.1:1080", UserDataDir: "/tmp/profile", Headless: true, ControlProtocol: "cdp",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(headlessSpec.Args, "--headless=new") || !contains(headlessSpec.Args, "--disable-gpu") ||
+		contains(headlessSpec.Args, "--ozone-platform=x11") ||
+		!contains(headlessSpec.Args, "--remote-debugging-port=0") ||
+		!contains(headlessSpec.Args, "--remote-debugging-address=127.0.0.1") ||
+		headlessSpec.GracefulStop != GracefulStopProcessSignal || headlessSpec.ControlProtocol != "cdp" ||
+		headlessSpec.ControlEndpointFile != "DevToolsActivePort" {
+		t.Fatalf("headless CDP launch spec = %+v", headlessSpec)
+	}
+	if _, err := (ChromixPlugin{}).BuildLaunchSpec(LaunchInput{
+		Seed: 1, Region: region, Display: display, ProxyAddr: "127.0.0.1:1080", UserDataDir: "/tmp/profile", ControlProtocol: "webdriver",
+	}); err == nil {
+		t.Fatal("unsupported control protocol was accepted")
 	}
 	if _, err := (ChromixPlugin{}).BuildLaunchSpec(LaunchInput{Region: region, Display: display, ProxyAddr: "127.0.0.1:1080", UserDataDir: "/tmp/profile"}); err == nil {
 		t.Fatal("zero Chromix seed was accepted")
@@ -161,6 +185,22 @@ func TestCamoufoxLaunchSpec(t *testing.T) {
 	}
 	if fallbackConfig.NavigatorHardwareConcurrency != uint32(fptemplates.DeriveChromixHardware(1).HWConcurrency) || fallbackConfig.NavigatorPlatform != "Linux x86_64" {
 		t.Fatalf("default Camoufox hardware or OS = %+v", fallbackConfig)
+	}
+}
+
+func TestCamoufoxRejectsHeadlessAndControlProtocol(t *testing.T) {
+	input := LaunchInput{
+		Region: fptemplates.BuiltinRegions()[0], Display: fptemplates.BuiltinDisplays()[1],
+		ProxyAddr: "127.0.0.1:1080", UserDataDir: "/tmp/profile",
+	}
+	input.Headless = true
+	if _, err := (CamoufoxPlugin{}).BuildLaunchSpec(input); err == nil {
+		t.Fatal("Camoufox accepted headless launch")
+	}
+	input.Headless = false
+	input.ControlProtocol = "cdp"
+	if _, err := (CamoufoxPlugin{}).BuildLaunchSpec(input); err == nil {
+		t.Fatal("Camoufox accepted a control protocol")
 	}
 }
 

@@ -13,6 +13,25 @@ type SelkiesDriver struct{}
 
 type XvncDriver struct{}
 
+type HeadlessDriver struct{}
+
+func (HeadlessDriver) Name() string { return "headless" }
+
+func (HeadlessDriver) Capabilities() DisplayCapabilities { return DisplayCapabilities{} }
+
+func (HeadlessDriver) Prepare(spec DisplaySpec) (DisplayPlan, error) {
+	if spec.RuntimeDir == "" {
+		return DisplayPlan{}, errors.New("headless display requires a runtime directory")
+	}
+	if err := os.MkdirAll(spec.RuntimeDir, 0o700); err != nil {
+		return DisplayPlan{}, err
+	}
+	if err := os.Chmod(spec.RuntimeDir, 0o700); err != nil {
+		return DisplayPlan{}, err
+	}
+	return DisplayPlan{Name: "headless"}, nil
+}
+
 func (SelkiesDriver) Name() string { return "selkies" }
 
 func (SelkiesDriver) Capabilities() DisplayCapabilities {

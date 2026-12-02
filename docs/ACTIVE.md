@@ -1,14 +1,18 @@
-# 当前活跃任务：待命（无进行中需求）
+# 当前活跃任务：自动化临时会话解耦落地（v3 终稿）
 
-- **目标与分支**：暂无进行中需求（当前基线位于 `main`，自建受管节点直连权威 DNS、单节点限权 mTLS DNS-01 可选内置自动 HTTPS、中心全量零信任加密热备与 `bp-center restore`、三源浏览器恢复、真实版本号注入与分层在线自更新、线上排障可读性增强、Debian/Ubuntu 零 Root 纯用户态 `sysroot` 节点安装、`/nodes` 轻量联动四态引擎版本检查、隔离灾备冷恢复实测、`center/pages.go` 按域拆解与无头执行节点收敛均已落地并通过全量 CI 与实测验收）。
-- **环境安全边界**：所有新任务单测与隔离实测继续使用独立临时目录与回环端口，未经用户明确指令不触碰 `/srv/browser-platform*` 生产目录，保留 `agent-development-workflow-templates/` 原样不动，公开记录零凭据。
+- **目标与分支**：在 `main` 上严格按评审定稿的 v3 方案实施「5 轴正交解耦临时自动化会话（`Chromix + CDP`，`xvnc` + `headless`，`native` + `docker` Tier 1 DooD）」，做到主力养号资产零污染、节点现存默认配额 `0` 显式开启、先杀后删无孤儿进程/容器、对外契约协议无关、内部实现扁平无空壳注册表。
+- **环境安全边界**：全部单测与真实 `Chromix + puppeteer-core` 并发 E2E 仅使用独立临时目录与回环端口，绝不触碰 `/srv/browser-platform*` 生产目录与生产 R2，不改动工作区外的 `parallel-registrar` 仓库，保留 `agent-development-workflow-templates/` 原样不动，公开记录零凭据。
 
 ## 切片进度表
 
 | 切片 | 范围 | 负责人 | 状态 | 验证命令 |
 | :--- | :--- | :--- | :--- | :--- |
-| — | 待确认新需求 | — | `IDLE` | `./scripts/ci-check.sh` |
+| S1 | `engines`、`noderuntime/{display,control_endpoint,proc_*,launch,native,docker}`、`cmd/bp-worker` | Codex + Leader 审查 | `DONE` | `GOOS=linux GOARCH=amd64 go vet ./...`<br>`GOOS=darwin GOARCH=arm64 go vet ./...`<br>`GOOS=windows GOARCH=amd64 go vet ./...`<br>`CGO_ENABLED=0 go test -count=1 ./internal/engines ./internal/noderuntime ./cmd/bp-worker` |
+| S2 | `noderuntime/sessions.go`、`nodeweb/{sessions,center_control,center_sync,server}` | Codex + Leader 审查 | `PENDING` | `go test ./internal/noderuntime ./internal/nodeweb` |
+| S3 | `sqlstore`、`center/{sessions,scheduler,server,heartbeat,pages_tokens,pages_nodes}` | Codex + Leader 审查 | `PENDING` | `go test ./internal/sqlstore ./internal/center` |
+| S4 | 极简 UI（`/tokens` 权限位、节点 `max_ephemeral_sessions`、`/` 活跃会话状态条） | Leader | `PENDING` | `go test ./internal/center ./internal/uikit` |
+| S5 | 真实 `Chromix + puppeteer-core` 并发 E2E + 常青文档 + 架构笔记 + 全量 CI + 精准提交 | Leader | `PENDING` | E2E + `./scripts/ci-check.sh && npm run verify-notes` |
 
 ## 当前检查点与资源处置
 
-- 无未收口任务，无临时测试容器、临时 QA 镜像、临时浏览器实例或构建缓存残留。
+- S1 已完成，三端 `go vet`、目标包单测及 `gofmt -l` 检查通过。真实 Docker daemon 隔离实测验证临时容器与网络清理，临时镜像、容器、网络、测试目录及 Go 缓存/GOPATH 均已清理。笔记 tree、format、archive 三项校验通过，使用临时 Node 22.18 执行，S2 待开始。

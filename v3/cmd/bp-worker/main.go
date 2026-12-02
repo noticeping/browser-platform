@@ -1,15 +1,20 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -32,16 +37,20 @@ func main() {
 }
 
 type workerConfig struct {
-	EnginePath       string
-	BrowserArgs      []string
-	DisplayLaunch    string
-	DisplayArgs      []string
-	Display          string
-	DisplaySocket    string
-	AutomationSocket string
-	EngineRoot       string
-	ProfileDir       string
-	OSPersona        string
+	EnginePath          string
+	BrowserArgs         []string
+	DisplayLaunch       string
+	DisplayArgs         []string
+	Display             string
+	DisplaySocket       string
+	AutomationSocket    string
+	EngineRoot          string
+	ProfileDir          string
+	OSPersona           string
+	DisplayDriver       string
+	ControlProtocol     string
+	ControlEndpointFile string
+	ControlSocket       string
 }
 
 func parseWorkerConfig(arguments []string, lookup func(string) string) (workerConfig, error) {
@@ -56,6 +65,7 @@ func parseWorkerConfig(arguments []string, lookup func(string) string) (workerCo
 	}
 	displaySocket := defaultValue(lookup("DISPLAY_SOCKET"), "/run/bp-display/view.sock")
 	automationSocket := defaultValue(lookup("BP_AUTOMATION_SOCKET"), filepath.Join(filepath.Dir(displaySocket), "automation.sock"))
+	controlSocket := defaultValue(lookup("BP_CONTROL_SOCKET"), filepath.Join(filepath.Dir(displaySocket), noderuntime.ControlSocketName))
 	config := workerConfig{
 		EnginePath:  filepath.Join(defaultValue(lookup("BP_ENGINE_ROOT"), "/engines"), filepath.Clean(arguments[0])),
 		BrowserArgs: append([]string(nil), arguments[1:]...), DisplayLaunch: lookup("BP_DISPLAY_LAUNCHER"),
@@ -63,8 +73,16 @@ func parseWorkerConfig(arguments []string, lookup func(string) string) (workerCo
 		DisplaySocket: displaySocket, AutomationSocket: automationSocket,
 		EngineRoot: defaultValue(lookup("BP_ENGINE_ROOT"), "/engines"),
 		ProfileDir: defaultValue(lookup("BP_PROFILE_DIR"), "/profile"), OSPersona: lookup("BP_OS_PERSONA"),
+		DisplayDriver: lookup("BP_DISPLAY_DRIVER"), ControlProtocol: lookup("BP_CONTROL_PROTOCOL"),
+		ControlEndpointFile: lookup("BP_CONTROL_ENDPOINT_FILE"), ControlSocket: controlSocket,
 	}
-	if config.DisplayLaunch == "" {
+	if config.ControlProtocol != "" && config.ControlProtocol != "cdp" {
+		return workerConfig{}, fmt.Errorf("unsupported control protocol %q", config.ControlProtocol)
+	}
+	if config.ControlProtocol == "cdp" && config.ControlEndpointFile == "" {
+		return workerConfig{}, errors.New("BP_CONTROL_ENDPOINT_FILE is required for CDP control")
+	}
+	if config.DisplayDriver != "headless" && config.DisplayLaunch == "" {
 		return workerConfig{}, errors.New("BP_DISPLAY_LAUNCHER is required")
 	}
 	return config, nil
@@ -82,6 +100,12 @@ func runWorker(config workerConfig, signals <-chan os.Signal) error {
 	if config.AutomationSocket == "" {
 		config.AutomationSocket = filepath.Join(displayDir, "automation.sock")
 	}
+	if config.ControlSocket == "" {
+		config.ControlSocket = filepath.Join(displayDir, noderuntime.ControlSocketName)
+	}
+	if err := os.MkdirAll(filepath.Dir(config.ControlSocket), 0o700); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(displayDir, 0o700); err != nil {
 		return err
 	}
@@ -94,27 +118,33 @@ func runWorker(config workerConfig, signals <-chan os.Signal) error {
 	workerEnv["BP_PROFILE_DIR"] = config.ProfileDir
 	workerEnv["BP_ENGINE_ROOT"] = config.EngineRoot
 	workerEnv["BP_OS_PERSONA"] = config.OSPersona
-	displayCommand := exec.Command(config.DisplayLaunch, config.DisplayArgs...)
-	displayCommand.Env = environmentSlice(workerEnv)
-	displayCommand.Stdout = os.Stderr
-	displayCommand.Stderr = os.Stderr
-	if err := displayCommand.Start(); err != nil {
-		return err
+	var displayCommand *exec.Cmd
+	var displayDone chan error
+	if config.DisplayDriver != "headless" {
+		displayCommand = exec.Command(config.DisplayLaunch, config.DisplayArgs...)
+		displayCommand.Env = environmentSlice(workerEnv)
+		displayCommand.Stdout = os.Stderr
+		displayCommand.Stderr = os.Stderr
+		if err := displayCommand.Start(); err != nil {
+			return err
+		}
+		displayDone = make(chan error, 1)
+		go func() { displayDone <- displayCommand.Wait() }()
+		if err := waitForDisplaySocket(config.DisplaySocket, displayCommand, displayDone); err != nil {
+			return err
+		}
+		automationServer, err := noderuntime.NewAutomationServer(config.AutomationSocket, noderuntime.NewX11Target(config.Display), filepath.Join(displayDir, "fp5-probe.sock"))
+		if err != nil {
+			stopProcess(displayCommand, displayDone)
+			return err
+		}
+		defer automationServer.Close()
 	}
-	displayDone := make(chan error, 1)
-	go func() { displayDone <- displayCommand.Wait() }()
-	if err := waitForDisplaySocket(config.DisplaySocket, displayCommand, displayDone); err != nil {
-		return err
-	}
-	automationServer, err := noderuntime.NewAutomationServer(config.AutomationSocket, noderuntime.NewX11Target(config.Display), filepath.Join(displayDir, "fp5-probe.sock"))
-	if err != nil {
-		stopProcess(displayCommand, displayDone)
-		return err
-	}
-	defer automationServer.Close()
 	if workerEnv["FONTCONFIG_FILE"] == "" {
 		if err := noderuntime.ConfigureBundledFontconfig(config.EnginePath, displayDir, config.OSPersona, workerEnv); err != nil {
-			stopProcess(displayCommand, displayDone)
+			if displayCommand != nil {
+				stopProcess(displayCommand, displayDone)
+			}
 			return err
 		}
 	}
@@ -124,26 +154,172 @@ func runWorker(config workerConfig, signals <-chan os.Signal) error {
 	browserCommand.Stdout = os.Stderr
 	browserCommand.Stderr = os.Stderr
 	if err := browserCommand.Start(); err != nil {
-		stopProcess(displayCommand, displayDone)
+		if displayCommand != nil {
+			stopProcess(displayCommand, displayDone)
+		}
 		return err
 	}
 	browserDone := make(chan error, 1)
 	go func() { browserDone <- browserCommand.Wait() }()
-	select {
-	case browserErr := <-browserDone:
-		stopProcess(displayCommand, displayDone)
-		return browserErr
-	case displayErr := <-displayDone:
-		stopProcessWithSignal(browserCommand, browserDone, syscall.SIGTERM, 5*time.Second)
-		if displayErr == nil {
-			return errors.New("display driver exited")
-		}
-		return fmt.Errorf("display driver exited: %w", displayErr)
-	case sig := <-signals:
-		browserErr := stopProcessWithSignal(browserCommand, browserDone, sig, 8*time.Second)
-		stopProcess(displayCommand, displayDone)
-		return browserErr
+	bridgeContext, cancelBridge := context.WithCancel(context.Background())
+	defer cancelBridge()
+	type bridgeResult struct {
+		stop func()
+		err  error
 	}
+	var bridgeResults chan bridgeResult
+	var bridgeDone func()
+	if config.ControlProtocol == "cdp" {
+		bridgeResults = make(chan bridgeResult, 1)
+		go func() {
+			stop, err := startControlBridge(bridgeContext, config.ProfileDir, config.ControlEndpointFile, config.ControlSocket)
+			bridgeResults <- bridgeResult{stop: stop, err: err}
+		}()
+	}
+	stopBridge := func() {
+		cancelBridge()
+		if bridgeDone != nil {
+			bridgeDone()
+			bridgeDone = nil
+		}
+		if bridgeResults != nil {
+			result := <-bridgeResults
+			bridgeResults = nil
+			if result.stop != nil {
+				result.stop()
+			}
+		}
+	}
+	for {
+		select {
+		case browserErr := <-browserDone:
+			stopBridge()
+			if displayCommand != nil {
+				stopProcess(displayCommand, displayDone)
+			}
+			return browserErr
+		case displayErr := <-displayDone:
+			stopProcessWithSignal(browserCommand, browserDone, syscall.SIGTERM, 5*time.Second)
+			stopBridge()
+			if displayErr == nil {
+				return errors.New("display driver exited")
+			}
+			return fmt.Errorf("display driver exited: %w", displayErr)
+		case sig := <-signals:
+			browserErr := stopProcessWithSignal(browserCommand, browserDone, sig, 8*time.Second)
+			stopBridge()
+			if displayCommand != nil {
+				stopProcess(displayCommand, displayDone)
+			}
+			return browserErr
+		case result := <-bridgeResults:
+			bridgeResults = nil
+			if result.err != nil {
+				stopProcessWithSignal(browserCommand, browserDone, syscall.SIGTERM, 5*time.Second)
+				if displayCommand != nil {
+					stopProcess(displayCommand, displayDone)
+				}
+				cancelBridge()
+				return result.err
+			}
+			bridgeDone = result.stop
+		}
+	}
+}
+
+func startControlBridge(ctx context.Context, profileDir, endpointFile, socketPath string) (func(), error) {
+	activePortPath := filepath.Join(profileDir, endpointFile)
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	var endpoint noderuntime.ControlEndpoint
+	for {
+		data, err := os.ReadFile(activePortPath)
+		if err == nil {
+			endpoint, err = noderuntime.ParseDevToolsActivePort(data)
+			if err != nil {
+				return nil, err
+			}
+			break
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-ticker.C:
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(socketPath), 0o700); err != nil {
+		return nil, err
+	}
+	if err := os.Remove(socketPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	listener, err := net.Listen("unix", socketPath)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(socketPath, 0o600); err != nil {
+		listener.Close()
+		os.Remove(socketPath)
+		return nil, err
+	}
+	done := make(chan struct{})
+	stopOnCancel := context.AfterFunc(ctx, func() { listener.Close() })
+	go func() {
+		defer close(done)
+		defer os.Remove(socketPath)
+		var connections sync.WaitGroup
+		for {
+			client, err := listener.Accept()
+			if err != nil {
+				break
+			}
+			connections.Add(1)
+			go func(client net.Conn) {
+				defer connections.Done()
+				bridgeControlConnection(ctx, client, endpoint)
+			}(client)
+		}
+		connections.Wait()
+	}()
+	var stopOnce sync.Once
+	return func() {
+		stopOnce.Do(func() {
+			stopOnCancel()
+			listener.Close()
+			<-done
+		})
+	}, nil
+}
+
+func bridgeControlConnection(ctx context.Context, client net.Conn, endpoint noderuntime.ControlEndpoint) {
+	defer client.Close()
+	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(endpoint.Port))
+	server, err := net.Dial("tcp", address)
+	if err != nil {
+		return
+	}
+	defer server.Close()
+	stopOnCancel := context.AfterFunc(ctx, func() {
+		client.Close()
+		server.Close()
+	})
+	defer stopOnCancel()
+	copyDone := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(server, client)
+		if tcpConn, ok := server.(*net.TCPConn); ok {
+			_ = tcpConn.CloseWrite()
+		}
+		close(copyDone)
+	}()
+	_, _ = io.Copy(client, server)
+	if unixConn, ok := client.(*net.UnixConn); ok {
+		_ = unixConn.CloseWrite()
+	}
+	<-copyDone
 }
 
 func waitForDisplaySocket(path string, command *exec.Cmd, done <-chan error) error {

@@ -321,51 +321,24 @@ func (m *Manager) Start(ctx context.Context, browserID string, unlock UnlockMate
 	if driver == nil {
 		return rollbackResources(fmt.Errorf("unsupported display driver %q", browser.Config.DisplayDriver))
 	}
-	displayPlan, err := driver.Prepare(DisplaySpec{RuntimeDir: filepath.Join(runtimeDir, "display"), Mode: launchConfig.Display.Mode, Width: launchConfig.Display.Width, Height: launchConfig.Display.Height})
+	displayPlan, err := prepareDisplayPlanWithDrivers(browser.Config.DisplayDriver, filepath.Join(runtimeDir, "display"), launchConfig.Display, false, m.config.Displays)
 	if err != nil {
 		return rollbackResources(err)
 	}
-	proxyAddr := "profile-relay:1080"
-	if m.config.Backend.IsolationTier() == 2 {
-		proxy, err := m.readProxy(browser.Config.ProxyCipher)
+	isolationTier := m.config.Backend.IsolationTier()
+	proxy := proxyConfig{Mode: localrelay.ModeDirect}
+	if isolationTier == 1 || isolationTier == 2 {
+		proxy, err = m.readProxy(browser.Config.ProxyCipher)
 		if err != nil {
-			return rollbackResources(err)
-		}
-		relayConfig, err := localrelay.New(localrelay.Config{
-			ListenAddr: "127.0.0.1:0", Mode: proxy.Mode, UpstreamAddr: proxy.UpstreamAddr,
-			Username: proxy.Username, Password: proxy.Password, UsernameSuffixMode: proxy.UsernameSuffixMode, CAPEM: proxy.CAPEM,
-		})
-		if err != nil {
-			return rollbackResources(err)
-		}
-		relay = relayConfig
-		relay.SetRound(resin.Sequence, true, resin.RoundID, resin.AccountKey)
-		if browser.Config.LeasePolicy == "strict_lease" {
-			if err := relay.EnableStrictLease(m.config.LeaseTTL); err != nil {
-				return rollbackResources(err)
-			}
-		}
-		if err := relay.Start(); err != nil {
-			return rollbackResources(fmt.Errorf("upstream probe failed: %w", err))
-		}
-		proxyAddr = relay.Addr().String()
-	}
-	if m.config.Backend.IsolationTier() == 1 {
-		proxy, err := m.readProxy(browser.Config.ProxyCipher)
-		if err != nil {
-			return rollbackResources(err)
-		}
-		encoded, err := json.Marshal(localrelay.Config{
-			ListenAddr: "0.0.0.0:1080", Mode: proxy.Mode, UpstreamAddr: proxy.UpstreamAddr,
-			Username: proxy.Username, Password: proxy.Password, UsernameSuffixMode: proxy.UsernameSuffixMode, CAPEM: proxy.CAPEM,
-		})
-		if err != nil {
-			return rollbackResources(err)
-		}
-		if err := os.WriteFile(relayConfigPath, encoded, 0o600); err != nil {
 			return rollbackResources(err)
 		}
 	}
+	strictLease := browser.Config.LeasePolicy == "strict_lease"
+	proxyAddr, preparedRelay, err := prepareSessionRelay(proxy, isolationTier, relayConfigPath, resin, strictLease, m.config.LeaseTTL)
+	if err != nil {
+		return rollbackResources(err)
+	}
+	relay = preparedRelay
 	persona := launchConfig.Persona
 	if policy.SessionMode == "account_round" {
 		persona = fptemplates.DeriveRoundPersona(browserID, browser.Config.Engine, resin.RoundID, resin.AccountKey)
@@ -404,7 +377,6 @@ func (m *Manager) Start(ctx context.Context, browserID string, unlock UnlockMate
 		return rollbackResources(err)
 	}
 	launch.Env = mergeEnv(displayPlan.Env, launch.Env)
-	strictLease := browser.Config.LeasePolicy == "strict_lease"
 	leaseDeadline := time.Time{}
 	if strictLease {
 		leaseDeadline = time.Now().Add(m.config.LeaseTTL)

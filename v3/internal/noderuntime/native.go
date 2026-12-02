@@ -92,8 +92,8 @@ func occupiedAbstractX11Displays(procNetUnix string) map[int]bool {
 }
 
 func NewNativeBackend(config NativeBackendConfig) (*NativeBackend, error) {
-	if config.EngineRoot == "" || (config.SelkiesCommand.Executable == "" && config.XvncCommand.Executable == "") {
-		return nil, errors.New("native backend requires an engine root and at least one display launcher")
+	if config.EngineRoot == "" {
+		return nil, errors.New("native backend requires an engine root")
 	}
 	return &NativeBackend{config: config}, nil
 }
@@ -124,75 +124,101 @@ func (b *NativeBackend) Start(ctx context.Context, spec BackendStartSpec) (Insta
 		engineRoot = b.config.EngineRoot
 	}
 	enginePath := filepath.Join(engineRoot, filepath.Clean(spec.Launch.ExecutableRel))
-	commandConfig := b.config.XvncCommand
-	if spec.DisplayDriver == "selkies" {
-		commandConfig = b.config.SelkiesCommand
-	}
-	if spec.DisplayDriver != "xvnc" && spec.DisplayDriver != "selkies" {
-		return nil, fmt.Errorf("display driver %s is not configured on this node", spec.DisplayDriver)
-	}
-	if commandConfig.Executable == "" {
-		return nil, fmt.Errorf("display driver %s is not configured on this node", spec.DisplayDriver)
-	}
-	displayCommand := exec.Command(commandConfig.Executable, append(append([]string(nil), commandConfig.Args...), spec.Display.Args...)...)
-	displayEnv := mergeEnv(processEnv(), commandConfig.Env, spec.Display.Env)
-	displayEnv["DISPLAY_SOCKET"] = spec.Display.SocketPath
 	launchEnv := mergeEnv(processEnv(), spec.Display.Env, spec.Launch.Env)
-	if spec.Display.Env["DISPLAY"] == "" {
-		display := allocDisplayNumber()
-		displayEnv["DISPLAY"] = display
-		launchEnv["DISPLAY"] = display
-	}
-	displayCommand.Env = envSlice(displayEnv)
+	displayEnv := make(map[string]string)
+	var displayCommand *exec.Cmd
+	var displayWait chan error
 	var displayLog *osutil.RotatingFileWriter
-	if spec.Display.SocketPath != "" {
-		displayDir := filepath.Dir(spec.Display.SocketPath)
-		if err := os.MkdirAll(displayDir, 0o700); err != nil {
+	stopDisplay := func() {
+		if displayCommand == nil || displayCommand.Process == nil {
+			return
+		}
+		if spec.Ephemeral {
+			_ = terminateProcessGroup(processGroupID(displayCommand), time.Second)
+			return
+		}
+		_ = displayCommand.Process.Signal(os.Interrupt)
+	}
+	if spec.DisplayDriver == "headless" {
+		if err := os.MkdirAll(spec.RuntimeDir, 0o700); err != nil {
 			return nil, err
 		}
-		logFile, err := osutil.NewRotatingFileWriter(filepath.Join(displayDir, "display.log"), 2<<20)
-		if err != nil {
+		if err := os.Chmod(spec.RuntimeDir, 0o700); err != nil {
 			return nil, err
 		}
-		displayLog = logFile
-		displayCommand.Stderr = displayLog
 	}
-	if err := displayCommand.Start(); err != nil {
-		if displayLog != nil {
-			displayLog.Close()
+	if spec.DisplayDriver != "headless" {
+		commandConfig := b.config.XvncCommand
+		if spec.DisplayDriver == "selkies" {
+			commandConfig = b.config.SelkiesCommand
 		}
-		return nil, err
-	}
-	displayWait := make(chan error, 1)
-	go func() {
-		waitErr := displayCommand.Wait()
-		if displayLog != nil {
-			_ = displayLog.Close()
+		if spec.DisplayDriver != "xvnc" && spec.DisplayDriver != "selkies" {
+			return nil, fmt.Errorf("display driver %s is not configured on this node", spec.DisplayDriver)
 		}
-		displayWait <- waitErr
-	}()
-	if os.Getenv("BP_WAIT_DISPLAY_SOCKET") == "1" && spec.Display.SocketPath != "" {
-		timer := time.NewTimer(15 * time.Second)
-		defer timer.Stop()
-		ticker := time.NewTicker(50 * time.Millisecond)
-		defer ticker.Stop()
-		ready := false
-		for !ready {
-			select {
-			case err := <-displayWait:
-				if err == nil {
-					return nil, withDisplayLogTail(errors.New("display exited before its socket appeared"), spec.Display.SocketPath)
-				}
-				return nil, withDisplayLogTail(fmt.Errorf("display exited before its socket appeared: %w", err), spec.Display.SocketPath)
-			case <-ctx.Done():
-				_ = displayCommand.Process.Signal(os.Interrupt)
-				return nil, ctx.Err()
-			case <-timer.C:
-				_ = displayCommand.Process.Signal(os.Interrupt)
-				return nil, withDisplayLogTail(fmt.Errorf("display socket did not appear: %s", spec.Display.SocketPath), spec.Display.SocketPath)
-			case <-ticker.C:
-				if _, err := os.Stat(spec.Display.SocketPath); err == nil {
-					ready = true
+		if commandConfig.Executable == "" {
+			return nil, fmt.Errorf("display driver %s is not configured on this node", spec.DisplayDriver)
+		}
+		displayCommand = exec.Command(commandConfig.Executable, append(append([]string(nil), commandConfig.Args...), spec.Display.Args...)...)
+		displayEnv = mergeEnv(processEnv(), commandConfig.Env, spec.Display.Env)
+		displayEnv["DISPLAY_SOCKET"] = spec.Display.SocketPath
+		if spec.Display.Env["DISPLAY"] == "" {
+			display := allocDisplayNumber()
+			displayEnv["DISPLAY"] = display
+			launchEnv["DISPLAY"] = display
+		}
+		displayCommand.Env = envSlice(displayEnv)
+		if spec.Display.SocketPath != "" {
+			displayDir := filepath.Dir(spec.Display.SocketPath)
+			if err := os.MkdirAll(displayDir, 0o700); err != nil {
+				return nil, err
+			}
+			logFile, err := osutil.NewRotatingFileWriter(filepath.Join(displayDir, "display.log"), 2<<20)
+			if err != nil {
+				return nil, err
+			}
+			displayLog = logFile
+			displayCommand.Stderr = displayLog
+		}
+		if spec.Ephemeral {
+			configureEphemeralProcessGroup(displayCommand)
+		}
+		if err := displayCommand.Start(); err != nil {
+			if displayLog != nil {
+				displayLog.Close()
+			}
+			return nil, err
+		}
+		displayWait = make(chan error, 1)
+		go func() {
+			waitErr := displayCommand.Wait()
+			if displayLog != nil {
+				_ = displayLog.Close()
+			}
+			displayWait <- waitErr
+		}()
+		if os.Getenv("BP_WAIT_DISPLAY_SOCKET") == "1" && spec.Display.SocketPath != "" {
+			timer := time.NewTimer(15 * time.Second)
+			defer timer.Stop()
+			ticker := time.NewTicker(50 * time.Millisecond)
+			defer ticker.Stop()
+			ready := false
+			for !ready {
+				select {
+				case err := <-displayWait:
+					if err == nil {
+						return nil, withDisplayLogTail(errors.New("display exited before its socket appeared"), spec.Display.SocketPath)
+					}
+					return nil, withDisplayLogTail(fmt.Errorf("display exited before its socket appeared: %w", err), spec.Display.SocketPath)
+				case <-ctx.Done():
+					stopDisplay()
+					return nil, ctx.Err()
+				case <-timer.C:
+					stopDisplay()
+					return nil, withDisplayLogTail(fmt.Errorf("display socket did not appear: %s", spec.Display.SocketPath), spec.Display.SocketPath)
+				case <-ticker.C:
+					if _, err := os.Stat(spec.Display.SocketPath); err == nil {
+						ready = true
+					}
 				}
 			}
 		}
@@ -204,29 +230,50 @@ func (b *NativeBackend) Start(ctx context.Context, spec BackendStartSpec) (Insta
 	launchEnv["DISPLAY_SOCKET"] = spec.Display.SocketPath
 	if launchEnv["FONTCONFIG_FILE"] == "" {
 		if err := ConfigureBundledFontconfig(enginePath, spec.RuntimeDir, spec.OSPersona, launchEnv); err != nil {
-			_ = displayCommand.Process.Signal(os.Interrupt)
+			stopDisplay()
 			return nil, err
 		}
 	}
 	browserLog, err := osutil.NewRotatingFileWriter(filepath.Join(spec.RuntimeDir, "browser.log"), 2<<20)
 	if err != nil {
-		_ = displayCommand.Process.Signal(os.Interrupt)
+		stopDisplay()
 		return nil, err
 	}
 	browserCommand := exec.Command(enginePath, spec.Launch.Args...)
 	browserCommand.Dir = spec.ProfileDir
 	browserCommand.Env = envSlice(launchEnv)
 	browserCommand.Stderr = browserLog
+	if spec.Ephemeral {
+		configureEphemeralProcessGroup(browserCommand)
+	}
 	if err := browserCommand.Start(); err != nil {
 		_ = browserLog.Close()
-		_ = displayCommand.Process.Signal(os.Interrupt)
+		stopDisplay()
 		return nil, err
 	}
 	handle.browserCmd = browserCommand
 	handle.browserLog = browserLog
-	handle.procWG.Add(2)
+	if spec.Ephemeral {
+		if err := WriteEphemeralProcRecord(spec.RuntimeDir, EphemeralProcRecord{
+			PGID: processGroupID(browserCommand), PID: browserCommand.Process.Pid,
+			DisplayPGID: processGroupID(displayCommand), CreatedAt: time.Now().Unix(),
+		}); err != nil {
+			_ = killProcessGroup(processGroupID(browserCommand))
+			_ = browserCommand.Wait()
+			_ = browserLog.Close()
+			if displayWait != nil {
+				_ = killProcessGroup(processGroupID(displayCommand))
+				<-displayWait
+			}
+			return nil, err
+		}
+	}
+	handle.procWG.Add(1)
 	go handle.waitBrowser()
-	go handle.waitDisplay()
+	if displayWait != nil {
+		handle.procWG.Add(1)
+		go handle.waitDisplay()
+	}
 	go handle.finishAfterProcesses()
 	return handle, nil
 }
@@ -474,6 +521,27 @@ func (h *nativeHandle) RequestGracefulStop(ctx context.Context) error {
 	}
 }
 
+func (h *nativeHandle) Kill() error {
+	if h.spec.Ephemeral {
+		return errors.Join(
+			killProcessGroup(processGroupID(h.browserCmd)),
+			killProcessGroup(processGroupID(h.displayCmd)),
+		)
+	}
+	var killErr error
+	if h.browserCmd != nil && h.browserCmd.Process != nil {
+		if err := h.browserCmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			killErr = errors.Join(killErr, err)
+		}
+	}
+	if h.displayCmd != nil && h.displayCmd.Process != nil {
+		if err := h.displayCmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			killErr = errors.Join(killErr, err)
+		}
+	}
+	return killErr
+}
+
 func (h *nativeHandle) waitBrowser() {
 	err := h.browserCmd.Wait()
 	_ = h.browserLog.Close()
@@ -483,7 +551,7 @@ func (h *nativeHandle) waitBrowser() {
 	}
 	h.browserErr = err
 	h.mu.Unlock()
-	if h.displayCmd.Process != nil {
+	if h.displayCmd != nil && h.displayCmd.Process != nil {
 		_ = h.displayCmd.Process.Signal(os.Interrupt)
 	}
 	h.procWG.Done()
