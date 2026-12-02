@@ -301,12 +301,17 @@ type nativeHandle struct {
 	events      chan ExitEvent
 	stopOnce    sync.Once
 	mu          sync.Mutex
+	memMu       sync.Mutex
+	memMiB      uint64
+	memUpdated  time.Time
 	browserErr  error
 	displayErr  error
 	wmDelete    func(context.Context, string) error
 	procWG      sync.WaitGroup
 	finishOnce  sync.Once
 }
+
+var measureProcessTreeMemoryMiB = osutil.ProcessTreeMemoryMiB
 
 func (h *nativeHandle) ID() string { return h.spec.BrowserID }
 
@@ -315,6 +320,39 @@ func (h *nativeHandle) ProcessPID() int {
 		return 0
 	}
 	return h.browserCmd.Process.Pid
+}
+
+func (h *nativeHandle) ProcessMemMiB() uint64 {
+	select {
+	case <-h.done:
+		return 0
+	default:
+	}
+
+	h.memMu.Lock()
+	defer h.memMu.Unlock()
+	select {
+	case <-h.done:
+		return 0
+	default:
+	}
+	if !h.memUpdated.IsZero() && time.Since(h.memUpdated) < 3*time.Second {
+		return h.memMiB
+	}
+
+	pids := make([]int, 0, 2)
+	if h.browserCmd != nil && h.browserCmd.Process != nil && h.browserCmd.Process.Pid > 0 {
+		pids = append(pids, h.browserCmd.Process.Pid)
+	}
+	if h.displayCmd != nil && h.displayCmd.Process != nil && h.displayCmd.Process.Pid > 0 {
+		pids = append(pids, h.displayCmd.Process.Pid)
+	}
+	if len(pids) == 0 {
+		return 0
+	}
+	h.memMiB = measureProcessTreeMemoryMiB(pids...)
+	h.memUpdated = time.Now()
+	return h.memMiB
 }
 
 func (h *nativeHandle) DisplaySocketPath() string { return h.spec.Display.SocketPath }

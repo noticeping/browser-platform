@@ -523,6 +523,43 @@ func TestDockerHandleProcessMemMiBCachesContainerMemory(t *testing.T) {
 	}
 }
 
+func TestNativeHandleProcessMemMiBCachesCombinedProcessTreeMemory(t *testing.T) {
+	previousMeasure := measureProcessTreeMemoryMiB
+	t.Cleanup(func() { measureProcessTreeMemoryMiB = previousMeasure })
+	var measuredPIDs []int
+	measureCalls := 0
+	measureProcessTreeMemoryMiB = func(pids ...int) uint64 {
+		measureCalls++
+		measuredPIDs = append([]int(nil), pids...)
+		return 61
+	}
+
+	handle := &nativeHandle{
+		browserCmd: &exec.Cmd{Process: &os.Process{Pid: 101}},
+		displayCmd: &exec.Cmd{Process: &os.Process{Pid: 202}},
+		done:       make(chan struct{}),
+	}
+	if got := handle.ProcessMemMiB(); got != 61 {
+		t.Fatalf("native process memory = %d MiB, want 61", got)
+	}
+	if len(measuredPIDs) != 2 || measuredPIDs[0] != 101 || measuredPIDs[1] != 202 {
+		t.Fatalf("measured process roots = %v, want [101 202]", measuredPIDs)
+	}
+	if got := handle.ProcessMemMiB(); got != 61 {
+		t.Fatalf("cached native process memory = %d MiB, want 61", got)
+	}
+	if measureCalls != 1 {
+		t.Fatalf("process-tree measurements = %d, want 1 within cache window", measureCalls)
+	}
+	close(handle.done)
+	if got := handle.ProcessMemMiB(); got != 0 {
+		t.Fatalf("stopped native process memory = %d MiB, want 0", got)
+	}
+	if measureCalls != 1 {
+		t.Fatalf("process-tree measurements after stop = %d, want 1", measureCalls)
+	}
+}
+
 func TestEphemeralUnlockPassphraseAndOwnerFence(t *testing.T) {
 	root := t.TempDir()
 	store, err := sqlstore.OpenNodeStore(filepath.Join(root, "node"))
