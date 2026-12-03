@@ -22,11 +22,11 @@ Status: implemented
 2. **先杀后删的跨形态隔离与崩溃回收（`noderuntime/{proc_*,native,docker,sessions}.go`）**：
    - 原生模式为临时浏览器与显示进程各自建立 Unix 进程组，原子写入 `runtime/proc.json`（PGID/PID/创建时间），清理与节点启动扫残均执行「先杀进程组（`SIGTERM` → 等待 → `SIGKILL`），再删目录」；非 Unix 平台保持空操作。
    - Docker Tier 1 临时 `worker` / `relay` 容器仅打 `io.bp.v3.ephemeral_session` 标签且绝不携带持久浏览器 `io.bp.v3.browser_id` 标签，`Reattach` 自动跳过；`CleanupEphemeral` 按标签收敛容器并按会话 ID 去重删除内部隔离网络。
-   - 节点侧 `SessionManager` 纯内存管理临时会话（不落 `node.db`），原子预占并发配额，提供默认 `30m` TTL、`/extend` 绝对 `2h` 硬上限与 `60s` 断线宽限重连；启动共享 `launch.go` 中的代理/Resin relay 与显示驱动准备逻辑，`Capabilities()` 仅对外声明实际支持的 `protocols` 与 `display_modes`（`headless` + 可选 `xvnc`）。
+   - 节点侧 `SessionManager` 纯内存管理临时会话（不落 `node.db`），原子预占并发配额并在满额遇 `sessionStopping` 退场会话时最多等待 3 秒释放（避免下游 CDP `Browser.close` 后 200ms 内立即重建撞 `429` 且绝不超物理上限）；时限采用默认 `30m`、初始最长 `2h`、`/extend` 滑动续期窗口 `now + 2h` 且绝对生命周期硬顶 `24h`（配合 `60s` 断线宽限重连）；原生临时进程自发退出时同样补扫进程组；启动共享 `launch.go` 中的代理/Resin relay 与显示驱动准备逻辑，`Capabilities()` 仅对外声明实际支持的 `protocols` 与 `display_modes`（`headless` + 可选 `xvnc`）。
 3. **中心零落库网关、配额保护与全链路安全（`v3/internal/sqlstore` + `v3/internal/center/sessions.go`）**：
-   - 节点侧 `max_ephemeral_sessions` 保存在中心节点设置中，**全部存量与新入网节点默认值为 `0`**（显式保护主力养号节点，管理员按需在 `/nodes` 开启 `1..64`）。
-   - 中心提供协议中性对外接口 `/api/v1/sessions`（`POST`/`GET`/`DELETE`/`/extend` 与 `WSS .../connect`），返回 `ws_url`（同时附带 `cdp_ws_url` 别名）与仅 `xvnc` 模式返回的裸看屏 `view_url`（`/sessions/<sid>/view/`，**零双悬浮窗注入**；`headless` 省略 `view_url` 且访问返回 `404`），并统一返回结构化 `{"code","message"}` 错误。
-   - `sqlstore` 为手动 `bpai1.*` 令牌新增 `allow_automation_sessions` 位（默认 `0`），显式拒绝 `bpoa1.*` OAuth 令牌（`403`）；令牌吊销、删除或取消权限时立即通过 `RevokeAutomationSessionsForToken` 掐断活跃 WebSocket 与远端会话。
+   - 节点侧 `max_ephemeral_sessions` 保存在中心节点设置中，**全部存量与新入网节点默认值为 `0`**（显式保护主力养号节点，管理员按需在 `/nodes` 开启 `1..64`）；`/settings?tab=policies` 另提供 `automation_sessions_enabled` 协议全局总开关（停用即全量强杀活跃会话并返回 `503 protocol_disabled`，保留节点配额便于一键恢复）。
+   - 中心提供协议中性对外接口 `/api/v1/sessions`（`POST`/`GET`/`DELETE`/`/extend` 与 `WSS .../connect`），返回 `ws_url`（同时附带 `cdp_ws_url` 别名）与仅 `xvnc` 模式返回的裸看屏 `view_url`（`/sessions/<sid>/view/`，**零双悬浮窗注入**；`headless` 省略 `view_url` 且访问返回 `404`），并统一返回结构化 `{"code","message"}` 错误；调度命中 `quota_exceeded` 时经已建反向 mTLS 通道实时核对满载节点（当存在 `ActiveClients==0` 退场中会话时短时轮询最多 `1.2s`），消除下游 `await browser.close()` 后零间隔重建的假 `429`。
+   - `sqlstore` 为手动 `bpai1.*` 令牌新增 `allow_automation_sessions` 位（默认 `0`），并与受管浏览器范围（含新增 `scope_mode="none"` 硬拒 `/mcp` 403 且禁填密）完全正交，显式拒绝 `bpoa1.*` OAuth 令牌（`403`）；令牌吊销、删除或取消权限时立即通过 `RevokeAutomationSessionsForToken` 掐断活跃 WebSocket 与远端会话（离线节点跳过 15s 隧道等待）。
    - 中心不将临时会话写入 `center.db`；节点心跳上报 `automation_capabilities` 与活跃会话摘要，中心重启后自动重建只读观测与管理员强杀索引（在 `/` 活跃状态条标注 `恢复追踪`）。
 
 ## Alternatives considered
@@ -49,4 +49,4 @@ Status: implemented
 - **验证证据**：
   - 三端静态门禁：`GOOS=linux/darwin/windows go vet ./...` 与 `./scripts/ci-check.sh` 全部通过。
   - 单元测试：覆盖 `engines`、`noderuntime`（PGID 清理、Docker 标签隔离、`control.sock` 桥接、`SessionManager` 并发配额/宽限/TTL）、`nodeweb`、`sqlstore`、`center`（调度、错误码、WS 代理、令牌联动、心跳恢复、UI 渲染）。
-  - 隔离真实端到端实测：使用真实编译的 `bp-center`、`bp-node`、`bp-display`（`Xvnc` + `Openbox`）、真实 `Chromix 157.0.8103.78` 与 `puppeteer-core`，并发运行 `headless` + `xvnc` 双会话，验证 `403/422/429` 契约、并行 DOM 读取/点击/PNG 截图、UI 状态条与裸看屏零悬浮窗注入、`/extend` 续期、断线宽限重连、显式删除、令牌吊销即时断连以及清理后零残留目录与零孤儿进程。
+  - 隔离真实端到端实测：使用真实编译的 `bp-center`、`bp-node`、`bp-display`（`Xvnc` + `Openbox`）、真实 `Chromix 157.0.8103.78` 与 `puppeteer-core`，并发运行 `headless` + `xvnc` 双会话，验证 `403/422/429/503` 契约、三态正交令牌（`none` 档 `/mcp` 403）、配额为 `1` 时 `await browser.close()` 后零间隔重建（`334ms` 实测成功）、滑动 `/extend` 窗口封顶、总开关停用即强杀与恢复、并行 DOM 读取/点击/PNG 截图、UI 状态条与裸看屏零悬浮窗注入、断线宽限重连、显式删除、令牌吊销即时断连以及清理后零残留目录与零孤儿进程。

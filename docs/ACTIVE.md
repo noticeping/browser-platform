@@ -1,6 +1,6 @@
 # 当前活跃任务：待命（无进行中需求）
 
-- **目标与分支**：暂无进行中需求（当前基线位于 `main`，五轴正交解耦的临时自动化会话 `/api/v1/sessions`、Chromix `headless`/`xvnc` + CDP `control.sock`/回环代理、原生进程组与 Docker 独立标签先杀后删隔离、节点默认配额 `0` 护栏、手动 `bpai1.*` 权限位与吊销即时强杀、中心零落库心跳观测与极简控制台 UI 及真实 `Chromix 157 + puppeteer-core` 并发端到端实测均已落地通过）。
+- **目标与分支**：暂无进行中需求（当前基线位于 `main`，五轴正交解耦的临时自动化会话 `/api/v1/sessions`、三态正交令牌 `scope_mode="none"` 与 `/mcp` 403 隔离、`/settings` 协议总开关、下游 CDP `Browser.close` 满配额零等待重建、默认 `30m` + `now+2h` 滑动续期 + `24h` 硬顶时限及真实 `Chromix 157 + puppeteer-core` 端到端实测均已落地通过）。
 - **环境安全边界**：所有新任务单测与隔离实测继续使用独立临时目录与回环端口，未经用户明确指令不触碰 `/srv/browser-platform*` 生产目录，保留 `agent-development-workflow-templates/` 原样不动，公开记录零凭据。
 
 ## 切片进度表

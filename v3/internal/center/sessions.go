@@ -323,44 +323,68 @@ func (s *Server) createAutomationSession(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) refreshFullAutomationNodes(ctx context.Context, candidates []automationNodeSnapshot, request automationSessionRequest) bool {
-	available := false
-	for index := range candidates {
-		candidate := candidates[index]
-		if request.NodeID != "" && candidate.NodeID != request.NodeID {
-			continue
-		}
-		_, selectionErr := selectAutomationNode([]automationNodeSnapshot{candidate}, request)
-		if selectionErr == nil || selectionErr.Code != "quota_exceeded" {
-			continue
-		}
-		requestCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		response, err := s.nodeTunnelRequest(requestCtx, candidate.NodeID, http.MethodGet, "/_center/sessions", nil, nil)
-		if err != nil {
+	const maxAttempts = 12
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		available := false
+		hasIdleSession := false
+		for index := range candidates {
+			candidate := candidates[index]
+			if request.NodeID != "" && candidate.NodeID != request.NodeID {
+				continue
+			}
+			_, selectionErr := selectAutomationNode([]automationNodeSnapshot{candidate}, request)
+			if selectionErr == nil || selectionErr.Code != "quota_exceeded" {
+				continue
+			}
+			requestCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			response, err := s.nodeTunnelRequest(requestCtx, candidate.NodeID, http.MethodGet, "/_center/sessions", nil, nil)
+			if err != nil {
+				cancel()
+				continue
+			}
+			var result struct {
+				Sessions []noderuntime.EphemeralSessionSummary `json:"sessions"`
+			}
+			decodeErr := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&result)
+			response.Body.Close()
 			cancel()
-			continue
+			if response.StatusCode != http.StatusOK || decodeErr != nil || result.Sessions == nil {
+				continue
+			}
+			s.reconcileNodeAutomationSessions(candidate.NodeID, candidate.NodeName, &noderuntime.AutomationCapabilities{
+				ActiveSessions: len(result.Sessions), Sessions: result.Sessions,
+			})
+			caps := *candidate.AutomationCaps
+			caps.ActiveSessions = len(result.Sessions)
+			caps.Sessions = result.Sessions
+			candidates[index].AutomationCaps = &caps
+			candidates[index].TrackedActive = len(result.Sessions)
+			if len(result.Sessions) < candidate.MaxSessions {
+				available = true
+				continue
+			}
+			for _, summary := range result.Sessions {
+				if summary.ActiveClients == 0 {
+					hasIdleSession = true
+					break
+				}
+			}
 		}
-		var result struct {
-			Sessions []noderuntime.EphemeralSessionSummary `json:"sessions"`
+		if available {
+			return true
 		}
-		decodeErr := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&result)
-		response.Body.Close()
-		cancel()
-		if response.StatusCode != http.StatusOK || decodeErr != nil || result.Sessions == nil {
-			continue
+		if !hasIdleSession || attempt == maxAttempts-1 {
+			return false
 		}
-		s.reconcileNodeAutomationSessions(candidate.NodeID, candidate.NodeName, &noderuntime.AutomationCapabilities{
-			ActiveSessions: len(result.Sessions), Sessions: result.Sessions,
-		})
-		caps := *candidate.AutomationCaps
-		caps.ActiveSessions = len(result.Sessions)
-		caps.Sessions = result.Sessions
-		candidates[index].AutomationCaps = &caps
-		candidates[index].TrackedActive = len(result.Sessions)
-		if len(result.Sessions) < candidate.MaxSessions {
-			available = true
+		timer := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false
+		case <-timer.C:
 		}
 	}
-	return available
+	return false
 }
 
 func (s *Server) AutomationSessionsEnabled() bool {
