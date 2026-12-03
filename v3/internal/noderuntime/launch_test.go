@@ -39,6 +39,14 @@ func TestParseProxyURL(t *testing.T) {
 
 func TestPrepareSessionRelayAndDisplayPlan(t *testing.T) {
 	dir := t.TempDir()
+	direct, err := prepareDisplayPlan("direct", filepath.Join(dir, "direct"), fptemplates.DisplayTemplate{}, false)
+	if err != nil || direct.Name != "direct" || direct.SocketPath != "" {
+		t.Fatalf("direct display plan = %+v, %v", direct, err)
+	}
+	direct, err = prepareDisplayPlanWithDrivers("direct", filepath.Join(dir, "direct-custom"), fptemplates.DisplayTemplate{}, false, map[string]DisplayDriver{})
+	if err != nil || direct.Name != "direct" {
+		t.Fatalf("direct display plan with custom driver map = %+v, %v", direct, err)
+	}
 	if _, err := prepareDisplayPlan("headless", filepath.Join(dir, "display"), fptemplates.DisplayTemplate{}, false); err == nil {
 		t.Fatal("persistent display plan accepted headless")
 	}

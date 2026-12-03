@@ -100,6 +100,8 @@ func prepareDisplayPlan(driverName string, runtimeDir string, display fptemplate
 		return (HeadlessDriver{}).Prepare(DisplaySpec{RuntimeDir: runtimeDir})
 	}
 	switch driverName {
+	case "direct":
+		return (DirectDriver{}).Prepare(DisplaySpec{RuntimeDir: runtimeDir})
 	case "selkies":
 		return (SelkiesDriver{}).Prepare(DisplaySpec{RuntimeDir: runtimeDir, Mode: display.Mode, Width: display.Width, Height: display.Height})
 	case "xvnc":
@@ -115,6 +117,9 @@ func prepareDisplayPlanWithDrivers(driverName string, runtimeDir string, display
 			return DisplayPlan{}, errors.New("headless display is only available for ephemeral sessions")
 		}
 		return (HeadlessDriver{}).Prepare(DisplaySpec{RuntimeDir: runtimeDir})
+	}
+	if driverName == "direct" {
+		return (DirectDriver{}).Prepare(DisplaySpec{RuntimeDir: runtimeDir})
 	}
 	driver := displays[driverName]
 	if driver == nil {

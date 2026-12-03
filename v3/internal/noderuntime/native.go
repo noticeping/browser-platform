@@ -25,10 +25,12 @@ type CommandConfig struct {
 }
 
 type NativeBackendConfig struct {
-	EngineRoot     string
-	SelkiesCommand CommandConfig
-	XvncCommand    CommandConfig
-	WMDelete       func(context.Context, string) error
+	EngineRoot       string
+	SelkiesCommand   CommandConfig
+	XvncCommand      CommandConfig
+	DirectEnabled    bool
+	GracefulStopHook func(ctx context.Context, browserID string) bool
+	WMDelete         func(context.Context, string) error
 }
 
 type NativeBackend struct{ config NativeBackendConfig }
@@ -101,7 +103,10 @@ func NewNativeBackend(config NativeBackendConfig) (*NativeBackend, error) {
 func (*NativeBackend) Name() string { return "native" }
 
 func (b *NativeBackend) AvailableDisplayDrivers() []string {
-	drivers := make([]string, 0, 2)
+	drivers := make([]string, 0, 3)
+	if b.config.DirectEnabled {
+		drivers = append(drivers, "direct")
+	}
 	if b.config.XvncCommand.Executable != "" {
 		drivers = append(drivers, "xvnc")
 	}
@@ -123,9 +128,12 @@ func (b *NativeBackend) Start(ctx context.Context, spec BackendStartSpec) (Insta
 	if engineRoot == "" {
 		engineRoot = b.config.EngineRoot
 	}
-	enginePath := filepath.Join(engineRoot, filepath.Clean(spec.Launch.ExecutableRel))
+	enginePath := filepath.Join(engineRoot, filepath.FromSlash(spec.Launch.ExecutableRel))
 	launchEnv := mergeEnv(processEnv(), spec.Display.Env, spec.Launch.Env)
-	if spec.DisplayDriver == "headless" {
+	if spec.DisplayDriver == "headless" || spec.DisplayDriver == "direct" {
+		if err := osutil.EnsurePrivateDir(spec.RuntimeDir); err != nil {
+			return nil, err
+		}
 		delete(launchEnv, "DISPLAY")
 	}
 	displayEnv := make(map[string]string)
@@ -140,17 +148,9 @@ func (b *NativeBackend) Start(ctx context.Context, spec BackendStartSpec) (Insta
 			_ = terminateProcessGroup(processGroupID(displayCommand), time.Second)
 			return
 		}
-		_ = displayCommand.Process.Signal(os.Interrupt)
+		_ = gracefulStopProcess(displayCommand.Process.Pid)
 	}
-	if spec.DisplayDriver == "headless" {
-		if err := os.MkdirAll(spec.RuntimeDir, 0o700); err != nil {
-			return nil, err
-		}
-		if err := os.Chmod(spec.RuntimeDir, 0o700); err != nil {
-			return nil, err
-		}
-	}
-	if spec.DisplayDriver != "headless" {
+	if spec.DisplayDriver != "headless" && spec.DisplayDriver != "direct" {
 		commandConfig := b.config.XvncCommand
 		if spec.DisplayDriver == "selkies" {
 			commandConfig = b.config.SelkiesCommand
@@ -231,7 +231,7 @@ func (b *NativeBackend) Start(ctx context.Context, spec BackendStartSpec) (Insta
 	launchEnv["BP_PROFILE_DIR"] = spec.ProfileDir
 	launchEnv["BP_CONTROL_DIR"] = spec.ControlDir
 	launchEnv["DISPLAY_SOCKET"] = spec.Display.SocketPath
-	if launchEnv["FONTCONFIG_FILE"] == "" {
+	if runtime.GOOS == "linux" && launchEnv["FONTCONFIG_FILE"] == "" {
 		if err := ConfigureBundledFontconfig(enginePath, spec.RuntimeDir, spec.OSPersona, launchEnv); err != nil {
 			stopDisplay()
 			return nil, err
@@ -246,23 +246,33 @@ func (b *NativeBackend) Start(ctx context.Context, spec BackendStartSpec) (Insta
 	browserCommand.Dir = spec.ProfileDir
 	browserCommand.Env = envSlice(launchEnv)
 	browserCommand.Stderr = browserLog
-	if spec.Ephemeral {
-		configureEphemeralProcessGroup(browserCommand)
-	}
+	managedProcess := spec.Ephemeral || spec.DisplayDriver == "direct"
+	configureManagedProcess(browserCommand, managedProcess)
 	if err := browserCommand.Start(); err != nil {
+		_ = browserLog.Close()
+		stopDisplay()
+		return nil, err
+	}
+	jobHandle, createTime, err := attachManagedProcess(browserCommand, managedProcess)
+	if err != nil {
+		_ = browserCommand.Wait()
 		_ = browserLog.Close()
 		stopDisplay()
 		return nil, err
 	}
 	handle.browserCmd = browserCommand
 	handle.browserLog = browserLog
+	handle.jobHandle = jobHandle
+	handle.managedProcess = managedProcess
+	handle.gracefulStopHook = b.config.GracefulStopHook
 	if spec.Ephemeral {
 		if err := WriteEphemeralProcRecord(spec.RuntimeDir, EphemeralProcRecord{
 			PGID: processGroupID(browserCommand), PID: browserCommand.Process.Pid,
-			DisplayPGID: processGroupID(displayCommand), CreatedAt: time.Now().Unix(),
+			DisplayPGID: processGroupID(displayCommand), CreateTime: createTime, CreatedAt: time.Now().Unix(),
 		}); err != nil {
-			_ = killProcessGroup(processGroupID(browserCommand))
+			_ = killManagedProcess(jobHandle, browserCommand, managedProcess)
 			_ = browserCommand.Wait()
+			_ = drainManagedProcess(jobHandle, browserCommand, managedProcess, true)
 			_ = browserLog.Close()
 			if displayWait != nil {
 				_ = killProcessGroup(processGroupID(displayCommand))
@@ -419,24 +429,28 @@ func ConfigureBundledFontconfig(enginePath, runtimeDir, osPersona string, launch
 }
 
 type nativeHandle struct {
-	spec        BackendStartSpec
-	displayEnv  string
-	browserCmd  *exec.Cmd
-	displayCmd  *exec.Cmd
-	browserLog  *osutil.RotatingFileWriter
-	displayWait chan error
-	done        chan struct{}
-	events      chan ExitEvent
-	stopOnce    sync.Once
-	mu          sync.Mutex
-	memMu       sync.Mutex
-	memMiB      uint64
-	memUpdated  time.Time
-	browserErr  error
-	displayErr  error
-	wmDelete    func(context.Context, string) error
-	procWG      sync.WaitGroup
-	finishOnce  sync.Once
+	spec             BackendStartSpec
+	displayEnv       string
+	browserCmd       *exec.Cmd
+	displayCmd       *exec.Cmd
+	browserLog       *osutil.RotatingFileWriter
+	displayWait      chan error
+	done             chan struct{}
+	events           chan ExitEvent
+	stopOnce         sync.Once
+	mu               sync.Mutex
+	memMu            sync.Mutex
+	memMiB           uint64
+	memUpdated       time.Time
+	browserErr       error
+	displayErr       error
+	wmDelete         func(context.Context, string) error
+	gracefulStopHook func(context.Context, string) bool
+	gracefulHookUsed bool
+	jobHandle        uintptr
+	managedProcess   bool
+	procWG           sync.WaitGroup
+	finishOnce       sync.Once
 }
 
 var measureProcessTreeMemoryMiB = osutil.ProcessTreeMemoryMiB
@@ -500,6 +514,12 @@ func (h *nativeHandle) RequestGracefulStop(ctx context.Context) error {
 	default:
 	}
 	h.stopOnce.Do(func() {
+		if h.gracefulStopHook != nil && h.gracefulStopHook(ctx, h.spec.BrowserID) {
+			h.mu.Lock()
+			h.gracefulHookUsed = true
+			h.mu.Unlock()
+			return
+		}
 		if h.spec.Launch.GracefulStop == "x11_wm_delete" && h.wmDelete != nil {
 			if err := h.wmDelete(ctx, h.spec.BrowserID); err != nil {
 				h.mu.Lock()
@@ -509,7 +529,7 @@ func (h *nativeHandle) RequestGracefulStop(ctx context.Context) error {
 			return
 		}
 		if h.browserCmd.Process != nil {
-			if err := h.browserCmd.Process.Signal(os.Interrupt); err != nil {
+			if err := gracefulStopProcess(h.browserCmd.Process.Pid); err != nil {
 				h.mu.Lock()
 				h.browserErr = err
 				h.mu.Unlock()
@@ -520,14 +540,24 @@ func (h *nativeHandle) RequestGracefulStop(ctx context.Context) error {
 	case <-h.done:
 		return nil
 	case <-ctx.Done():
+		h.mu.Lock()
+		hookUsed := h.gracefulHookUsed
+		h.mu.Unlock()
+		if hookUsed && h.browserCmd.Process != nil {
+			if err := gracefulStopProcess(h.browserCmd.Process.Pid); err != nil {
+				h.mu.Lock()
+				h.browserErr = errors.Join(h.browserErr, err)
+				h.mu.Unlock()
+			}
+		}
 		return fmt.Errorf("%w: %v", ErrStopOccupied, ctx.Err())
 	}
 }
 
 func (h *nativeHandle) Kill() error {
-	if h.spec.Ephemeral {
+	if h.managedProcess {
 		return errors.Join(
-			killProcessGroup(processGroupID(h.browserCmd)),
+			killManagedProcess(h.jobHandle, h.browserCmd, true),
 			killProcessGroup(processGroupID(h.displayCmd)),
 		)
 	}
@@ -547,8 +577,8 @@ func (h *nativeHandle) Kill() error {
 
 func (h *nativeHandle) waitBrowser() {
 	err := h.browserCmd.Wait()
-	if h.spec.Ephemeral {
-		_ = killProcessGroup(processGroupID(h.browserCmd))
+	if drainErr := drainManagedProcess(h.jobHandle, h.browserCmd, h.managedProcess, h.spec.Ephemeral); drainErr != nil {
+		err = errors.Join(err, drainErr)
 	}
 	_ = h.browserLog.Close()
 	h.mu.Lock()
@@ -558,7 +588,7 @@ func (h *nativeHandle) waitBrowser() {
 	h.browserErr = err
 	h.mu.Unlock()
 	if h.displayCmd != nil && h.displayCmd.Process != nil {
-		_ = h.displayCmd.Process.Signal(os.Interrupt)
+		_ = gracefulStopProcess(h.displayCmd.Process.Pid)
 	}
 	h.procWG.Done()
 }
@@ -570,7 +600,7 @@ func (h *nativeHandle) waitDisplay() {
 	browser := h.browserCmd
 	h.mu.Unlock()
 	if browser != nil && browser.Process != nil {
-		_ = browser.Process.Signal(os.Interrupt)
+		_ = gracefulStopProcess(browser.Process.Pid)
 	}
 	h.procWG.Done()
 }

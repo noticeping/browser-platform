@@ -155,9 +155,9 @@ func TestSessionManagerCreateProxyDisplayAndGrace(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "ephemeral", headless.SessionID)); err != nil {
 		t.Fatalf("headless session directory is missing: %v", err)
 	}
-	if got := manager.Capabilities([]string{"xvnc"}); got.ActiveSessions != 1 ||
+	if got := manager.Capabilities([]string{"xvnc", "direct"}); got.ActiveSessions != 1 ||
 		strings.Join(got.EngineProtocols["chromix"], ",") != "cdp" ||
-		strings.Join(got.EngineProtocols["camoufox"], ",") != "bidi" {
+		strings.Join(got.EngineProtocols["camoufox"], ",") != "bidi" || strings.Join(got.DisplayModes, ",") != "headless,xvnc,direct" {
 		t.Fatalf("automation capabilities = %#v", got)
 	}
 
@@ -210,6 +210,13 @@ func TestSessionManagerCreateProxyDisplayAndGrace(t *testing.T) {
 	display.DirectProxyHandler(xvnc.SessionID).ServeHTTP(viewResponse, httptest.NewRequest(http.MethodGet, "/health", nil))
 	if viewResponse.Code != http.StatusBadGateway {
 		t.Fatalf("display backend status after delete = %d", viewResponse.Code)
+	}
+	direct, err := manager.Create(context.Background(), sessionSpec("direct", "direct", 3))
+	if err != nil || direct.HasView {
+		t.Fatalf("direct session = %#v, %v", direct, err)
+	}
+	if err := manager.Delete(context.Background(), direct.SessionID); err != nil {
+		t.Fatal(err)
 	}
 }
 

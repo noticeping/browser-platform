@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -63,6 +64,44 @@ func TestParseControlEndpointAndWebDriverBiDiServer(t *testing.T) {
 	}
 	if _, err := ParseControlEndpoint("unknown", nil); err == nil {
 		t.Fatal("unknown control protocol was accepted")
+	}
+}
+
+func TestManagerControlEndpointReadsAndCachesOnDemand(t *testing.T) {
+	userDataDir := t.TempDir()
+	endpointPath := filepath.Join(userDataDir, "DevToolsActivePort")
+	if err := os.WriteFile(endpointPath, []byte("9222\n/devtools/browser/session\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	entry := &runningInstance{
+		userDataDir: userDataDir, controlProtocol: "cdp", controlEndpointFile: "DevToolsActivePort",
+		exited: make(chan struct{}),
+	}
+	manager := &Manager{running: map[string]*runningInstance{"browser": entry}}
+	endpoint, err := manager.ControlEndpoint(context.Background(), "browser")
+	if err != nil || endpoint != (ControlEndpoint{Host: "127.0.0.1", Port: 9222, Path: "/devtools/browser/session"}) {
+		t.Fatalf("ControlEndpoint = %+v, %v", endpoint, err)
+	}
+	if err := os.Remove(endpointPath); err != nil {
+		t.Fatal(err)
+	}
+	cached, err := manager.ControlEndpoint(context.Background(), "browser")
+	if err != nil || cached != endpoint {
+		t.Fatalf("cached ControlEndpoint = %+v, %v", cached, err)
+	}
+}
+
+func TestManagerControlEndpointStopsWaitingWhenInstanceExits(t *testing.T) {
+	entry := &runningInstance{userDataDir: t.TempDir(), controlProtocol: "cdp", controlEndpointFile: "DevToolsActivePort", exited: make(chan struct{})}
+	manager := &Manager{running: map[string]*runningInstance{"browser": entry}}
+	go func() {
+		time.Sleep(35 * time.Millisecond)
+		close(entry.exited)
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if _, err := manager.ControlEndpoint(ctx, "browser"); err == nil || !strings.Contains(err.Error(), "browser exited") {
+		t.Fatalf("ControlEndpoint after exit = %v", err)
 	}
 }
 

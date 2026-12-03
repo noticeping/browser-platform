@@ -824,8 +824,16 @@ func TestEphemeralUnlockPassphraseAndOwnerFence(t *testing.T) {
 }
 
 func TestWindowExitAndStrictLeaseSeal(t *testing.T) {
-	for _, policy := range []string{"offline_autonomous", "strict_lease"} {
-		t.Run(policy, func(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		policy string
+		driver string
+	}{
+		{name: "offline autonomous", policy: "offline_autonomous", driver: "selkies"},
+		{name: "strict lease", policy: "strict_lease", driver: "selkies"},
+		{name: "direct self exit", policy: "offline_autonomous", driver: "direct"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
 			store, err := sqlstore.OpenNodeStore(filepath.Join(root, "node"))
 			if err != nil {
@@ -840,6 +848,7 @@ func TestWindowExitAndStrictLeaseSeal(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			vaultPrivateKey := append([]byte(nil), vault.PrivateKey...)
 			vault.PublicOnly()
 			if err := store.CreateBrowser("auto-exit", 1); err != nil {
 				t.Fatal(err)
@@ -847,9 +856,9 @@ func TestWindowExitAndStrictLeaseSeal(t *testing.T) {
 			fingerprint, _ := json.Marshal(FingerprintConfig{Seed: 19, Persona: fptemplates.DeriveRoundPersona("auto-exit", "chromix", "round", ""), Region: fptemplates.BuiltinRegions()[0], Display: fptemplates.BuiltinDisplays()[0]})
 			if err := store.UpdateBrowserConfig("auto-exit", func(config *sqlstore.BrowserConfig) error {
 				config.Engine = "chromix"
-				config.DisplayDriver = "selkies"
+				config.DisplayDriver = test.driver
 				config.CacheMode = "local_cached"
-				config.LeasePolicy = policy
+				config.LeasePolicy = test.policy
 				config.FingerprintJSON = string(fingerprint)
 				return nil
 			}); err != nil {
@@ -860,7 +869,7 @@ func TestWindowExitAndStrictLeaseSeal(t *testing.T) {
 				t.Fatal(err)
 			}
 			browserTail := "sleep 0.15\n"
-			if policy == "strict_lease" {
+			if test.policy == "strict_lease" {
 				browserTail = "trap 'exit 0' INT TERM\nwhile :; do sleep 0.05; done\n"
 			}
 			browserScript := "#!/bin/sh\nmkdir -p \"$BP_PROFILE_DIR\"\nprintf cookie > \"$BP_PROFILE_DIR/Cookies\"\n" + browserTail
@@ -872,14 +881,14 @@ func TestWindowExitAndStrictLeaseSeal(t *testing.T) {
 				t.Fatal(err)
 			}
 			ttl := time.Second
-			if policy == "strict_lease" {
+			if test.policy == "strict_lease" {
 				ttl = 200 * time.Millisecond
 			}
 			manager, err := NewManager(ManagerConfig{
 				Signer: capsule.Signer{SigKeyID: "sig-v1", PrivateKey: signerKey}, VaultPub: vault, EncKeyID: "enc-v1",
 				Store: store, Backend: backend, EngineRoot: engineRoot, ProfileRoot: filepath.Join(root, "profiles"),
 				RuntimeRoot: filepath.Join(root, "runtime"), CapsulesDir: filepath.Join(root, "capsules"), LeaseTTL: ttl,
-				Plugins: map[string]engines.Plugin{"chromix": testPlugin{}},
+				Plugins: map[string]engines.Plugin{"chromix": testPlugin{}}, HostOS: "darwin",
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -888,6 +897,30 @@ func TestWindowExitAndStrictLeaseSeal(t *testing.T) {
 				t.Fatal(err)
 			}
 			waitSeq(t, store, "auto-exit", 1)
+			if test.driver == "direct" {
+				records, err := store.ListCapsules("auto-exit")
+				if err != nil || len(records) != 1 {
+					t.Fatalf("direct self-exit capsules = %+v, %v", records, err)
+				}
+				encoded, err := os.ReadFile(records[0].Path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				header, err := capsule.InspectHeader(bytes.NewReader(encoded))
+				if err != nil {
+					t.Fatal(err)
+				}
+				dek, err := capsule.UnwrapDEK(header, vaultPrivateKey)
+				if err != nil {
+					t.Fatal(err)
+				}
+				clear(vaultPrivateKey)
+				manifest, err := capsule.InspectManifestWithDEK(bytes.NewReader(encoded), dek)
+				clear(dek)
+				if err != nil || manifest.OriginPlatform != "darwin" {
+					t.Fatalf("direct self-exit manifest origin = %q, %v", manifest.OriginPlatform, err)
+				}
+			}
 			manager.Close()
 		})
 	}

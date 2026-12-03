@@ -14,6 +14,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -44,6 +45,7 @@ type ManagerConfig struct {
 	Plugins         map[string]engines.Plugin
 	Displays        map[string]DisplayDriver
 	OnExit          func(string)
+	HostOS          string
 }
 
 type Manager struct {
@@ -58,17 +60,21 @@ type Manager struct {
 }
 
 type runningInstance struct {
-	profileDir      string
-	roundProfileDir string
-	baselineSeq     uint64
-	startedAt       time.Time
-	runtimeDir      string
-	controlDir      string
-	lock            *osutil.FileLock
-	relay           *localrelay.Relay
-	handle          InstanceHandle
-	timer           *time.Timer
-	exited          chan struct{}
+	profileDir          string
+	roundProfileDir     string
+	baselineSeq         uint64
+	startedAt           time.Time
+	userDataDir         string
+	controlProtocol     string
+	controlEndpointFile string
+	controlEndpoint     *ControlEndpoint
+	runtimeDir          string
+	controlDir          string
+	lock                *osutil.FileLock
+	relay               *localrelay.Relay
+	handle              InstanceHandle
+	timer               *time.Timer
+	exited              chan struct{}
 }
 
 type FingerprintConfig struct {
@@ -109,7 +115,10 @@ func NewManager(config ManagerConfig) (*Manager, error) {
 		config.Plugins = map[string]engines.Plugin{"chromix": engines.ChromixPlugin{}, "camoufox": engines.CamoufoxPlugin{}}
 	}
 	if config.Displays == nil {
-		config.Displays = map[string]DisplayDriver{"selkies": SelkiesDriver{}, "xvnc": XvncDriver{}}
+		config.Displays = map[string]DisplayDriver{"selkies": SelkiesDriver{}, "xvnc": XvncDriver{}, "direct": DirectDriver{}}
+	}
+	if config.Displays["direct"] == nil {
+		config.Displays["direct"] = DirectDriver{}
 	}
 	if config.HostStats == nil {
 		config.HostStats = osutil.HostStats
@@ -126,6 +135,13 @@ func NewManager(config ManagerConfig) (*Manager, error) {
 	manager.reconcileStartup()
 	go manager.uploadLoop()
 	return manager, nil
+}
+
+func (m *Manager) hostOS() string {
+	if m.config.HostOS != "" {
+		return m.config.HostOS
+	}
+	return runtime.GOOS
 }
 
 func (m *Manager) reconcileStartup() {
@@ -148,6 +164,16 @@ func (m *Manager) reconcileStartup() {
 			profileDir: filepath.Join(m.config.ProfileRoot, id), baselineSeq: browser.StateSeq,
 			startedAt: time.Now(), runtimeDir: runtimeDir, controlDir: filepath.Join(runtimeDir, "control"),
 			handle: handle, exited: make(chan struct{}),
+		}
+		if browser.Config.DisplayDriver == "direct" {
+			entry.userDataDir = filepath.Join(entry.profileDir, "engine-data")
+			_, entry.controlProtocol, _ = engines.ResolveAutomationTarget(browser.Config.Engine, "")
+			if entry.controlProtocol == "cdp" {
+				entry.controlEndpointFile = "DevToolsActivePort"
+			}
+			if entry.controlProtocol == "bidi" {
+				entry.controlEndpointFile = "WebDriverBiDiServer.json"
+			}
 		}
 		m.mu.Lock()
 		m.running[id] = entry
@@ -368,10 +394,18 @@ func (m *Manager) Start(ctx context.Context, browserID string, unlock UnlockMate
 		startURL = defaults.DefaultStartURL
 	}
 	cacheLimitMiB := EffectiveCacheLimitMiB(policy, defaults)
+	controlProtocol := ""
+	if browser.Config.DisplayDriver == "direct" {
+		_, controlProtocol, err = engines.ResolveAutomationTarget(browser.Config.Engine, "")
+		if err != nil {
+			return rollbackResources(err)
+		}
+	}
 	launch, err := plugin.BuildLaunchSpec(engines.LaunchInput{
 		Seed: seed, Persona: persona, Region: launchConfig.Region, Display: launchConfig.Display,
-		OSPersona: launchConfig.OSPersona, ProxyAddr: proxyAddr, UserDataDir: userDataDir,
+		OSPersona: launchConfig.OSPersona, TargetOS: m.hostOS(), ProxyAddr: proxyAddr, UserDataDir: userDataDir,
 		FrozenConfig: []byte(browser.Config.FingerprintJSON), StartURL: startURL, CacheLimitMiB: cacheLimitMiB,
+		ControlProtocol: controlProtocol,
 	})
 	if err != nil {
 		return rollbackResources(err)
@@ -393,7 +427,9 @@ func (m *Manager) Start(ctx context.Context, browserID string, unlock UnlockMate
 		return rollbackResources(err)
 	}
 	entry := &runningInstance{profileDir: profileDir, roundProfileDir: roundProfileDir, baselineSeq: browser.StateSeq,
-		startedAt: time.Now(), runtimeDir: runtimeDir, controlDir: controlDir, lock: lock, relay: relay, handle: handle, exited: make(chan struct{})}
+		startedAt: time.Now(), runtimeDir: runtimeDir, controlDir: controlDir, userDataDir: userDataDir,
+		controlProtocol: launch.ControlProtocol, controlEndpointFile: launch.ControlEndpointFile,
+		lock: lock, relay: relay, handle: handle, exited: make(chan struct{})}
 	locked = false
 	m.mu.Lock()
 	m.running[browserID] = entry
@@ -412,6 +448,53 @@ func (m *Manager) Start(ctx context.Context, browserID string, unlock UnlockMate
 	}
 	go m.watchExit(browserID, entry)
 	return handle, nil
+}
+
+func (m *Manager) ControlEndpoint(ctx context.Context, browserID string) (ControlEndpoint, error) {
+	m.mu.Lock()
+	entry := m.running[browserID]
+	if entry == nil {
+		m.mu.Unlock()
+		return ControlEndpoint{}, sql.ErrNoRows
+	}
+	if entry.controlEndpoint != nil {
+		endpoint := *entry.controlEndpoint
+		m.mu.Unlock()
+		return endpoint, nil
+	}
+	m.mu.Unlock()
+	if entry.controlProtocol == "" || entry.controlEndpointFile == "" {
+		return ControlEndpoint{}, errors.New("browser has no control endpoint")
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-entry.exited:
+			return ControlEndpoint{}, errors.New("browser exited before its control endpoint became ready")
+		case <-waitCtx.Done():
+			return ControlEndpoint{}, waitCtx.Err()
+		case <-ticker.C:
+			encoded, err := os.ReadFile(filepath.Join(entry.userDataDir, entry.controlEndpointFile))
+			if err != nil {
+				continue
+			}
+			endpoint, err := ParseControlEndpoint(entry.controlProtocol, encoded)
+			if err != nil {
+				continue
+			}
+			m.mu.Lock()
+			if m.running[browserID] != entry {
+				m.mu.Unlock()
+				return ControlEndpoint{}, errors.New("browser exited before its control endpoint became ready")
+			}
+			entry.controlEndpoint = &endpoint
+			m.mu.Unlock()
+			return endpoint, nil
+		}
+	}
 }
 
 func (m *Manager) Stop(ctx context.Context, browserID string) error {
@@ -1203,7 +1286,11 @@ func (m *Manager) restoreProfile(browser sqlstore.NodeBrowser, profileDir string
 }
 
 func cleanStaleProfileLocks(profileDir string) error {
-	lockNames := []string{"SingletonLock", "SingletonCookie", "SingletonSocket", ".parentlock", "parent.lock", "lock"}
+	lockNames := []string{
+		"SingletonLock", "SingletonCookie", "SingletonSocket",
+		".parentlock", "parent.lock", "lock",
+		"DevToolsActivePort", "WebDriverBiDiServer.json",
+	}
 	for _, dir := range []string{profileDir, filepath.Join(profileDir, "engine-data")} {
 		for _, lockName := range lockNames {
 			if err := os.Remove(filepath.Join(dir, lockName)); err != nil && !os.IsNotExist(err) {
@@ -1353,7 +1440,7 @@ func (m *Manager) writeCapsuleFile(browser sqlstore.NodeBrowser, profileDir stri
 	_ = json.Unmarshal([]byte(browser.Config.FingerprintJSON), &fingerprint)
 	manifest := capsule.Manifest{
 		BrowserID: browser.ID, Name: browser.Config.Name, Engine: browser.Config.Engine, EngineVersion: browser.Config.EngineVersion,
-		OriginPlatform: "linux", Tags: tags, OSPersona: fingerprint.OSPersona, CacheMode: browser.Config.CacheMode,
+		OriginPlatform: m.hostOS(), Tags: tags, OSPersona: fingerprint.OSPersona, CacheMode: browser.Config.CacheMode,
 		LeasePolicy: browser.Config.LeasePolicy, Notes: browser.Config.Notes,
 		Fingerprint: json.RawMessage(rawJSON(browser.Config.FingerprintJSON)), ResinState: json.RawMessage(rawJSON(browser.Config.ResinJSON)),
 		Policy: json.RawMessage(rawJSON(browser.Config.PolicyJSON)), UpdatedAt: time.Now().UTC(),

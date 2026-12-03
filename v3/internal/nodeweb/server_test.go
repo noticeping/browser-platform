@@ -250,6 +250,7 @@ func TestBrowserSnapshotContainsDisplayFieldsWithoutProxyCredentials(t *testing.
 }
 
 func TestNativeDisplayDriverEnvironmentIsIndependent(t *testing.T) {
+	t.Setenv("BP_DIRECT_DISPLAY", "")
 	t.Setenv("BP_XVNC_LAUNCHER", "xvnc-only")
 	t.Setenv("BP_DISPLAY_LAUNCHER", "")
 	t.Setenv("BP_SELKIES_LAUNCHER", "")
@@ -282,6 +283,65 @@ func TestNativeDisplayDriverEnvironmentIsIndependent(t *testing.T) {
 	}
 	if got := backend.(*noderuntime.NativeBackend).AvailableDisplayDrivers(); len(got) != 2 {
 		t.Fatalf("default drivers = %v", got)
+	}
+	t.Setenv("BP_DIRECT_DISPLAY", "1")
+	backend, err = newRuntimeBackend(Config{EngineRoot: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(backend.(*noderuntime.NativeBackend).AvailableDisplayDrivers(), ","); got != "direct" {
+		t.Fatalf("opt-in direct display drivers = %s", got)
+	}
+	t.Setenv("BP_XVNC_LAUNCHER", "xvnc-only")
+	backend, err = newRuntimeBackend(Config{EngineRoot: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(backend.(*noderuntime.NativeBackend).AvailableDisplayDrivers(), ","); got != "direct,xvnc" {
+		t.Fatalf("explicit launcher plus direct drivers = %s", got)
+	}
+}
+
+func TestDirectBrowserIsExemptFromDisconnectedIdleStop(t *testing.T) {
+	node := startTestNode(t)
+	engineDir := filepath.Join(node.cfg.EngineRoot, "chromix")
+	if err := os.MkdirAll(engineDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(engineDir, "chrome"), []byte("#!/bin/sh\ntrap 'exit 0' TERM INT\nsleep 60 &\nwait\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := node.store.CreateBrowser("direct-idle", 1); err != nil {
+		t.Fatal(err)
+	}
+	fingerprint, err := json.Marshal(noderuntime.FingerprintConfig{
+		Seed: 4, Persona: fptemplates.DeriveRoundPersona("direct-idle", "chromix", "round", ""),
+		Region: fptemplates.BuiltinRegions()[0], Display: fptemplates.BuiltinDisplays()[0], OSPersona: "linux",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, _ := json.Marshal(noderuntime.BrowserPolicy{IdleMode: "disconnected", IdleMinutes: 1})
+	if err := node.store.UpdateBrowserConfig("direct-idle", func(config *sqlstore.BrowserConfig) error {
+		config.Engine = "chromix"
+		config.DisplayDriver = "direct"
+		config.FingerprintJSON = string(fingerprint)
+		config.PolicyJSON = string(policy)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := node.manager.Start(context.Background(), "direct-idle", noderuntime.UnlockMaterial{}); err != nil {
+		t.Fatal(err)
+	}
+	node.stopIdleBrowsers(node.manager.StartedAt("direct-idle").Add(2 * time.Minute))
+	if !node.manager.IsRunning("direct-idle") {
+		t.Fatal("direct browser was stopped by disconnected idle policy")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	if err := node.manager.Stop(ctx, "direct-idle"); err != nil {
+		t.Fatal(err)
 	}
 }
 

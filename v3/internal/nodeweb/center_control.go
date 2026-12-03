@@ -553,8 +553,17 @@ func (s *Server) dispatchedConfig(request dispatchedBrowser) (sqlstore.BrowserCo
 		leasePolicy = "offline_autonomous"
 	}
 	displayDriver := request.DisplayDriver
-	if displayDriver != "xvnc" {
+	if displayDriver == "" {
+		available := s.availableDisplayDrivers()
+		if len(available) > 0 {
+			displayDriver = available[0]
+		}
+	}
+	if displayDriver == "" {
 		displayDriver = "selkies"
+	}
+	if displayDriver != "xvnc" && displayDriver != "selkies" && displayDriver != "direct" {
+		return sqlstore.BrowserConfig{}, fmt.Errorf("invalid display driver")
 	}
 	tagsJSON, err := json.Marshal(request.Tags)
 	if err != nil {
@@ -1074,8 +1083,17 @@ func (s *Server) centerUpdateBrowserConfig(w http.ResponseWriter, r *http.Reques
 	err = s.store.UpdateBrowserConfig(browserID, func(config *sqlstore.BrowserConfig) error {
 		config.Name = request.Name
 		config.DisplayDriver = request.DisplayDriver
-		if config.DisplayDriver != "xvnc" {
+		if config.DisplayDriver == "" {
+			available := s.availableDisplayDrivers()
+			if len(available) > 0 {
+				config.DisplayDriver = available[0]
+			}
+		}
+		if config.DisplayDriver == "" {
 			config.DisplayDriver = "selkies"
+		}
+		if config.DisplayDriver != "xvnc" && config.DisplayDriver != "selkies" && config.DisplayDriver != "direct" {
+			return errors.New("unsupported display driver")
 		}
 		var fingerprint noderuntime.FingerprintConfig
 		if err := json.Unmarshal([]byte(config.FingerprintJSON), &fingerprint); err != nil {
@@ -1426,14 +1444,23 @@ func (s *Server) centerActivateCapsule(w http.ResponseWriter, r *http.Request, b
 }
 
 func (s *Server) activationDisplayDriver(requested, current string) string {
-	preferred := requested
-	if preferred != "xvnc" && preferred != "selkies" {
-		preferred = current
-		if preferred != "xvnc" {
-			preferred = "selkies"
-		}
-	}
 	available := s.availableDisplayDrivers()
+	if requested == "" {
+		if len(available) > 0 {
+			return available[0]
+		}
+		return "selkies"
+	}
+	preferred := requested
+	if preferred != "xvnc" && preferred != "selkies" && preferred != "direct" {
+		preferred = current
+	}
+	if preferred == "" {
+		if len(available) > 0 {
+			return available[0]
+		}
+		return "selkies"
+	}
 	if len(available) == 0 {
 		return preferred
 	}

@@ -95,6 +95,43 @@ func TestNativeHeadlessEphemeralProcessCleanup(t *testing.T) {
 	}
 }
 
+func TestNativeDirectWaitsForProcessGroupBeforeExitEvent(t *testing.T) {
+	root := t.TempDir()
+	runtimeDir := filepath.Join(root, "runtime")
+	profileDir := filepath.Join(root, "profile")
+	engineRoot := filepath.Join(root, "engines")
+	for _, dir := range []string{runtimeDir, profileDir, engineRoot} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	markerPath := filepath.Join(root, "child-finished")
+	t.Setenv("BP_TEST_DIRECT_DRAIN_MARKER", markerPath)
+	t.Setenv("FONTCONFIG_FILE", "/etc/fonts/fonts.conf")
+	if err := os.WriteFile(filepath.Join(engineRoot, "browser.sh"), []byte("#!/bin/sh\n(sleep 0.15; printf finished > \"$BP_TEST_DIRECT_DRAIN_MARKER\") &\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	backend, err := NewNativeBackend(NativeBackendConfig{EngineRoot: engineRoot})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := backend.Start(context.Background(), BackendStartSpec{
+		BrowserID: "direct-drain", RuntimeDir: runtimeDir, ProfileDir: profileDir, EngineRoot: engineRoot,
+		DisplayDriver: "direct", Launch: engines.LaunchSpec{ExecutableRel: "browser.sh"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-handle.WaitExit():
+	case <-time.After(4 * time.Second):
+		t.Fatal("direct browser process group did not drain")
+	}
+	if data, err := os.ReadFile(markerPath); err != nil || string(data) != "finished" {
+		t.Fatalf("direct child process did not finish before ExitEvent: %q, %v", data, err)
+	}
+}
+
 func waitForLinuxProcessExit(pid int, timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {

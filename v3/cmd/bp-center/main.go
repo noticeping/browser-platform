@@ -52,11 +52,15 @@ func run(args []string, stdout io.Writer) error {
 	origin := flags.String("origin", "", "public center origin")
 	adminPassword := flags.String("admin-password", "", "initial administrator password")
 	passphrase := flags.String("passphrase", "", "capsule recovery passphrase")
+	detach := flags.Bool("detach", false, "start as a background daemon")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected arguments: %s", strings.Join(flags.Args(), " "))
+	}
+	if detached, err := osutil.MaybeDetachDaemon(*dir, *detach, stdout); err != nil || detached {
+		return err
 	}
 	panelOrigin := *origin
 	if panelOrigin == "" {

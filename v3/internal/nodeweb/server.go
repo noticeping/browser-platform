@@ -267,7 +267,7 @@ func New(cfg Config) (*Server, error) {
 		Signer: signer, VaultPub: publicVault, EncKeyID: encKeyID, Store: store, RemoteSink: remote, RemoteKeepCount: remoteKeepCount,
 		Backend: backend, EngineRoot: cfg.EngineRoot, ProfileRoot: filepath.Join(cfg.Dir, "profiles"),
 		RuntimeRoot: filepath.Join(cfg.Dir, "runtime"), CapsulesDir: filepath.Join(cfg.Dir, "capsules"),
-		Plugins: cfg.Plugins, OnExit: display.RemoveBackend,
+		Plugins: cfg.Plugins, OnExit: display.RemoveBackend, HostOS: runtime.GOOS,
 	})
 	if err != nil {
 		store.Close()
@@ -406,19 +406,15 @@ func newRuntimeBackend(cfg Config) (noderuntime.RuntimeBackend, error) {
 		xvnc.Executable = os.Getenv("BP_DISPLAY_LAUNCHER")
 	}
 	selkies := noderuntime.CommandConfig{Executable: os.Getenv("BP_SELKIES_LAUNCHER")}
-	if xvnc.Executable == "" && selkies.Executable == "" {
+	directEnabled := runtime.GOOS == "darwin" || runtime.GOOS == "windows" || runtime.GOOS == "linux" && os.Getenv("BP_DIRECT_DISPLAY") == "1"
+	if xvnc.Executable == "" && selkies.Executable == "" && !directEnabled {
 		fallback := noderuntime.CommandConfig{Executable: "/bin/sh",
 			Args: []string{"-c", "trap 'exit 0' INT TERM; while :; do sleep 1; done", "bp-display"}}
-		if runtime.GOOS == "windows" {
-			fallback = noderuntime.CommandConfig{Executable: os.Getenv("COMSPEC"), Args: []string{"/C", "ping", "-t", "127.0.0.1"}}
-			if fallback.Executable == "" {
-				fallback.Executable = "cmd.exe"
-			}
-		}
 		xvnc, selkies = fallback, fallback
 	}
 	return noderuntime.NewNativeBackend(noderuntime.NativeBackendConfig{
 		EngineRoot: cfg.EngineRoot, XvncCommand: xvnc, SelkiesCommand: selkies,
+		DirectEnabled: directEnabled,
 	})
 }
 
@@ -605,6 +601,9 @@ func (s *Server) stopIdleBrowsers(now time.Time) {
 		idleMode, idleMinutes := policy.IdleMode, policy.IdleMinutes
 		if idleMode == "inherit" {
 			idleMode, idleMinutes = defaults.GlobalIdleMode, defaults.GlobalIdleMinutes
+		}
+		if browser.Config.DisplayDriver == "direct" && idleMode == "disconnected" {
+			continue
 		}
 		if idleMode != "disconnected" || idleMinutes < 1 {
 			continue

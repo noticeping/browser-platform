@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"browser-platform/v3/internal/osutil"
 )
 
 type SelkiesDriver struct{}
@@ -14,6 +16,22 @@ type SelkiesDriver struct{}
 type XvncDriver struct{}
 
 type HeadlessDriver struct{}
+
+type DirectDriver struct{}
+
+func (DirectDriver) Name() string { return "direct" }
+
+func (DirectDriver) Capabilities() DisplayCapabilities { return DisplayCapabilities{} }
+
+func (DirectDriver) Prepare(spec DisplaySpec) (DisplayPlan, error) {
+	if spec.RuntimeDir == "" {
+		return DisplayPlan{}, errors.New("direct display requires a runtime directory")
+	}
+	if err := osutil.EnsurePrivateDir(spec.RuntimeDir); err != nil {
+		return DisplayPlan{}, err
+	}
+	return DisplayPlan{Name: "direct"}, nil
+}
 
 func (HeadlessDriver) Name() string { return "headless" }
 

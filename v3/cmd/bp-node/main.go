@@ -76,7 +76,7 @@ func run(args []string, stdout io.Writer) error {
 	var err error
 	if command == "serve" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		err = serve(ctx, args)
+		err = serve(ctx, args, stdout)
 		stop()
 	}
 	if command == "enroll" {
@@ -88,7 +88,7 @@ func run(args []string, stdout io.Writer) error {
 	return err
 }
 
-func serve(ctx context.Context, args []string) error {
+func serve(ctx context.Context, args []string, stdout io.Writer) error {
 	flags := flag.NewFlagSet("bp-node serve", flag.ContinueOnError)
 	dir := flags.String("dir", "./bp-node-data", "node data directory")
 	listen := flags.String("listen", defaultListen, "direct viewer HTTP listen address (empty disables HTTP)")
@@ -96,11 +96,15 @@ func serve(ctx context.Context, args []string) error {
 	origin := flags.String("origin", "", "allowed direct viewer origin")
 	backend := flags.String("backend", "native", "runtime backend: native or docker")
 	passphrase := flags.String("passphrase", "", "capsule recovery passphrase")
+	detach := flags.Bool("detach", false, "start as a background daemon")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 {
 		return errors.New("unexpected positional arguments")
+	}
+	if detached, err := osutil.MaybeDetachDaemon(*dir, *detach, stdout); err != nil || detached {
+		return err
 	}
 	viewerOrigin, err := resolveOrigin(*origin, *listen)
 	if err != nil {

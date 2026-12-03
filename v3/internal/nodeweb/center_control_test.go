@@ -31,15 +31,38 @@ import (
 
 func TestCenterDispatchCustomFingerprintSeedAndUpdatePreservation(t *testing.T) {
 	node := startTestNode(t)
+	directBackend, err := noderuntime.NewNativeBackend(noderuntime.NativeBackendConfig{EngineRoot: t.TempDir(), DirectEnabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	node.cfg.RuntimeBackend = directBackend
 	region := fptemplates.RegionTemplate{ID: "region-test", Name: "Test Region", Timezone: "Europe/Paris", Languages: []string{"fr-FR"}}
 	display := fptemplates.DisplayTemplate{ID: "display-test", Name: "Test Display", Mode: "fixed", DPR: "fixed-2", Width: 1600, Height: 900}
 	fingerprintJSON, _ := json.Marshal(noderuntime.FingerprintConfig{Region: region, Display: display, OSPersona: "linux"})
 	request := dispatchedBrowser{BrowserID: "browser-custom", OwnerEpoch: 1, Name: "Custom", Engine: "chromix",
-		OSPersona: "linux", DisplayDriver: "selkies", RegionID: region.ID, DisplayID: display.ID,
+		OSPersona: "linux", DisplayDriver: "direct", RegionID: region.ID, DisplayID: display.ID,
 		FingerprintJSON: string(fingerprintJSON), ProxyURL: "http://user:pass@127.0.0.1:3128", ProxySuffixMode: "dot"}
 	config, err := node.dispatchedConfig(request)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if config.DisplayDriver != "direct" {
+		t.Fatalf("dispatched display driver = %q", config.DisplayDriver)
+	}
+	request.DisplayDriver = ""
+	defaultConfig, err := node.dispatchedConfig(request)
+	if err != nil || defaultConfig.DisplayDriver != "direct" {
+		t.Fatalf("empty display driver default = %q, %v", defaultConfig.DisplayDriver, err)
+	}
+	request.DisplayDriver = "direct"
+	if got := node.activationDisplayDriver("direct", "selkies"); got != "direct" {
+		t.Fatalf("direct driver activation selection = %q", got)
+	}
+	if got := node.activationDisplayDriver("", "selkies"); got != "direct" {
+		t.Fatalf("empty activation driver default = %q", got)
+	}
+	if got := (&Server{}).activationDisplayDriver("", "direct"); got != "selkies" {
+		t.Fatalf("empty activation driver without available list = %q", got)
 	}
 	var first noderuntime.FingerprintConfig
 	if err := json.Unmarshal([]byte(config.FingerprintJSON), &first); err != nil {
@@ -55,7 +78,7 @@ func TestCenterDispatchCustomFingerprintSeedAndUpdatePreservation(t *testing.T) 
 	updatedDisplay := fptemplates.DisplayTemplate{ID: "display-updated", Name: "Updated Display", Mode: "fixed", DPR: "fixed-3", Width: 1920, Height: 1080}
 	updatedJSON, _ := json.Marshal(noderuntime.FingerprintConfig{Seed: 99, Persona: fptemplates.DeriveRoundPersona("other", "camoufox", "round-2", ""),
 		Region: updatedRegion, Display: updatedDisplay, OSPersona: "windows"})
-	payload, _ := json.Marshal(map[string]string{"name": "Updated", "display_driver": "selkies", "os_persona": "windows",
+	payload, _ := json.Marshal(map[string]string{"name": "Updated", "display_driver": "direct", "os_persona": "windows",
 		"region_id": updatedRegion.ID, "display_id": updatedDisplay.ID, "proxy_mode": "keep", "fingerprint_json": string(updatedJSON),
 		"proxy_suffix_mode": "dot", "proxy_ca_pem": "", "cache_mode": "local_cached", "lease_policy": "offline_autonomous"})
 	recorder := httptest.NewRecorder()
@@ -67,6 +90,20 @@ func TestCenterDispatchCustomFingerprintSeedAndUpdatePreservation(t *testing.T) 
 	stored, err := node.store.LoadBrowser("browser-custom")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if stored.Config.DisplayDriver != "direct" {
+		t.Fatalf("updated display driver = %q", stored.Config.DisplayDriver)
+	}
+	emptyDriverPayload := strings.Replace(string(payload), `"display_driver":"direct"`, `"display_driver":""`, 1)
+	emptyDriverResponse := httptest.NewRecorder()
+	node.internalTunnelHandler().ServeHTTP(emptyDriverResponse, httptest.NewRequest(http.MethodPost,
+		"/_center/browsers/browser-custom/config", strings.NewReader(emptyDriverPayload)))
+	if emptyDriverResponse.Code != http.StatusOK {
+		t.Fatalf("empty display driver update returned %d: %s", emptyDriverResponse.Code, emptyDriverResponse.Body.String())
+	}
+	stored, err = node.store.LoadBrowser("browser-custom")
+	if err != nil || stored.Config.DisplayDriver != "direct" {
+		t.Fatalf("empty display driver update = %q, %v", stored.Config.DisplayDriver, err)
 	}
 	var after noderuntime.FingerprintConfig
 	if err := json.Unmarshal([]byte(stored.Config.FingerprintJSON), &after); err != nil {

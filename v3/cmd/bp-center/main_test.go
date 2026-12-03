@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,11 +13,50 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"browser-platform/v3/internal/backupsink"
 	"browser-platform/v3/internal/buildinfo"
 	"browser-platform/v3/internal/center"
 )
+
+func TestCenterServeDetachStartsBackgroundChild(t *testing.T) {
+	previousArgs := os.Args
+	os.Args = []string{previousArgs[0], "-test.run=TestCenterDetachChild"}
+	defer func() { os.Args = previousArgs }()
+	t.Setenv("BP_DAEMON_DETACHED", "")
+	for _, entryPoint := range []string{"serve", "default"} {
+		t.Run(entryPoint, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "center")
+			args := []string{"--dir", dir, "--listen=127.0.0.1:0", "--detach"}
+			if entryPoint == "serve" {
+				args = append([]string{"serve"}, args...)
+			}
+			var output bytes.Buffer
+			if err := run(args, &output); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(output.String(), "Started detached daemon") {
+				t.Fatalf("detach command output = %q", output.String())
+			}
+			deadline := time.Now().Add(5 * time.Second)
+			for time.Now().Before(deadline) {
+				data, err := os.ReadFile(filepath.Join(dir, "daemon.log"))
+				if err == nil && strings.Contains(string(data), "center-daemon-child") {
+					return
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			t.Fatal("detached center child did not write its daemon log")
+		})
+	}
+}
+
+func TestCenterDetachChild(t *testing.T) {
+	if os.Getenv("BP_DAEMON_DETACHED") == "1" {
+		_, _ = fmt.Fprintln(os.Stdout, "center-daemon-child")
+	}
+}
 
 func TestVersionOutput(t *testing.T) {
 	for _, argument := range []string{"version", "--version", "-version"} {

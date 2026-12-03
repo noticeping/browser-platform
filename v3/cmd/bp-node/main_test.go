@@ -3,13 +3,50 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"browser-platform/v3/internal/buildinfo"
 )
+
+func TestServeDetachStartsBackgroundChild(t *testing.T) {
+	previousArgs := os.Args
+	os.Args = []string{previousArgs[0], "-test.run=TestServeDetachChild"}
+	defer func() { os.Args = previousArgs }()
+	t.Setenv("BP_DAEMON_DETACHED", "")
+	dir := filepath.Join(t.TempDir(), "node")
+	var output bytes.Buffer
+	if err := serve(context.Background(), []string{"--dir", dir, "--listen=", "--detach"}, &output); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "Started detached daemon") {
+		t.Fatalf("detach command output = %q", output.String())
+	}
+	waitForDaemonLog(t, filepath.Join(dir, "daemon.log"), "node-daemon-child")
+}
+
+func TestServeDetachChild(t *testing.T) {
+	if os.Getenv("BP_DAEMON_DETACHED") == "1" {
+		_, _ = fmt.Fprintln(os.Stdout, "node-daemon-child")
+	}
+}
+
+func waitForDaemonLog(t *testing.T, path, marker string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		data, err := os.ReadFile(path)
+		if err == nil && strings.Contains(string(data), marker) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("detached child did not write %q to %s", marker, path)
+}
 
 func TestVersionOutput(t *testing.T) {
 	for _, argument := range []string{"version", "--version", "-version"} {
@@ -51,7 +88,7 @@ func TestServeWithHTTPDisabled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	time.AfterFunc(25*time.Millisecond, cancel)
 	startedAt := time.Now()
-	if err := serve(ctx, []string{"--listen=", "--dir", dir}); err != nil {
+	if err := serve(ctx, []string{"--listen=", "--dir", dir}, &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
 	if time.Since(startedAt) < 20*time.Millisecond {

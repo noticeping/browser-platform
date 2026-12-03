@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -219,7 +220,7 @@ func (m *SessionManager) Create(ctx context.Context, spec CreateSessionSpec) (Ep
 		return EphemeralSessionSummary{}, fmt.Errorf("%w: %v", ErrSessionInvalid, err)
 	}
 	displayMode := spec.DisplayMode
-	if displayMode != "xvnc" && displayMode != "headless" {
+	if displayMode != "xvnc" && displayMode != "headless" && displayMode != "direct" {
 		return EphemeralSessionSummary{}, fmt.Errorf("%w: unsupported display mode", ErrSessionInvalid)
 	}
 	if spec.MaxSessions <= 0 {
@@ -403,7 +404,7 @@ func (m *SessionManager) Create(ctx context.Context, spec CreateSessionSpec) (Ep
 	persona.FingerprintSeed = seed
 	launch, err := plugin.BuildLaunchSpec(engines.LaunchInput{
 		Seed: seed, Persona: persona, Region: spec.Region, Display: spec.Display, OSPersona: spec.OSPersona,
-		ProxyAddr: proxyAddr, UserDataDir: userDataDir, Headless: displayMode == "headless", ControlProtocol: protocol,
+		TargetOS: runtime.GOOS, ProxyAddr: proxyAddr, UserDataDir: userDataDir, Headless: displayMode == "headless", ControlProtocol: protocol,
 	})
 	if err != nil {
 		return fail(err, true)
@@ -705,6 +706,9 @@ func (m *SessionManager) Capabilities(displayDrivers []string) AutomationCapabil
 	displayModes := []string{"headless"}
 	if slices.Contains(displayDrivers, "xvnc") {
 		displayModes = append(displayModes, "xvnc")
+	}
+	if slices.Contains(displayDrivers, "direct") {
+		displayModes = append(displayModes, "direct")
 	}
 	engineProtocols := make(map[string][]string, len(m.cfg.Plugins))
 	for name, plugin := range m.cfg.Plugins {

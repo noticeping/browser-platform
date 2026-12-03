@@ -5,14 +5,14 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"time"
 )
 
 type EphemeralProcRecord struct {
-	PGID        int   `json:"pgid"`
-	PID         int   `json:"pid"`
-	DisplayPGID int   `json:"display_pgid,omitempty"`
-	CreatedAt   int64 `json:"created_at"`
+	PGID        int    `json:"pgid"`
+	PID         int    `json:"pid"`
+	DisplayPGID int    `json:"display_pgid,omitempty"`
+	CreateTime  uint64 `json:"create_time,omitempty"`
+	CreatedAt   int64  `json:"created_at"`
 }
 
 func WriteEphemeralProcRecord(runtimeDir string, rec EphemeralProcRecord) error {
@@ -63,12 +63,5 @@ func CleanupEphemeralProcDir(sessionDir string) error {
 	if err := json.Unmarshal(encoded, &record); err != nil {
 		return err
 	}
-	var cleanupErr error
-	if record.PGID > 1 {
-		cleanupErr = errors.Join(cleanupErr, terminateProcessGroup(record.PGID, 5*time.Second))
-	}
-	if record.DisplayPGID > 1 && record.DisplayPGID != record.PGID {
-		cleanupErr = errors.Join(cleanupErr, terminateProcessGroup(record.DisplayPGID, 5*time.Second))
-	}
-	return cleanupErr
+	return cleanupEphemeralProcRecord(record)
 }
