@@ -111,14 +111,15 @@ func (s *Server) browserSummary(browser sqlstore.CenterBrowserRecord, node sqlst
 	if engineLabel == "" {
 		engineLabel = engine
 	}
-	displayDriver := snapshot.DisplayDriver
-	if displayDriver == "" {
-		displayDriver = "xvnc"
-	}
+	displayDriver := s.browserDisplayDriver(browser, snapshot)
 	displayLabel := "TigerVNC / Xvnc"
 	if displayDriver == "selkies" {
 		displayLabel = "Selkies WebStream"
 	}
+	if displayDriver == "direct" {
+		displayLabel = "本机桌面弹窗 (Direct)"
+	}
+	nodeCaps := parseNodeRuntimeCaps(node.CapabilitiesJSON)
 	nodeName := node.Name
 	if nodeName == "" {
 		nodeName = browser.OwnerNodeID
@@ -171,6 +172,9 @@ func (s *Server) browserSummary(browser sqlstore.CenterBrowserRecord, node sqlst
 	if isRunning {
 		runState = "running"
 		state, tone, filter = "运行中", "success", "running"
+		if displayDriver == "direct" {
+			state = "桌面运行中"
+		}
 	}
 	if snapshot.RunState == "sealing_local" {
 		state, tone, filter = "封存中", "info", "running"
@@ -179,9 +183,13 @@ func (s *Server) browserSummary(browser sqlstore.CenterBrowserRecord, node sqlst
 		state, tone, filter = "纪元围栏", "danger", "fenced"
 	}
 	directCfg, _ := s.NodeDirectConfig(browser.OwnerNodeID)
+	hasDirectOrigin := directCfg.DirectOrigin != "" && displayDriver != "direct"
 	openModeLabel := "中心转发"
-	if directCfg.DirectOrigin != "" && directCfg.PreferDirect {
+	if hasDirectOrigin && directCfg.PreferDirect {
 		openModeLabel = "节点直连"
+	}
+	if displayDriver == "direct" {
+		openModeLabel = "本机窗口"
 	}
 	policy := noderuntime.ParseBrowserPolicy(snapshot.PolicyJSON)
 	if len(policy.Accounts) == 0 && len(snapshot.Accounts) > 0 {
@@ -291,7 +299,7 @@ func (s *Server) browserSummary(browser sqlstore.CenterBrowserRecord, node sqlst
 		CacheMode: cacheMode, CacheLabel: cacheLabel, LeasePolicy: browser.LeasePolicy, LeaseLabel: leaseLabel(browser.LeasePolicy),
 		OwnerEpoch: browser.OwnerEpoch, LatestStateSeq: browser.LatestStateSeq, ConfigRev: browser.ConfigRev,
 		RunState: runState, IsRunning: isRunning, StateLabel: state, StateTone: tone, FilterState: filter,
-		HasDirectOrigin: directCfg.DirectOrigin != "", PreferDirect: directCfg.PreferDirect, DirectOrigin: directCfg.DirectOrigin,
+		HasDirectOrigin: hasDirectOrigin, PreferDirect: directCfg.PreferDirect, DirectOrigin: directCfg.DirectOrigin,
 		OpenModeLabel: openModeLabel, Tags: snapshot.Tags, TagsCSV: tagsCSV, Notes: snapshot.Notes,
 		HasConflict: browser.ConflictJSON != "" && browser.ConflictJSON != "[]", Fenced: browser.EpochConflictFenced,
 		SessionMode: policy.SessionMode, SessionModeLabel: sessionModeLabel, StartURL: policy.StartURL,
@@ -304,7 +312,25 @@ func (s *Server) browserSummary(browser sqlstore.CenterBrowserRecord, node sqlst
 		DiskWarn: diskWarn, DiskWarnThresholdMiB: effectiveWarn,
 		ProcessMemMiB: snapshot.ProcessMemMiB, ActiveRound: snapshot.ActiveRound,
 		PinnedSnapshotsCount: snapshot.PinnedSnapshotsCount, Collab: snapshot.CollabState,
+		NodeGOOS: nodeCaps.GOOS, NodeGOARCH: nodeCaps.GOARCH,
+		OSPersonaMismatch: osPersonaMismatchWarning(nodeCaps.GOOS, osPersona),
 	}
+}
+
+func (s *Server) browserDisplayDriver(browser sqlstore.CenterBrowserRecord, snapshot browserSnapshot) string {
+	if snapshot.DisplayDriver != "" {
+		return snapshot.DisplayDriver
+	}
+	if len(browser.DesiredConfigCipher) > 0 {
+		plain, err := s.store.OpenDesiredBrowserConfig(browser.DesiredConfigCipher)
+		if err == nil {
+			var desired centerDispatchedBrowser
+			if json.Unmarshal([]byte(plain), &desired) == nil && desired.DisplayDriver != "" {
+				return desired.DisplayDriver
+			}
+		}
+	}
+	return "xvnc"
 }
 
 func (s *Server) resolveBrowserProxyName(browser sqlstore.CenterBrowserRecord, proxySummary string) string {
@@ -643,28 +669,38 @@ func (s *Server) openBrowserView(w http.ResponseWriter, r *http.Request, session
 	}
 	var snapshot browserSnapshot
 	_ = json.Unmarshal([]byte(browser.SnapshotJSON), &snapshot)
+	displayDriver := s.browserDisplayDriver(browser, snapshot)
 	node, _ := s.store.GetNode(browser.OwnerNodeID)
 	label := snapshot.Name
 	if label == "" {
 		label = browserID
 	}
 	title, subtitle := "正在启动浏览器", "正在准备隔离环境、初始化显示驱动并建立远程会话，请稍候…"
+	buttonLabel := "继续进入远程画面"
 	if snapshot.RunState == "running" {
 		title, subtitle = "正在连接远程画面", "实例已就绪，正在建立安全看屏会话，请稍候…"
 	}
 	modeBadge := "TigerVNC / Xvnc"
-	if snapshot.DisplayDriver == "selkies" {
+	if displayDriver == "selkies" {
 		modeBadge = "正版 Selkies 2.2"
+	}
+	if displayDriver == "direct" {
+		modeBadge = "本机桌面弹窗 (Direct)"
+		buttonLabel = "进入本机协同控制"
+		title, subtitle = "正在拉起本机桌面浏览器", "正在目标节点桌面直接弹出原生浏览器窗口并准备人机协同控制页，请稍候…"
+		if snapshot.RunState == "running" {
+			title, subtitle = "正在打开本机协同控制页", "浏览器已在目标节点本机桌面运行，正在进入中心人机协同与轮次控制页…"
+		}
 	}
 	hidden := map[string]string{"csrf": r.FormValue("csrf")}
 	if passphrase := r.FormValue("passphrase"); passphrase != "" {
 		hidden["passphrase"] = passphrase
 	}
-	if mode := r.FormValue("mode"); mode != "" {
+	if mode := r.FormValue("mode"); mode != "" && displayDriver != "direct" {
 		hidden["mode"] = mode
 	}
 	_ = uikit.RenderHandoff(w, http.StatusOK, uikit.HandoffView{
-		Title: title, Subtitle: subtitle, ButtonLabel: "继续进入远程画面",
+		Title: title, Subtitle: subtitle, ButtonLabel: buttonLabel,
 		Label: label, BrowserID: browserID, NodeLabel: node.Name, ModeBadge: modeBadge,
 		SessionMode: snapshot.SessionMode, ActionURL: "/browsers/" + browserID + "/launch",
 		HiddenFields: hidden, Palette: settingOr(s.store, "palette", "ocean"), Theme: settingOr(s.store, "theme", "light"),
@@ -679,12 +715,17 @@ func (s *Server) launchBrowserView(w http.ResponseWriter, r *http.Request, sessi
 	}
 	var snapshot browserSnapshot
 	_ = json.Unmarshal([]byte(browser.SnapshotJSON), &snapshot)
+	displayDriver := s.browserDisplayDriver(browser, snapshot)
 	if snapshot.RunState != "running" {
 		if _, err := s.StartManagedBrowser(browserID, r.FormValue("passphrase")); err != nil {
 			s.setFlash(sessionID, "自动启动浏览器失败："+err.Error(), "danger")
 			http.Redirect(w, r, "/browsers/"+browserID, http.StatusSeeOther)
 			return
 		}
+	}
+	if displayDriver == "direct" {
+		http.Redirect(w, r, "/view/"+browserID+"/", http.StatusSeeOther)
+		return
 	}
 	directCfg, _ := s.NodeDirectConfig(browser.OwnerNodeID)
 	mode := r.FormValue("mode")

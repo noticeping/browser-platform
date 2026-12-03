@@ -378,6 +378,7 @@ func (s *Server) deleteSnapshotAction(w http.ResponseWriter, r *http.Request, se
 }
 
 func (s *Server) openBrowserRoundAction(w http.ResponseWriter, r *http.Request, sessionID, browserID string) {
+	next := safeReturnPath(r.FormValue("return"), "/browsers/"+browserID)
 	accountKey := strings.TrimSpace(r.FormValue("account_key"))
 	roundID := strings.TrimSpace(r.FormValue("round_id"))
 	if roundID == "" {
@@ -385,27 +386,28 @@ func (s *Server) openBrowserRoundAction(w http.ResponseWriter, r *http.Request, 
 	}
 	if accountKey == "" {
 		s.setFlash(sessionID, "请填写本轮次的粘性账号标识 (account_key)", "danger")
-		http.Redirect(w, r, "/browsers/"+browserID, http.StatusSeeOther)
+		http.Redirect(w, r, next, http.StatusSeeOther)
 		return
 	}
 	status, err := s.OpenBrowserRound(r.Context(), browserID, roundID, accountKey, r.FormValue("passphrase"))
 	if err != nil {
 		s.setFlash(sessionID, "开启轮转轮次失败："+err.Error(), "danger")
-		http.Redirect(w, r, "/browsers/"+browserID, http.StatusSeeOther)
+		http.Redirect(w, r, next, http.StatusSeeOther)
 		return
 	}
-	s.setFlash(sessionID, fmt.Sprintf("已开启新轮次 %s（粘性标识：%s），点击「打开远程画面」即可操作", status.RoundID, status.AccountKey), "success")
-	http.Redirect(w, r, "/browsers/"+browserID, http.StatusSeeOther)
+	s.setFlash(sessionID, fmt.Sprintf("已开启新轮次 %s（粘性标识：%s）", status.RoundID, status.AccountKey), "success")
+	http.Redirect(w, r, next, http.StatusSeeOther)
 }
 
 func (s *Server) closeBrowserRoundAction(w http.ResponseWriter, r *http.Request, sessionID, browserID string) {
+	next := safeReturnPath(r.FormValue("return"), "/browsers/"+browserID)
 	if _, err := s.CloseBrowserRound(r.Context(), browserID); err != nil {
 		s.setFlash(sessionID, "关闭轮转轮次失败："+err.Error(), "danger")
-		http.Redirect(w, r, "/browsers/"+browserID, http.StatusSeeOther)
+		http.Redirect(w, r, next, http.StatusSeeOther)
 		return
 	}
 	s.setFlash(sessionID, "当前轮次已关闭，临时轮转目录已清空且未污染基线胶囊", "success")
-	http.Redirect(w, r, "/browsers/"+browserID, http.StatusSeeOther)
+	http.Redirect(w, r, next, http.StatusSeeOther)
 }
 
 func (s *Server) saveBrowserDefaultsAction(w http.ResponseWriter, r *http.Request, sessionID string) {

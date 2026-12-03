@@ -51,6 +51,8 @@ type FingerprintHealthRow struct {
 	ProxySummary         string                 `json:"proxy_summary,omitempty"`
 	ProxyDeclaredCountry string                 `json:"proxy_declared_country"`
 	ProxyDetectedCountry string                 `json:"proxy_detected_country"`
+	NodeGOOS             string                 `json:"node_goos,omitempty"`
+	OSPersonaNotice      string                 `json:"os_persona_notice,omitempty"`
 	DriftReasons         []string               `json:"drift_reasons"`
 	FP5                  *noderuntime.FP5Report `json:"fp5,omitempty"`
 	OverallLevel         string                 `json:"overall_level"`
@@ -261,8 +263,10 @@ func (s *Server) BuildFingerprintHealth() (FingerprintHealthReport, error) {
 	}
 	nodes, _ := s.store.ListNodes()
 	nodeNames := make(map[string]string, len(nodes))
+	nodeGOOS := make(map[string]string, len(nodes))
 	for _, node := range nodes {
 		nodeNames[node.ID] = node.Name
+		nodeGOOS[node.ID] = parseNodeRuntimeCaps(node.CapabilitiesJSON).GOOS
 	}
 	geoEnabled, geoSource, _ := s.GeoIPStatus()
 	proxies, err := s.ListStructuredProxies()
@@ -286,6 +290,7 @@ func (s *Server) BuildFingerprintHealth() (FingerprintHealthReport, error) {
 			OwnerNodeName: nodeName, RunState: snapshot.RunState, Engine: snapshot.Engine,
 			EngineVersion: snapshot.EngineVersion, OS: snapshot.OSPersona, Region: snapshot.RegionName,
 			Timezone: snapshot.Timezone, ExpectedCountry: expectedCountry(snapshot.RegionID, snapshot.Timezone),
+			NodeGOOS: nodeGOOS[browser.OwnerNodeID], OSPersonaNotice: osPersonaMismatchWarning(nodeGOOS[browser.OwnerNodeID], snapshot.OSPersona),
 			DriftReasons: []string{}}
 		if proxySummary := strings.TrimSpace(snapshot.ProxySummary); proxySummary != "" && !strings.EqualFold(proxySummary, "direct") {
 			row.ProxySummary = proxySummary

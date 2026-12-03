@@ -103,6 +103,17 @@ type BrowserSummaryRow struct {
 	ActiveRound            bool
 	PinnedSnapshotsCount   int
 	Collab                 noderuntime.CollabState
+	NodeGOOS               string
+	NodeGOARCH             string
+	OSPersonaMismatch      string
+}
+
+type DirectBrowserControlView struct {
+	CSRF    string
+	Browser BrowserSummaryRow
+	Node    NodeSummaryRow
+	Collab  noderuntime.CollabState
+	Round   noderuntime.RoundStatus
 }
 
 type NodeEnginePill struct {
@@ -855,6 +866,18 @@ func RenderCenterSettingsPage(w http.ResponseWriter, status int, meta PageMeta, 
 	return renderCenterShell(w, status, meta, "", body)
 }
 
+func RenderDirectBrowserControlPage(w http.ResponseWriter, status int, meta PageMeta, view DirectBrowserControlView) error {
+	header, err := renderCenterFragment("direct-browser-view-header", view)
+	if err != nil {
+		return err
+	}
+	body, err := renderCenterFragment("direct-browser-view-body", view)
+	if err != nil {
+		return err
+	}
+	return renderCenterShell(w, status, meta, header, body)
+}
+
 func renderCenterShell(w http.ResponseWriter, status int, meta PageMeta, header, body template.HTML) error {
 	return uikit.RenderShell(w, status, uikit.Shell{
 		AppTitle:     "管理中心",
@@ -880,7 +903,7 @@ func renderCenterShell(w http.ResponseWriter, status int, meta PageMeta, header,
 	})
 }
 
-func renderCenterFragment[T DirectoryView | CenterBrowserDetailView | NodesPageView | NodeEnginesPageView | NodeEnrollView | FingerprintsPageView | FingerprintHealthPageView | ProxiesPageView | TokensPageView | MCPAuditPageView | SessionAuditPageView | OAuthAuthorizePageView | MigrationsPageView | CommandsPageView | CenterSettingsView](name string, data T) (template.HTML, error) {
+func renderCenterFragment[T DirectoryView | CenterBrowserDetailView | DirectBrowserControlView | NodesPageView | NodeEnginesPageView | NodeEnrollView | FingerprintsPageView | FingerprintHealthPageView | ProxiesPageView | TokensPageView | MCPAuditPageView | SessionAuditPageView | OAuthAuthorizePageView | MigrationsPageView | CommandsPageView | CenterSettingsView](name string, data T) (template.HTML, error) {
 	var buf bytes.Buffer
 	if err := centerTemplates.ExecuteTemplate(&buf, name, data); err != nil {
 		return "", err

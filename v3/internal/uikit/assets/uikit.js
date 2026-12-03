@@ -433,6 +433,7 @@
     const defaultMTLS = `https://${new URL(centerOrigin, location.origin).hostname}:29900`;
     const modeRadios = [...wiz.querySelectorAll('[data-wiz-mode]')];
     const displayRadios = [...wiz.querySelectorAll('[data-wiz-display]')];
+    const displayWrap = wiz.querySelector('[data-wiz-display-wrap]');
     const privRadios = [...wiz.querySelectorAll('[data-wiz-priv]')];
     const privWrap = wiz.querySelector('[data-wiz-priv-wrap]');
     const pathGrid = wiz.querySelector('[data-wiz-path-grid]');
@@ -468,7 +469,9 @@
       docker: '/var/lib/bp-node',
       aio: './bp-node-data',
       'native:nonroot': '$HOME/bp-node',
-      'native:root': '/var/lib/bp-node'
+      'native:root': '/var/lib/bp-node',
+      macos: '$HOME/.bp-node',
+      windows: '$env:LOCALAPPDATA\\bp-node'
     };
     const dirState = { ...defaultDirs };
     let activeTab = 'primary';
@@ -480,8 +483,8 @@
     };
     const trimSlash = raw => {
       const v = (raw || '').trim();
-      if (!v || v === '/') return v;
-      return v.replace(/\/+$/, '');
+      if (!v || v === '/' || /^[A-Za-z]:\\$/.test(v)) return v;
+      return v.replace(/[\\/]+$/, '');
     };
     const toSystemdUserPath = raw => {
       const v = trimSlash(raw) || '$HOME/bp-node';
@@ -513,6 +516,8 @@
       const priv = checkedValue(privRadios, 'nonroot');
       const key = currentDirKey();
       const isNativeRoot = mode === 'native' && priv === 'root';
+      const isDesktopOS = mode === 'macos' || mode === 'windows';
+      if (displayWrap) displayWrap.hidden = isDesktopOS;
       if (privWrap) privWrap.hidden = mode !== 'native';
       if (installWrap) installWrap.hidden = !isNativeRoot;
       if (pathGrid) pathGrid.classList.toggle('is-three-col', isNativeRoot);
@@ -521,7 +526,11 @@
         dirInput.placeholder = defaultDirs[key] || '/var/lib/bp-node';
       }
       if (dirLabel) {
-        if (mode === 'native' && priv === 'nonroot') {
+        if (mode === 'macos') {
+          dirLabel.innerHTML = 'macOS 部署根目录（<code>$BP_ROOT</code>，普通用户目录免 sudo）';
+        } else if (mode === 'windows') {
+          dirLabel.innerHTML = 'Windows 部署根目录（<code>$BpRoot</code>，当前登录用户目录）';
+        } else if (mode === 'native' && priv === 'nonroot') {
           dirLabel.innerHTML = '部署根目录（<code>$BP_ROOT</code>，可改为任意有权限目录）';
         } else if (isNativeRoot) {
           dirLabel.innerHTML = '数据目录（<code>--dir</code>）';
@@ -530,7 +539,11 @@
         }
       }
       if (pathHint) {
-        if (mode === 'docker') {
+        if (mode === 'macos') {
+          pathHint.textContent = '二进制、SQLite、密钥、胶囊与 .app 浏览器内核全部收敛在该目录（需 APFS/HFS+ 本地盘，自动启用 Direct 本机窗口与回环 MCP）。';
+        } else if (mode === 'windows') {
+          pathHint.textContent = '程序、数据、胶囊与预编译内核全部收敛在该目录（需本地 NTFS 盘，自动收紧当前用户 ACL 并启用 Direct 弹窗与 JobObject 排空）。';
+        } else if (mode === 'docker') {
           pathHint.textContent = '所有 SQLite、密钥、胶囊与浏览器内核统一落在宿主机该目录，并透传至 BP_HOST_DATA_DIR（需本地盘，不支持 NFS/SMB）。';
         } else if (mode === 'aio') {
           pathHint.textContent = '单容器全部数据与内核收敛于此目录，免挂 docker.sock（需本地盘，不支持 NFS/SMB）。';
@@ -611,17 +624,27 @@
               : '默认通过中心转发看屏（本机仅回环监听 17980，后续在「节点管理」填直连域名即可免重启热切直连）');
       }
 
-      const labels = mode === 'native'
-        ? (priv === 'root'
-            ? { primary: '直接后台启动 (nohup · 临时)', secondary: 'bp-node.service (systemd 系统服务 · 推荐)' }
-            : { primary: '直接后台启动 (nohup · 临时)', secondary: 'bp-node.service (systemd --user · 推荐)' })
-        : { primary: 'docker run 命令', secondary: 'compose.yaml' };
+      const labels = mode === 'macos'
+        ? { primary: '终端快速启动 (--detach)', secondary: 'io.bp.node.plist (launchd 用户代理 · 推荐)' }
+        : (mode === 'windows'
+            ? { primary: 'PowerShell 快速启动 (--detach)', secondary: '登录自启计划任务 (InteractiveToken · 推荐)' }
+            : (mode === 'native'
+                ? (priv === 'root'
+                    ? { primary: '直接后台启动 (nohup · 临时)', secondary: 'bp-node.service (systemd 系统服务 · 推荐)' }
+                    : { primary: '直接后台启动 (nohup · 临时)', secondary: 'bp-node.service (systemd --user · 推荐)' })
+                : { primary: 'docker run 命令', secondary: 'compose.yaml' }));
       tabBtns.forEach(btn => {
         btn.textContent = labels[btn.dataset.wizTab] || btn.textContent;
       });
 
       if (badgeEl) {
-        if (mode === 'docker') {
+        if (mode === 'macos') {
+          badgeEl.className = 'badge info';
+          badgeEl.textContent = 'Direct · macOS 原生桌面免容器直跑（本机窗口 + 回环 CDP/BiDi 后台 MCP）';
+        } else if (mode === 'windows') {
+          badgeEl.className = 'badge info';
+          badgeEl.textContent = 'Direct · Windows 原生桌面免容器直跑（交互桌面会话 + JobObject 排空）';
+        } else if (mode === 'docker') {
           badgeEl.className = 'badge success';
           badgeEl.textContent = 'Tier 1 · 内核级 Docker 内部隔离网段 + 独立 Relay 防漏强隔离';
         } else if (mode === 'aio') {
@@ -660,6 +683,157 @@
       };
 
       const enrollTail = `--center ${centerOrigin}${mtlsFlag} --token ${token}${replaceFlag}`;
+
+      if (mode === 'macos') {
+        const macRoot = dataDir || '$HOME/.bp-node';
+        const plistListenArgs = isHeadless
+          ? ['    <string>--listen=</string>']
+          : (isDirect
+              ? ['    <string>--listen</string>', '    <string>127.0.0.1:17980</string>', '    <string>--origin</string>', `    <string>${domain}</string>`]
+              : (isBuiltinTLS
+                  ? ['    <string>--listen</string>', '    <string>127.0.0.1:17980</string>', '    <string>--tls-listen</string>', `    <string>:${tlsPort}</string>`]
+                  : ['    <string>--listen</string>', '    <string>127.0.0.1:17980</string>']));
+        const macServeFlag = isHeadless
+          ? '--listen=""'
+          : (isDirect
+              ? `--listen 127.0.0.1:17980 --origin ${domain}`
+              : (isBuiltinTLS ? `--listen 127.0.0.1:17980 --tls-listen :${tlsPort}` : '--listen 127.0.0.1:17980'));
+        if (activeTab === 'secondary') {
+          const plistText = [
+            '<?xml version="1.0" encoding="UTF-8"?>',
+            '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+            '<plist version="1.0">',
+            '<dict>',
+            '  <key>Label</key>',
+            '  <string>io.bp.node</string>',
+            '  <key>LimitLoadToSessionType</key>',
+            '  <string>Aqua</string>',
+            '  <key>ProcessType</key>',
+            '  <string>Interactive</string>',
+            '  <key>ProgramArguments</key>',
+            '  <array>',
+            '    <string>__BP_ROOT__/bin/bp-node</string>',
+            '    <string>serve</string>',
+            '    <string>--dir</string>',
+            '    <string>__BP_ROOT__/data</string>',
+            ...plistListenArgs,
+            '    <string>--backend</string>',
+            '    <string>native</string>',
+            '  </array>',
+            '  <key>RunAtLoad</key>',
+            '  <true/>',
+            '  <key>KeepAlive</key>',
+            '  <true/>',
+            '  <key>StandardOutPath</key>',
+            '  <string>__BP_ROOT__/logs/bp-node.log</string>',
+            '  <key>StandardErrorPath</key>',
+            '  <string>__BP_ROOT__/logs/bp-node.log</string>',
+            '</dict>',
+            '</plist>'
+          ].join('\n');
+          outEl.textContent = plistText;
+          setDownload('io.bp.node.plist', 'application/xml;charset=utf-8', plistText);
+          if (followupBox && followupOut) {
+            followupBox.hidden = false;
+            if (followupTitle) followupTitle.textContent = '下载或保存 io.bp.node.plist 后，在 macOS 终端按顺序安装 LaunchAgent 并完成注册：';
+            followupOut.textContent = [
+              `export BP_ROOT="${macRoot}"`,
+              'mkdir -p "$BP_ROOT"/{bin,data,logs} "$HOME/Library/LaunchAgents"',
+              'ARCH=$(uname -m | sed \'s/x86_64/amd64/\')',
+              `curl -fsSL "${RELEASE_BASE}/bp-node-darwin-\${ARCH}.tar.gz" | tar -xz -C "$BP_ROOT/bin"`,
+              'xattr -dr com.apple.quarantine "$BP_ROOT/bin" 2>/dev/null || true',
+              'chmod +x "$BP_ROOT/bin/bp-node"',
+              'sed "s|__BP_ROOT__|$BP_ROOT|g" io.bp.node.plist > "$HOME/Library/LaunchAgents/io.bp.node.plist"',
+              'launchctl bootout "gui/$(id -u)/io.bp.node" 2>/dev/null || true',
+              'launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/io.bp.node.plist"',
+              '',
+              '# 等待 1 秒后执行一次性注册（注册后前往「节点管理 → 引擎」一键安装 macOS 预编译内核）',
+              `sleep 1 && "$BP_ROOT/bin/bp-node" enroll --dir "$BP_ROOT/data" --name "${nodeName}" \\`,
+              `  ${enrollTail}`
+            ].join('\n');
+          }
+        } else {
+          outEl.textContent = [
+            `export BP_ROOT="${macRoot}"`,
+            'mkdir -p "$BP_ROOT"/{bin,data,logs}',
+            'ARCH=$(uname -m | sed \'s/x86_64/amd64/\')',
+            `curl -fsSL "${RELEASE_BASE}/bp-node-darwin-\${ARCH}.tar.gz" | tar -xz -C "$BP_ROOT/bin"`,
+            'xattr -dr com.apple.quarantine "$BP_ROOT/bin" 2>/dev/null || true',
+            'chmod +x "$BP_ROOT/bin/bp-node"',
+            '',
+            '# 免容器后台守护启动（自动开启 Direct 本机桌面弹窗与回环 MCP 控制）',
+            `"$BP_ROOT/bin/bp-node" serve --detach --dir "$BP_ROOT/data" ${macServeFlag} --backend native`,
+            '',
+            '# 等待 1 秒后执行一次性注册',
+            `sleep 1 && "$BP_ROOT/bin/bp-node" enroll --dir "$BP_ROOT/data" --name "${nodeName}" \\`,
+            `  ${enrollTail}`
+          ].join('\n');
+        }
+        if (noteEl) {
+          noteEl.hidden = false;
+          noteEl.innerHTML = '<div><strong>macOS 原生桌面节点要点：</strong>'
+            + '① 全程免 Docker、免 <code>sudo</code>，必须在<strong>已登录图形桌面用户（Aqua Session）</strong>下运行，以便直接弹出 <code>Chromix.app</code> / <code>Camoufox.app</code> 原生窗口；'
+            + '② 注册上线后进入「节点管理 → 引擎」即可在线一键拉取并校验 Apple Silicon (<code>darwin/arm64</code>) 或 Intel (<code>darwin/amd64</code>) 预编译内核，自动保留完整 <code>.app</code> Bundle 与可执行权限；'
+            + '③ 后台 MCP 与 FP5 自检通过本机 <code>127.0.0.1</code> 回环协议无感运行，在桌面点击窗口红叉关闭即自动排空进程并封存 <code>.bpbundle</code> 胶囊。</div>'
+            + builtinTLSNote(true);
+        }
+        return;
+      }
+
+      if (mode === 'windows') {
+        const winRoot = dataDir || '$env:LOCALAPPDATA\\bp-node';
+        const winServeFlag = isHeadless
+          ? '--listen=""'
+          : (isDirect
+              ? `--listen 127.0.0.1:17980 --origin ${domain}`
+              : (isBuiltinTLS ? `--listen 127.0.0.1:17980 --tls-listen :${tlsPort}` : '--listen 127.0.0.1:17980'));
+        const psEnrollTail = `--center "${centerOrigin}"${mtlsURL ? ` --mtls-url "${mtlsURL}"` : ''} --token "${token}"${replaceFlag}`;
+        if (activeTab === 'secondary') {
+          const psTaskScript = [
+            `$BpRoot = "${winRoot}"`,
+            'New-Item -ItemType Directory -Force -Path "$BpRoot\\bin", "$BpRoot\\data" | Out-Null',
+            `Invoke-WebRequest -Uri "${RELEASE_BASE}/bp-node-windows-amd64.tar.gz" -OutFile "$BpRoot\\bp-node.tar.gz"`,
+            'tar -xzf "$BpRoot\\bp-node.tar.gz" -C "$BpRoot\\bin"',
+            'Remove-Item "$BpRoot\\bp-node.tar.gz" -Force',
+            '',
+            '# 注册仅在当前桌面用户登录时运行的交互式计划任务（严禁使用无桌面 Session 0 系统服务）',
+            `$Action = New-ScheduledTaskAction -Execute "$BpRoot\\bin\\bp-node.exe" -Argument "serve --detach --dir \`"$BpRoot\\data\`" ${winServeFlag} --backend native"`,
+            '$Trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME',
+            '$Principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited',
+            '$Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)',
+            'Register-ScheduledTask -TaskName "BrowserPlatformNode" -Action $Action -Trigger $Trigger -Principal $Principal -Settings $Settings -Force | Out-Null',
+            'Start-ScheduledTask -TaskName "BrowserPlatformNode"',
+            'Start-Sleep -Seconds 2',
+            `& "$BpRoot\\bin\\bp-node.exe" enroll --dir "$BpRoot\\data" --name "${nodeName}" ${psEnrollTail}`
+          ].join('\n');
+          outEl.textContent = psTaskScript;
+          setDownload('install-bp-node-task.ps1', 'text/plain;charset=utf-8', psTaskScript);
+        } else {
+          outEl.textContent = [
+            `$BpRoot = "${winRoot}"`,
+            'New-Item -ItemType Directory -Force -Path "$BpRoot\\bin", "$BpRoot\\data" | Out-Null',
+            `Invoke-WebRequest -Uri "${RELEASE_BASE}/bp-node-windows-amd64.tar.gz" -OutFile "$BpRoot\\bp-node.tar.gz"`,
+            'tar -xzf "$BpRoot\\bp-node.tar.gz" -C "$BpRoot\\bin"',
+            'Remove-Item "$BpRoot\\bp-node.tar.gz" -Force',
+            '',
+            '# 免黑框后台守护启动（自动设置当前用户 NTFS ACL 并启用 Direct 桌面弹窗与 JobObject 排空）',
+            `& "$BpRoot\\bin\\bp-node.exe" serve --detach --dir "$BpRoot\\data" ${winServeFlag} --backend native`,
+            '',
+            'Start-Sleep -Seconds 1',
+            `& "$BpRoot\\bin\\bp-node.exe" enroll --dir "$BpRoot\\data" --name "${nodeName}" \``,
+            `  ${psEnrollTail}`
+          ].join('\n');
+        }
+        if (noteEl) {
+          noteEl.hidden = false;
+          noteEl.innerHTML = '<div><strong>Windows 原生桌面节点要点：</strong>'
+            + '① <strong>严禁注册为 Windows 系统服务（Session 0 无交互桌面）</strong>：无桌面 Session 0 无法渲染原生浏览器窗口且会导致 GPU / DPAPI 异常，请务必在已登录桌面用户下使用 <code>--detach</code> 或 <code>Interactive</code>（仅用户登录时运行）计划任务；'
+            + '② 启动时自动对数据目录施加当前登录用户专属 NTFS DACL，子进程通过 <code>CREATE_SUSPENDED</code> 原子绑定 <code>JobObject</code>，点击窗口 <code>❌</code> 关闭后完整等待渲染/网络子进程退出落盘再自动封存胶囊；'
+            + '③ 上线后在「节点管理 → 引擎」可一键安装 <code>windows/amd64</code> 预编译 <code>Chromix</code> / <code>Camoufox</code> 内核，支持网页端一键平滑替换 <code>.exe</code> 升级。</div>'
+            + builtinTLSNote(true);
+        }
+        return;
+      }
 
       if (mode === 'aio') {
         const aioTag = display === 'selkies' ? 'v3-selkies' : 'v3-xvnc';
@@ -1128,23 +1302,43 @@
     }
   });
 
-  // 13. Node-Aware Engine & Display Driver Picker ([data-node-caps-form])
+  // 13. Node-Aware Engine, Display Driver & OS Persona Picker ([data-node-caps-form])
+  const osPersonaWarningText = (goos, persona) => {
+    const mapGOOS = { darwin: 'macos', windows: 'windows', linux: 'linux' };
+    const nativePersona = mapGOOS[goos] || '';
+    if (!nativePersona || !persona || nativePersona === persona) return '';
+    const hostLabel = { darwin: 'macOS', windows: 'Windows', linux: 'Linux' }[goos] || goos;
+    const personaLabel = { macos: 'macOS', windows: 'Windows', linux: 'Linux' }[persona] || persona;
+    return `跨平台人格提示：目标节点底层系统为 ${hostLabel}，但实例选择了 ${personaLabel} 人格；JS/UA/ClientHints 按 ${personaLabel} 伪装，底层 TCP/IP 协议栈与系统字体栅格仍为 ${hostLabel}（强风控站点建议对齐同系统节点）。`;
+  };
+
   document.querySelectorAll('[data-node-caps-form]').forEach(form => {
     const nodeSel = form.querySelector('[data-node-select]');
     const engineSel = form.querySelector('[data-node-engine-select]');
     const driverSel = form.querySelector('[data-node-driver-select]');
+    const personaSel = form.querySelector('[data-os-persona-select], select[name="os_persona"]');
     const engineHint = form.querySelector('[data-node-engine-hint]');
     const driverHint = form.querySelector('[data-node-driver-hint]');
-    if (!nodeSel) return;
+    const personaWarn = form.querySelector('[data-os-persona-warn]');
+    if (!nodeSel && !form.dataset.nodeGoos) return;
 
     const syncCaps = () => {
-      const opt = nodeSel.selectedOptions && nodeSel.selectedOptions[0];
-      let caps = { engines: [], drivers: [] };
-      try { caps = JSON.parse((opt && opt.dataset.nodeCaps) || '{}'); } catch {}
+      const opt = nodeSel?.selectedOptions && nodeSel.selectedOptions[0];
+      let caps = { engines: [], drivers: [], goos: form.dataset.nodeGoos || '' };
+      if (opt) {
+        try { caps = JSON.parse(opt.dataset.nodeCaps || '{}'); } catch {}
+      }
       const engines = Array.isArray(caps.engines) ? caps.engines : [];
       const drivers = Array.isArray(caps.drivers) ? caps.drivers : [];
+      const nodeGOOS = caps.goos || form.dataset.nodeGoos || '';
+      const activePersona = personaSel?.value || form.dataset.browserOsPersona || '';
+      if (personaWarn) {
+        const msg = osPersonaWarningText(nodeGOOS, activePersona);
+        personaWarn.hidden = !msg;
+        personaWarn.textContent = msg;
+      }
 
-      if (engineSel) {
+      if (engineSel && nodeSel) {
         const versionByEngine = new Map();
         engines.forEach(item => {
           if (item && item.Engine && !versionByEngine.has(item.Engine)) {
@@ -1175,7 +1369,7 @@
         }
       }
 
-      if (driverSel) {
+      if (driverSel && nodeSel) {
         const known = drivers.length > 0;
         const allowed = new Set(drivers);
         let firstEnabled = '';
@@ -1195,7 +1389,8 @@
       }
     };
 
-    nodeSel.addEventListener('change', syncCaps);
+    nodeSel?.addEventListener('change', syncCaps);
+    personaSel?.addEventListener('change', syncCaps);
     syncCaps();
   });
 
@@ -1696,7 +1891,7 @@
     const stageLabel = {
       downloading: '正在下载压缩包',
       verifying: '校验 SHA-256',
-      installing: '校验 ELF 并原子替换',
+      installing: '校验二进制并原子替换',
       restarting: kind === 'center' ? '平滑重启中，等待恢复连接…' : '节点平滑重启中，等待重连…',
       failed: '升级失败'
     };

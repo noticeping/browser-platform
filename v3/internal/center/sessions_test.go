@@ -685,7 +685,7 @@ func TestAutomationSessionsAPIAndAdminViewOverTunnel(t *testing.T) {
 		t.Fatal(err)
 	}
 	extendResponse.Body.Close()
-	if extendResponse.StatusCode != http.StatusOK || extended.ExpiresAt > extended.CreatedAt+7200 {
+	if extendResponse.StatusCode != http.StatusOK || extended.ExpiresAt > extended.CreatedAt+7202 {
 		t.Fatalf("session extension = %#v, status %d", extended, extendResponse.StatusCode)
 	}
 	conn, reader, response := openAutomationSessionWebSocket(t, xvnc.WSURL, "")

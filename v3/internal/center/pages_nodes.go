@@ -110,6 +110,12 @@ func (s *Server) nodeSummary(node sqlstore.CenterNodeRecord, browserCount int) N
 		versionLabel = "待上报"
 	}
 	deployModeLabel := map[string]string{"docker": "Docker DooD", "aio": "Docker AIO", "native": "宿主机原生"}[capabilities.DeployMode]
+	if capabilities.DeployMode == "native" && capabilities.GOOS == "darwin" {
+		deployModeLabel = "macOS 原生桌面"
+	}
+	if capabilities.DeployMode == "native" && capabilities.GOOS == "windows" {
+		deployModeLabel = "Windows 原生桌面"
+	}
 	tier := capabilities.Tier
 	if tier == "" {
 		tier = capabilities.Backend
@@ -206,7 +212,9 @@ func (s *Server) nodeSummary(node sqlstore.CenterNodeRecord, browserCount int) N
 	capsMeta, _ := json.Marshal(struct {
 		Engines []NodeEnginePill `json:"engines"`
 		Drivers []string         `json:"drivers"`
-	}{Engines: installedPills, Drivers: capabilities.DisplayDrivers})
+		GOOS    string           `json:"goos,omitempty"`
+		GOARCH  string           `json:"goarch,omitempty"`
+	}{Engines: installedPills, Drivers: capabilities.DisplayDrivers, GOOS: capabilities.GOOS, GOARCH: capabilities.GOARCH})
 	return NodeSummaryRow{
 		ID: node.ID, Name: node.Name, HeartbeatIntervalSeconds: directCfg.HeartbeatIntervalSeconds,
 		EffectiveHeartbeatSeconds: effectiveHeartbeatSeconds, GlobalHeartbeatSeconds: globalHeartbeatSeconds, TierLabel: tier, TierTone: "info",

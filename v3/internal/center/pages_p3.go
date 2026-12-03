@@ -125,6 +125,7 @@ func buildDisplayDriverOptions(capabilitiesJSON, current string) ([]DisplayDrive
 	}{
 		{value: "xvnc", label: "TigerVNC / Xvnc"},
 		{value: "selkies", label: "Selkies WebStream"},
+		{value: "direct", label: "本机桌面弹窗 (Direct)"},
 	}
 	options := make([]DisplayDriverOption, 0, len(catalog))
 	currentUnsupported := false

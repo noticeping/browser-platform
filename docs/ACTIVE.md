@@ -11,9 +11,9 @@
 | `S2` | `DirectDriver` + Windows `JobObject` / macOS PGID 排空 + 关窗自动封存 + `--detach` + `nodeweb` 驱动放行与空闲豁免 | `codex` + Leader 严审 | `DONE` | `./scripts/ci-check.sh` |
 | `S3` | 回环 `ProtocolTarget`（`cdpTarget` + `bidiTarget`）真实双内核门禁 + MCP 分派 + 静默后台标签 FP5 探针 | `codex` + Leader 严审 | `DONE` | `./scripts/ci-check.sh` |
 | `S4` | `logical_session` 提取（协议导出 + 内存镜像 + 离线 SQLite 兜底）+ `account_round` 硬隔离 + `SessionFiles` 全链路跨 OS 注入 | `codex` + Leader 严审 | `DONE` | `./scripts/ci-check.sh` |
-| `S5` | 管理中心跨 `os_persona` 风控提示 + `direct` 本机协同状态页 + `/nodes/enroll` Mac/Win 原生接入向导 | Leader | `IN_PROGRESS` | `./scripts/ci-check.sh` |
-| `S6` | 真实双内核端到端验收 + 6 篇常青文档与 `roadmap.md` 更新 + `.agents/notes/` 取舍笔记同步与收口 | Leader | `PENDING` | `./scripts/ci-check.sh && npm run verify-notes` |
+| `S5` | 管理中心跨 `os_persona` 风控提示 + `direct` 本机协同状态页 + `/nodes/enroll` Mac/Win 原生接入向导 | Leader | `DONE` | `./scripts/ci-check.sh` |
+| `S6` | 真实双内核端到端验收 + 6 篇常青文档与 `roadmap.md` 更新 + `.agents/notes/` 取舍笔记同步与收口 | Leader | `IN_PROGRESS` | `./scripts/ci-check.sh && npm run verify-notes` |
 
 ## 当前检查点与资源处置
 
-- `S1`（`2c56b892`）、`S2`（`2e36e973`）、`S3`（`f2962c77`）与 `S4` 均已完成 `./scripts/ci-check.sh` 全量校验与真实双内核实测（含 `Chromix v157` / `Camoufox v159` 受控关停协议导出、用户关窗离线 SQLite 解密提取、`account_round` 零会话落盘硬隔离与跨 OS 干净注入），当前由 Leader 直接推进 `S5`（管理中心 `os_persona` 跨平台风控提示、`direct` 本机协同控制页与 Mac/Win 原生接入向导）。
+- `S1`（`2c56b892`）、`S2`（`2e36e973`）、`S3`（`f2962c77`）、`S4`（`320a29b7`）与 `S5` 均已通过全量 `./scripts/ci-check.sh`，当前推进收尾切片 `S6`（真实编译双进程 + 双内核端到端联调验收、6 篇常青文档与 `.agents/notes/` 同步及施工板归零）。

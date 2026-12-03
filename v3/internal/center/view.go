@@ -17,7 +17,7 @@ import (
 )
 
 func (s *Server) handleCenterView(w http.ResponseWriter, r *http.Request) {
-	sessionID, _, ok := s.session(r)
+	sessionID, sessionState, ok := s.session(r)
 	if !ok {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
@@ -50,6 +50,16 @@ func (s *Server) handleCenterView(w http.ResponseWriter, r *http.Request) {
 	browser, err := s.store.GetBrowser(browserID)
 	if err != nil {
 		http.NotFound(w, r)
+		return
+	}
+	var snapshot browserSnapshot
+	_ = json.Unmarshal([]byte(browser.SnapshotJSON), &snapshot)
+	if s.browserDisplayDriver(browser, snapshot) == "direct" {
+		if isCenterWebSocket(r) || (subpath != "" && subpath != "index.html") {
+			http.NotFound(w, r)
+			return
+		}
+		s.renderDirectBrowserView(w, r, sessionID, sessionState.CSRF, browser, snapshot)
 		return
 	}
 	ctx, cancel := context.WithCancel(r.Context())
@@ -106,6 +116,36 @@ func (s *Server) handleCenterView(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	proxy.ServeHTTP(w, r.WithContext(ctx))
+}
+
+func (s *Server) renderDirectBrowserView(w http.ResponseWriter, r *http.Request, sessionID, csrf string, browser sqlstore.CenterBrowserRecord, snapshot browserSnapshot) {
+	flash := s.takeFlash(sessionID)
+	ownerNode, _ := s.store.GetNode(browser.OwnerNodeID)
+	defaults, _ := s.GetBrowserDefaults()
+	row := s.browserSummary(browser, ownerNode, snapshot, defaults)
+	nodeSummary := s.nodeSummary(ownerNode, 0)
+	collabState := snapshot.CollabState
+	var roundStatus noderuntime.RoundStatus
+	if s.HasNodeTunnel(browser.OwnerNodeID) {
+		if liveCollab, err := s.GetCollabState(r.Context(), browser.ID); err == nil {
+			collabState = liveCollab
+		}
+		if row.SessionMode == "account_round" {
+			roundStatus, _ = s.GetBrowserRound(r.Context(), browser.ID)
+		}
+	}
+	view := DirectBrowserControlView{
+		CSRF:    csrf,
+		Browser: row,
+		Node:    nodeSummary,
+		Collab:  collabState,
+		Round:   roundStatus,
+	}
+	meta := s.pageMeta(csrf, "browsers", row.Name+" · 本机桌面协同控制", "窗口已在节点本机桌面直接运行；在此切换人机协同状态与轮转轮次，关闭窗口后自动封存胶囊。", "/view/"+browser.ID+"/", flash, nil)
+	w.Header().Set("Cache-Control", "no-store")
+	if err := RenderDirectBrowserControlPage(w, http.StatusOK, meta, view); err != nil {
+		http.Error(w, "page render failed", http.StatusInternalServerError)
+	}
 }
 
 func (s *Server) viewWidgetConfig(browser sqlstore.CenterBrowserRecord) viewwidget.InjectConfig {

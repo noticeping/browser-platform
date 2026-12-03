@@ -189,13 +189,13 @@
           <td>
             <div class="cell-line-primary">
               <span>{{.EngineLabel}}</span>
-              <span class="spec-tag" title="{{.DisplayLabel}}">{{if eq .DisplayDriver "selkies"}}Selkies{{else}}VNC{{end}}</span>
+              <span class="spec-tag" title="{{.DisplayLabel}}">{{if eq .DisplayDriver "direct"}}Direct{{else if eq .DisplayDriver "selkies"}}Selkies{{else}}VNC{{end}}</span>
               {{if eq .SessionMode "account_round"}}<span class="spec-tag accent">轮转</span>{{end}}
             </div>
             <div class="cell-line-secondary">
               <span>{{.RegionName}}</span>
               <span class="meta-sep">·</span>
-              <span>{{.OSLabel}}</span>
+              <span{{if .OSPersonaMismatch}} title="{{.OSPersonaMismatch}}" style="color:var(--warning-text)"{{end}}>{{.OSLabel}}{{if .OSPersonaMismatch}} ⚠{{end}}</span>
               <span class="meta-sep">·</span>
               <span>{{.Resolution}}</span>
             </div>
@@ -220,7 +220,11 @@
               {{if not .Fenced}}
               <form method="post" action="/browsers/{{.ID}}/open" target="_blank">
                 <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                {{if eq .DisplayDriver "direct"}}
+                <button type="submit" class="btn-primary btn-sm" title="{{if .IsRunning}}窗口已在节点本机桌面运行，点击打开中心人机协同控制页{{else}}自动在节点本机桌面弹出浏览器窗口并打开协同控制页{{end}}">{{icon "external"}}{{if .IsRunning}}协同控制{{else}}桌面打开{{end}}</button>
+                {{else}}
                 <button type="submit" class="btn-primary btn-sm" title="{{if .IsRunning}}在新标签页打开远程画面（{{.OpenModeLabel}}）{{else}}自动启动实例并在新标签页打开远程画面{{end}}">{{icon "external"}}打开</button>
+                {{end}}
               </form>
               {{if .IsRunning}}
               <form method="post" action="/browsers/{{.ID}}/stop">
@@ -339,7 +343,7 @@
       </div>
       <div class="form-two-col">
         <label>系统人格 (OS Persona)
-          <select name="os_persona">
+          <select name="os_persona" data-os-persona-select>
             <option value="windows" {{if eq .Clone.OSPersona "windows"}}selected{{end}}>Windows Desktop</option>
             <option value="macos" {{if eq .Clone.OSPersona "macos"}}selected{{end}}>macOS Desktop</option>
             <option value="linux" {{if eq .Clone.OSPersona "linux"}}selected{{end}}>Linux Desktop</option>
@@ -347,12 +351,14 @@
         </label>
         <label>显示驱动
           <select name="display_driver" data-node-driver-select>
-            <option value="xvnc" data-base-label="TigerVNC / Xvnc (轻量无损)" {{if ne .Clone.DisplayDriver "selkies"}}selected{{end}}>TigerVNC / Xvnc (轻量无损)</option>
+            <option value="xvnc" data-base-label="TigerVNC / Xvnc (轻量无损)" {{if and (ne .Clone.DisplayDriver "selkies") (ne .Clone.DisplayDriver "direct")}}selected{{end}}>TigerVNC / Xvnc (轻量无损)</option>
             <option value="selkies" data-base-label="Selkies WebStream" {{if eq .Clone.DisplayDriver "selkies"}}selected{{end}}>Selkies WebStream</option>
+            <option value="direct" data-base-label="本机桌面弹窗 (Direct)" {{if eq .Clone.DisplayDriver "direct"}}selected{{end}}>本机桌面弹窗 (Direct)</option>
           </select>
           <span class="field-help" data-node-driver-hint></span>
         </label>
       </div>
+      <div class="notice warning" data-os-persona-warn hidden></div>
       <div class="form-two-col">
         <label>地区与语言预设
           <select name="region_id">
@@ -428,7 +434,11 @@
 {{if not .Browser.Fenced}}
 <form method="post" action="/browsers/{{.Browser.ID}}/open" target="_blank">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
+  {{if eq .Browser.DisplayDriver "direct"}}
+  <button type="submit" class="btn-primary">{{icon "external"}}{{if .Browser.IsRunning}}本机协同控制{{else}}启动桌面窗口{{end}}</button>
+  {{else}}
   <button type="submit" class="btn-primary">{{icon "external"}}{{if .Browser.IsRunning}}打开远程画面{{else}}启动并打开画面{{end}}{{if .Browser.HasDirectOrigin}} ({{if .Browser.PreferDirect}}节点直连{{else}}中心转发{{end}}){{end}}</button>
+  {{end}}
 </form>
 {{if .Browser.HasDirectOrigin}}
 <form method="post" action="/browsers/{{.Browser.ID}}/open" target="_blank">
@@ -513,6 +523,9 @@
     </div>
   </div>
   <div class="panel-body">
+    {{if .Browser.OSPersonaMismatch}}
+    <div class="notice warning" role="status">{{.Browser.OSPersonaMismatch}}</div>
+    {{end}}
     {{if eq .Browser.SessionMode "account_round"}}
     <div class="sub-card">
       <h3>{{icon "refresh"}}多账号轮转实时控制 (account_round)</h3>
@@ -602,7 +615,7 @@
     </div>
   </div>
   <div class="panel-body">
-    <form class="stack-form" method="post" action="/browsers/{{.Browser.ID}}/config">
+    <form class="stack-form" method="post" action="/browsers/{{.Browser.ID}}/config" data-node-caps-form data-node-goos="{{.Browser.NodeGOOS}}">
       <input type="hidden" name="csrf" value="{{.CSRF}}">
       <div class="form-two-col">
         <label>实例名称<input type="text" name="name" value="{{.Browser.Name}}" required></label>
@@ -632,13 +645,14 @@
           <input type="url" name="start_url" value="{{.Browser.StartURL}}" placeholder="留空则沿用全局默认">
         </label>
         <label>系统人格 (OS Persona)
-          <select name="os_persona">
+          <select name="os_persona" data-os-persona-select>
             <option value="windows" {{if eq .Browser.OSPersona "windows"}}selected{{end}}>Windows Desktop</option>
             <option value="macos" {{if eq .Browser.OSPersona "macos"}}selected{{end}}>macOS Desktop</option>
             <option value="linux" {{if eq .Browser.OSPersona "linux"}}selected{{end}}>Linux Desktop</option>
           </select>
         </label>
       </div>
+      <div class="notice warning" data-os-persona-warn{{if not .Browser.OSPersonaMismatch}} hidden{{end}}>{{.Browser.OSPersonaMismatch}}</div>
       <div class="form-two-col">
         <label>地区与语言预设
           <select name="region_id">
@@ -1106,15 +1120,16 @@
     <div class="two-cards">
       <div class="sub-card" id="migrate">
         <h3>{{icon "migrate"}}受控在线搬家 (Live Move)</h3>
-        <p>源节点停机封存最新 <code>.bpbundle</code> 上传中心 → 单事务切换 <code>owner_epoch + 1</code> → 目标节点自动解包就绪。</p>
+        <p>源节点停机封存最新 <code>.bpbundle</code> 上传中心 → 单事务切换 <code>owner_epoch + 1</code> → 目标节点自动解包就绪（跨操作系统迁移时自动重建干净底层目录并注入逻辑会话）。</p>
         {{if .TargetNodes}}
-        <form class="stack-form" method="post" action="/browsers/{{.Browser.ID}}/move">
+        <form class="stack-form" method="post" action="/browsers/{{.Browser.ID}}/move" data-node-caps-form data-browser-os-persona="{{.Browser.OSPersona}}">
           <input type="hidden" name="csrf" value="{{.CSRF}}">
           <label>选择目标迁入节点
-            <select name="target_node_id" required>
-              {{range .TargetNodes}}<option value="{{.ID}}">{{.Name}} ({{.FreshnessText}})</option>{{end}}
+            <select name="target_node_id" data-node-select required>
+              {{range .TargetNodes}}<option value="{{.ID}}" data-node-caps="{{.CapabilitiesMetaJSON}}">{{.Name}} ({{.FreshnessText}})</option>{{end}}
             </select>
           </label>
+          <div class="notice warning" data-os-persona-warn hidden></div>
           <div class="form-actions"><button type="submit" class="btn-primary btn-sm">{{icon "migrate"}}发起受控搬家</button></div>
         </form>
         {{else}}
@@ -1124,15 +1139,16 @@
 
       <div class="sub-card sub-card-danger" id="failover">
         <h3>{{icon "shield"}}失联节点异地灾备复活 (Failover)</h3>
-        <p>原承载节点失联时，在备用节点上基于最新备份胶囊恢复实例并自动递增权属纪元隔离旧机。</p>
+        <p>原承载节点失联时，在备用节点上基于最新备份胶囊恢复实例并自动递增权属纪元隔离旧机（跨操作系统恢复时自动注入胶囊内逻辑会话）。</p>
         {{if .TargetNodes}}
-        <form class="stack-form" method="post" action="/browsers/{{.Browser.ID}}/failover">
+        <form class="stack-form" method="post" action="/browsers/{{.Browser.ID}}/failover" data-node-caps-form data-browser-os-persona="{{.Browser.OSPersona}}">
           <input type="hidden" name="csrf" value="{{.CSRF}}">
           <label>选择接管目标节点
-            <select name="target_node_id" required>
-              {{range .TargetNodes}}<option value="{{.ID}}">{{.Name}} ({{.FreshnessText}})</option>{{end}}
+            <select name="target_node_id" data-node-select required>
+              {{range .TargetNodes}}<option value="{{.ID}}" data-node-caps="{{.CapabilitiesMetaJSON}}">{{.Name}} ({{.FreshnessText}})</option>{{end}}
             </select>
           </label>
+          <div class="notice warning" data-os-persona-warn hidden></div>
           <label class="check-label">
             <input type="checkbox" name="confirm_autonomous_force" value="1">
             <span>若为 <code>离线自治</code> 模式，我确认旧节点已下线（重连将被自动围栏阻断）。</span>
@@ -1146,6 +1162,162 @@
     </div>
   </div>
 </section>
+{{end}}
+
+{{define "direct-browser-view-header"}}
+<a class="button btn-quiet" href="/browsers/{{.Browser.ID}}">← 返回实例详情</a>
+<div class="actionbar-group">
+  <a class="button btn-quiet" href="/">浏览器列表</a>
+  {{if not .Browser.Fenced}}
+  {{if .Browser.IsRunning}}
+  <form method="post" action="/browsers/{{.Browser.ID}}/stop" style="margin:0">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="return" value="/view/{{.Browser.ID}}/">
+    <button type="submit" class="btn-danger">{{icon "stop"}}停止并封存</button>
+  </form>
+  {{else}}
+  <form method="post" action="/browsers/{{.Browser.ID}}/start" style="margin:0">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="return" value="/view/{{.Browser.ID}}/">
+    <button type="submit" class="btn-primary">{{icon "play"}}拉起本机桌面窗口</button>
+  </form>
+  {{end}}
+  {{end}}
+</div>
+{{end}}
+
+{{define "direct-browser-view-body"}}
+<div class="stack-form">
+  <section class="panel">
+    <div class="panel-heading">
+      <div>
+        <h2>本机桌面运行状态 · {{.Browser.Name}}</h2>
+        <p>承载桌面节点：<strong>{{.Node.Name}}</strong>{{if .Node.GOOS}} (<code class="mono">{{.Node.GOOS}}/{{.Node.GOARCH}}</code> · {{if .Node.DeployModeLabel}}{{.Node.DeployModeLabel}}{{else}}{{.Node.TierLabel}}{{end}}){{end}} · 通道：{{if .Browser.NodeOnline}}在线{{else}}离线{{end}}</p>
+      </div>
+      <div class="inline-chips">
+        <span class="badge info">本机桌面弹窗 (Direct)</span>
+        <span class="badge {{.Browser.StateTone}}"><span class="badge-dot"></span>{{.Browser.StateLabel}}</span>
+      </div>
+    </div>
+    <div class="panel-body">
+      {{if .Browser.OSPersonaMismatch}}
+      <div class="notice warning" role="status">{{.Browser.OSPersonaMismatch}}</div>
+      {{end}}
+      <div class="notice info" role="status">
+        <div>
+          <strong>原生桌面运行说明：</strong>浏览器窗口直接在节点 <strong>{{.Node.Name}}</strong> 的已登录本机桌面弹出运行，无需远程视频流编码。AI / MCP 工具通过节点本地 <code>127.0.0.1</code> 回环协议在后台无感执行截图、点击与输入，不会抢占您的宿主机鼠标焦点；在节点桌面直接点击窗口关闭按钮（<code>❌</code>）或点击右上角「停止并封存」，均会自动排空子进程并加密封存 <code>.bpbundle</code> 胶囊。
+        </div>
+      </div>
+      <dl class="detail-grid">
+        <div><dt>内核引擎 / 会话模式</dt><dd>{{.Browser.EngineLabel}} {{.Browser.EngineVersion}} · {{.Browser.SessionModeLabel}}</dd></div>
+        <div><dt>系统人格 / 地区预设</dt><dd>{{.Browser.OSLabel}} · {{.Browser.RegionName}} · {{.Browser.Resolution}}</dd></div>
+        <div><dt>使用网络</dt><dd>{{if .Browser.ProxyName}}<strong>{{.Browser.ProxyName}}</strong> <span class="cell-sub" style="display:inline">({{.Browser.ProxySummary}})</span>{{else}}{{.Browser.ProxySummary}}{{end}}</dd></div>
+        <div><dt>空闲保护 / 状态缓存</dt><dd>本机窗口运行期间豁免无人看屏自停 · {{.Browser.CacheLabel}}</dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-heading">
+      <div>
+        <h2>人机协同实时切换</h2>
+        <p>当您需要在节点本机桌面手动完成登录、滑块或 2FA 验证时，点击下方切换为人工接管即可立即暂停 AI 操作。</p>
+      </div>
+      <div class="inline-chips">
+        {{if and .Collab.Active (eq .Collab.Owner "human")}}<span class="badge warning"><span class="badge-dot"></span>等待人工配合</span>{{else if and .Collab.Active (eq .Collab.Owner "ai")}}<span class="badge info"><span class="badge-dot"></span>AI 后台操作中</span>{{else if .Collab.Allowed}}<span class="badge success">已允许 AI 协同</span>{{else}}<span class="badge">默认互斥保护</span>{{end}}
+      </div>
+    </div>
+    <div class="panel-body">
+      <p class="cell-sub" style="margin:0 0 12px;font-size:13px;line-height:1.55">
+        {{if and .Collab.Active (eq .Collab.Owner "human")}}当前控制权在<strong>人工</strong>{{if .Collab.Reason}}（原因：{{.Collab.Reason}}）{{end}}；AI 后台写操作已暂停，请直接在节点本机桌面窗口完成操作后点击「完成并交回 AI」。{{else if and .Collab.Active (eq .Collab.Owner "ai")}}当前控制权在<strong>AI 自动化代理</strong>（后台回环执行中），您可随时暂停 AI 接管窗口或中止当前任务。{{else}}当前无进行中的 AI 操作。AI 协同接入：<strong>{{if .Collab.Allowed}}已允许{{else}}已关闭{{end}}</strong>。{{end}}
+      </p>
+      <div class="row-actions" style="flex-wrap:wrap;gap:8px">
+        {{if and .Collab.Active (eq .Collab.Owner "human")}}
+        <form method="post" action="/browsers/{{.Browser.ID}}/collab" style="margin:0">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <input type="hidden" name="return" value="/view/{{.Browser.ID}}/">
+          <input type="hidden" name="action" value="resume_ai">
+          <input type="hidden" name="reason" value="本机桌面人工处理完成">
+          <button type="submit" class="btn-primary btn-sm">完成并交回 AI</button>
+        </form>
+        {{end}}
+        {{if and .Collab.Active (eq .Collab.Owner "ai")}}
+        <form method="post" action="/browsers/{{.Browser.ID}}/collab" style="margin:0">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <input type="hidden" name="return" value="/view/{{.Browser.ID}}/">
+          <input type="hidden" name="action" value="takeover">
+          <input type="hidden" name="reason" value="本机桌面人工接管">
+          <button type="submit" class="btn-primary btn-sm"{{if not .Collab.Allowed}} disabled{{end}}>暂停 AI / 我来接管</button>
+        </form>
+        {{end}}
+        {{if not .Collab.Active}}
+        <form method="post" action="/browsers/{{.Browser.ID}}/collab" style="margin:0">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <input type="hidden" name="return" value="/view/{{.Browser.ID}}/">
+          <input type="hidden" name="action" value="set_allowed">
+          <button type="submit" class="btn-quiet btn-sm">{{if .Collab.Allowed}}关闭 AI 协同{{else}}允许 AI 协同{{end}}</button>
+        </form>
+        {{end}}
+        {{if .Collab.Active}}
+        <form method="post" action="/browsers/{{.Browser.ID}}/collab" style="margin:0">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <input type="hidden" name="return" value="/view/{{.Browser.ID}}/">
+          <input type="hidden" name="action" value="abort">
+          <input type="hidden" name="reason" value="管理员中止协同">
+          <button type="submit" class="btn-danger btn-sm">中止当前 AI 任务</button>
+        </form>
+        {{end}}
+      </div>
+    </div>
+  </section>
+
+  {{if eq .Browser.SessionMode "account_round"}}
+  <section class="panel">
+    <div class="panel-heading">
+      <div>
+        <h2>{{icon "refresh"}}多账号轮转实时控制 (account_round)</h2>
+        <p>每轮使用独立干净临时目录并动态绑定 Resin 粘性出口；关闭轮次后立即销毁临时目录，绝不将轮次 Cookie 写入基线胶囊。</p>
+      </div>
+      <div class="inline-chips">
+        {{if .Round.Active}}
+        <span class="badge success"><span class="badge-dot"></span>轮次运行中 · {{.Round.RoundID}}</span>
+        <span class="badge info">粘性账号：{{.Round.AccountKey}}</span>
+        {{else}}
+        <span class="badge">当前无活动轮次</span>
+        {{end}}
+      </div>
+    </div>
+    <div class="panel-body">
+      <div class="two-cards">
+        <form class="stack-form" method="post" action="/browsers/{{.Browser.ID}}/round/open">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <input type="hidden" name="return" value="/view/{{.Browser.ID}}/">
+          <div class="form-two-col">
+            <label>粘性账号标识 (account_key)<input type="text" name="account_key" placeholder="例如：shop-de-02" required></label>
+            <label>轮次 ID（留空自动生成）<input type="text" name="round_id" placeholder="留空自动生成"></label>
+          </div>
+          <div class="form-actions"><button type="submit" class="btn-primary btn-sm">{{icon "play"}}开启 / 切换新轮次</button></div>
+        </form>
+        <form class="stack-form" method="post" action="/browsers/{{.Browser.ID}}/round/close" style="align-self:end">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <input type="hidden" name="return" value="/view/{{.Browser.ID}}/">
+          <div class="form-actions"><button type="submit" class="btn-danger btn-sm"{{if not .Round.Active}} disabled{{end}}>{{icon "stop"}}关闭当前轮次并清空临时目录</button></div>
+        </form>
+      </div>
+    </div>
+  </section>
+  {{end}}
+
+  <section class="panel">
+    <div class="panel-heading">
+      <div>
+        <h2>站点账号与凭据复制入口</h2>
+        <p>为保持最小安全暴露面，本机桌面控制页不新增额外剪贴板或凭据传输接口；如需复制已绑定账号密码或实时 TOTP 验证码，请使用实例详情页的「已登录账号」标签。</p>
+      </div>
+      <a class="button btn-quiet btn-sm" href="/browsers/{{.Browser.ID}}?tab=accounts">{{icon "token"}}前往已登录账号 ({{len .Browser.Accounts}})</a>
+    </div>
+  </section>
+</div>
 {{end}}
 
 {{define "nodes-header"}}{{end}}
@@ -1818,7 +1990,7 @@
     </div>
 
     <div class="wiz-section">
-      <div class="wiz-step-title"><span class="wiz-step-num">2</span>选择安装形态（3 选 1）与显示驱动（2 选 1）</div>
+      <div class="wiz-step-title"><span class="wiz-step-num">2</span>选择安装形态（Linux / macOS / Windows）与显示驱动</div>
       <div class="wiz-mode-grid" role="radiogroup" aria-label="节点安装形态">
         <label class="wiz-mode-card">
           <input type="radio" class="wiz-sr-radio" name="wiz_mode" data-wiz-mode value="docker" checked>
@@ -1835,21 +2007,39 @@
             <strong>单容器一体包 (AIO)</strong>
             <span class="badge warning">Tier 2</span>
           </div>
-          <p>免挂 docker.sock，单容器内置节点进程与显示服务，适合容器云、NAS 与桌面端。</p>
-          <span class="wiz-card-meta">Linux / macOS / Windows</span>
+          <p>免挂 docker.sock，单容器内置节点进程与显示服务，适合容器云与 NAS。</p>
+          <span class="wiz-card-meta">Linux / 容器桌面</span>
         </label>
         <label class="wiz-mode-card">
           <input type="radio" class="wiz-sr-radio" name="wiz_mode" data-wiz-mode value="native">
           <div class="wiz-card-top">
-            <strong>宿主机原生进程 (Native)</strong>
+            <strong>Linux 原生进程 (Native)</strong>
             <span class="badge warning">Tier 2</span>
           </div>
           <p>零容器开销，显式区分非 Root 单目录与原生 Root 系统部署，可自由指定目录。</p>
           <span class="wiz-card-meta">Debian 12/13 · Ubuntu 24.04</span>
         </label>
+        <label class="wiz-mode-card">
+          <input type="radio" class="wiz-sr-radio" name="wiz_mode" data-wiz-mode value="macos">
+          <div class="wiz-card-top">
+            <strong>macOS 原生桌面</strong>
+            <span class="badge info">Direct · 免容器</span>
+          </div>
+          <p>免 Docker 直接在本机桌面弹窗运行 Chromix / Camoufox，后台回环支持 MCP 与关窗自动封存。</p>
+          <span class="wiz-card-meta">macOS arm64 / amd64</span>
+        </label>
+        <label class="wiz-mode-card">
+          <input type="radio" class="wiz-sr-radio" name="wiz_mode" data-wiz-mode value="windows">
+          <div class="wiz-card-top">
+            <strong>Windows 原生桌面</strong>
+            <span class="badge info">Direct · 免容器</span>
+          </div>
+          <p>免 Docker 交互桌面直跑，支持免黑框守护与 JobObject 进程树排空，关窗自动封存胶囊。</p>
+          <span class="wiz-card-meta">Windows amd64 · 交互桌面</span>
+        </label>
       </div>
 
-      <div class="wiz-seg-grid" role="radiogroup" aria-label="显示驱动">
+      <div class="wiz-seg-grid" data-wiz-display-wrap role="radiogroup" aria-label="显示驱动">
         <label class="wiz-seg-card">
           <input type="radio" class="wiz-sr-radio" name="wiz_display" data-wiz-display value="xvnc" checked>
           <strong>TigerVNC / Xvnc</strong>
@@ -2065,6 +2255,7 @@
               {{if eq .OverallLevel "stale"}}<span class="badge warning">待体检</span>{{end}}
               {{if eq .OverallLevel "stopped"}}<span class="badge">已停止</span>{{end}}
               {{range .DriftReasons}}<span class="cell-sub" style="color:var(--danger-text)">⚠ {{.}}</span>{{end}}
+              {{if .OSPersonaNotice}}<span class="cell-sub" style="color:var(--warning-text)">ℹ {{.OSPersonaNotice}}</span>{{end}}
             </td>
             <td>
               {{if .FP5}}

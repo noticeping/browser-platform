@@ -969,7 +969,7 @@ progress.res-progress.danger::-moz-progress-bar { background: #dc2626; }
 .wiz-sr-radio {
   position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; pointer-events: none;
 }
-.wiz-mode-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.wiz-mode-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
 .wiz-mode-card {
   position: relative; display: flex !important; flex-direction: column; gap: 8px !important;
   padding: 14px 15px; border-radius: var(--radius-md); cursor: pointer;
@@ -994,6 +994,7 @@ progress.res-progress.danger::-moz-progress-bar { background: #dc2626; }
   color: var(--accent-text); font-family: var(--font-mono);
 }
 .wiz-seg-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.wiz-seg-grid[hidden] { display: none; }
 .wiz-seg-card {
   position: relative; display: flex !important; flex-direction: column; gap: 3px !important;
   padding: 10px 13px; border-radius: var(--radius-md); cursor: pointer;

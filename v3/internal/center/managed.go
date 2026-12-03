@@ -88,6 +88,9 @@ type directViewTicket struct {
 }
 
 type nodeRuntimeCaps struct {
+	GOOS                     string           `json:"goos"`
+	GOARCH                   string           `json:"goarch"`
+	DeployMode               string           `json:"deploy_mode"`
 	InstalledEngines         []NodeEnginePill `json:"installed_engines"`
 	InstalledEnginesReported bool             `json:"-"`
 	DisplayDrivers           []string         `json:"display_drivers"`
@@ -95,6 +98,9 @@ type nodeRuntimeCaps struct {
 
 func parseNodeRuntimeCaps(capabilitiesJSON string) nodeRuntimeCaps {
 	var raw struct {
+		GOOS             string   `json:"goos"`
+		GOARCH           string   `json:"goarch"`
+		DeployMode       string   `json:"deploy_mode"`
 		DisplayDrivers   []string `json:"display_drivers"`
 		InstalledEngines *[]struct {
 			Engine  string `json:"engine"`
@@ -102,7 +108,7 @@ func parseNodeRuntimeCaps(capabilitiesJSON string) nodeRuntimeCaps {
 		} `json:"installed_engines"`
 	}
 	_ = json.Unmarshal([]byte(capabilitiesJSON), &raw)
-	caps := nodeRuntimeCaps{DisplayDrivers: raw.DisplayDrivers}
+	caps := nodeRuntimeCaps{GOOS: raw.GOOS, GOARCH: raw.GOARCH, DeployMode: raw.DeployMode, DisplayDrivers: raw.DisplayDrivers}
 	if raw.InstalledEngines == nil {
 		return caps
 	}
@@ -113,6 +119,35 @@ func parseNodeRuntimeCaps(capabilitiesJSON string) nodeRuntimeCaps {
 		}
 	}
 	return caps
+}
+
+func nativePersonaForGOOS(goos string) string {
+	if goos == "darwin" {
+		return "macos"
+	}
+	if goos == "windows" {
+		return "windows"
+	}
+	if goos == "linux" {
+		return "linux"
+	}
+	return ""
+}
+
+func osPersonaMismatchWarning(goos, osPersona string) string {
+	nativePersona := nativePersonaForGOOS(goos)
+	if nativePersona == "" || osPersona == "" || nativePersona == osPersona {
+		return ""
+	}
+	hostLabel := map[string]string{"darwin": "macOS", "windows": "Windows", "linux": "Linux"}[goos]
+	personaLabel := map[string]string{"macos": "macOS", "windows": "Windows", "linux": "Linux"}[osPersona]
+	if hostLabel == "" {
+		hostLabel = goos
+	}
+	if personaLabel == "" {
+		personaLabel = osPersona
+	}
+	return fmt.Sprintf("跨平台人格提示：当前节点底层系统为 %s，但实例选择了 %s 人格；JS/UA/ClientHints 按 %s 伪装，底层 TCP/IP 协议栈与系统字体栅格仍为 %s（强风控站点建议对齐同系统节点）。", hostLabel, personaLabel, personaLabel, hostLabel)
 }
 
 func containsString(items []string, wanted string) bool {
@@ -253,7 +288,10 @@ func (s *Server) CreateManagedBrowser(config ManagedBrowserConfig) (record sqlst
 		}
 	}
 	if config.OSPersona == "" {
-		config.OSPersona = "linux"
+		config.OSPersona = nativePersonaForGOOS(ownerCaps.GOOS)
+		if config.OSPersona == "" {
+			config.OSPersona = "linux"
+		}
 	}
 	if config.DisplayDriver == "" {
 		config.DisplayDriver = "selkies"
