@@ -2,10 +2,12 @@ package nodeweb
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -22,12 +24,129 @@ import (
 	"testing"
 	"time"
 
+	"browser-platform/v3/internal/capsule"
 	"browser-platform/v3/internal/fptemplates"
 	"browser-platform/v3/internal/localrelay"
 	"browser-platform/v3/internal/noderuntime"
 	"browser-platform/v3/internal/selfupdate"
 	"browser-platform/v3/internal/sqlstore"
 )
+
+func TestCenterActivateCapsuleCrossOSKeepsLogicalSessionOnEphemeralReseal(t *testing.T) {
+	node := startTestNode(t)
+	certificates := newCenterSyncTestCertificates(t)
+	bundle := logicalSessionBundle(t, node)
+	center := httptest.NewUnstartedServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		if request.URL.Path != "/api/v3/capsules/center-session/1" {
+			http.NotFound(response, request)
+			return
+		}
+		_, _ = response.Write(bundle)
+	}))
+	center.TLS = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{certificates.serverCertificate},
+		ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: certificates.clientCAs}
+	center.StartTLS()
+	defer center.Close()
+	keyCipher, err := node.store.SealSecret(string(certificates.clientKeyPEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	enrollment, err := json.Marshal(centerEnrollment{NodeID: "test-node", MTLSURL: center.URL, CertSerial: "serial",
+		CertPEM: string(certificates.clientCertificatePEM), KeyCipher: keyCipher, CACertPEM: string(certificates.rootPEM)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := node.store.SetSetting("enrollment_json", string(enrollment)); err != nil {
+		t.Fatal(err)
+	}
+	header, err := capsule.InspectHeader(bytes.NewReader(bundle))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dek, err := capsule.UnwrapDEK(header, node.vaultKey.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(dek)
+	requestBody, _ := json.Marshal(struct {
+		OwnerEpoch    uint64 `json:"owner_epoch"`
+		StateSeq      uint64 `json:"state_seq"`
+		ConfigRev     uint64 `json:"config_rev"`
+		DEKHex        string `json:"dek_hex"`
+		DisplayDriver string `json:"display_driver"`
+	}{OwnerEpoch: 1, StateSeq: 1, ConfigRev: 1, DEKHex: hex.EncodeToString(dek), DisplayDriver: "direct"})
+	request := httptest.NewRequest(http.MethodPost, "/_center/browsers/center-session/activate-capsule", bytes.NewReader(requestBody))
+	response := httptest.NewRecorder()
+	node.internalTunnelHandler().ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("cross-platform activation = %d %s", response.Code, response.Body.String())
+	}
+	localCapsule := filepath.Join(node.cfg.Dir, "capsules", "center-session", "seq-00000000000000000001.bpbundle")
+	file, err := os.Open(localCapsule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	localHeader, err := capsule.InspectHeader(file)
+	if err != nil {
+		file.Close()
+		t.Fatal(err)
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		file.Close()
+		t.Fatal(err)
+	}
+	localDEK, err := capsule.UnwrapDEK(localHeader, node.vaultKey.PrivateKey)
+	if err != nil {
+		file.Close()
+		t.Fatal(err)
+	}
+	defer clear(localDEK)
+	openedProfile := t.TempDir()
+	opened, openErr := capsule.OpenWithDEK(file, localDEK, openedProfile, capsule.Limits{})
+	closeErr := file.Close()
+	if openErr != nil || closeErr != nil {
+		t.Fatalf("ephemeral local capsule open error=%v close error=%v", openErr, closeErr)
+	}
+	expected := map[string][]byte{
+		"cookies.json":       []byte(`[{"name":"sid","value":"plain-session","domain":"example.test","path":"/","http_only":true,"host_only":true}]`),
+		"local_storage.json": []byte(`{"https://example.test":{"token":"local-token"}}`),
+	}
+	if !reflect.DeepEqual(opened.SessionFiles, expected) {
+		t.Fatalf("ephemeral reseal session files = %#v", opened.SessionFiles)
+	}
+	if _, err := os.Stat(filepath.Join(openedProfile, "engine-data", "foreign-blob")); err == nil {
+		t.Fatal("cross-platform engine data was retained")
+	}
+	if _, err := node.store.GetSetting("pending_session:center-session"); err != nil {
+		t.Fatalf("pending session was consumed before browser start: %v", err)
+	}
+}
+
+func logicalSessionBundle(t *testing.T, node *Server) []byte {
+	t.Helper()
+	profileDir := t.TempDir()
+	foreignFile := filepath.Join(profileDir, "engine-data", "foreign-blob")
+	if err := os.MkdirAll(filepath.Dir(foreignFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(foreignFile, []byte("foreign"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	policy, _ := json.Marshal(noderuntime.BrowserPolicy{SessionMode: "persistent", IdleMode: "inherit", CacheLimitMode: "inherit"})
+	manifest := capsule.Manifest{BrowserID: "center-session", Name: "Cross OS", Engine: "chromix", OriginPlatform: "darwin",
+		CacheMode: "ephemeral_cache", Policy: policy, Tags: []string{}}
+	files := map[string][]byte{
+		"cookies.json":       []byte(`[{"name":"sid","value":"plain-session","domain":"example.test","path":"/","http_only":true,"host_only":true}]`),
+		"local_storage.json": []byte(`{"https://example.test":{"token":"local-token"}}`),
+	}
+	var bundle bytes.Buffer
+	vaultPub := capsule.VaultKeyPair{PublicKey: append([]byte(nil), node.vaultKey.PublicKey...)}
+	if _, err := capsule.Seal(&bundle, profileDir, files, capsule.SealMeta{BrowserID: "center-session", OwnerEpoch: 1,
+		StateSeq: 1, EncKeyID: node.encKeyID}, manifest, vaultPub, node.signer); err != nil {
+		t.Fatal(err)
+	}
+	return bundle.Bytes()
+}
 
 func TestCenterDispatchCustomFingerprintSeedAndUpdatePreservation(t *testing.T) {
 	node := startTestNode(t)

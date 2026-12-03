@@ -34,10 +34,481 @@ const (
 type ProtocolTarget struct {
 	protocol string
 	endpoint ControlEndpoint
+	onAction func()
 }
 
 func NewProtocolTarget(protocol string, endpoint ControlEndpoint) *ProtocolTarget {
 	return &ProtocolTarget{protocol: protocol, endpoint: endpoint}
+}
+
+func (target *ProtocolTarget) notifyAction() {
+	if target.onAction != nil {
+		target.onAction()
+	}
+}
+
+func (target *ProtocolTarget) ExportLogicalSession(ctx context.Context) (map[string][]byte, error) {
+	if target.protocol == "cdp" {
+		return target.exportLogicalSessionCDP(ctx)
+	}
+	if target.protocol == "bidi" {
+		return target.exportLogicalSessionBiDi(ctx)
+	}
+	return nil, errors.New("unsupported browser control protocol")
+}
+
+func (target *ProtocolTarget) exportLogicalSessionCDP(ctx context.Context) (map[string][]byte, error) {
+	files := make(map[string][]byte, 2)
+	cookies := make([]LogicalCookie, 0)
+	localStorage := make(map[string]map[string]string)
+	err := target.withCDPBrowser(ctx, func(session *cdpSession) error {
+		result, err := session.browserCommand(ctx, "Storage.getCookies", struct{}{})
+		if err != nil {
+			return err
+		}
+		var cookieResult struct {
+			Cookies []struct {
+				Name         string          `json:"name"`
+				Value        string          `json:"value"`
+				Domain       string          `json:"domain"`
+				Path         string          `json:"path"`
+				Secure       bool            `json:"secure"`
+				HTTPOnly     bool            `json:"httpOnly"`
+				SameSite     string          `json:"sameSite"`
+				Expires      float64         `json:"expires"`
+				PartitionKey json.RawMessage `json:"partitionKey"`
+			} `json:"cookies"`
+		}
+		if err := json.Unmarshal(result, &cookieResult); err != nil {
+			return err
+		}
+		for _, item := range cookieResult.Cookies {
+			cookie := LogicalCookie{Name: item.Name, Value: item.Value, Domain: item.Domain, Path: item.Path,
+				Secure: item.Secure, HTTPOnly: item.HTTPOnly, SameSite: parseSameSite(item.SameSite),
+				ExpiresUnix: int64(item.Expires), HostOnly: !strings.HasPrefix(item.Domain, "."),
+				PartitionKey: partitionSite(item.PartitionKey)}
+			if cookie.ExpiresUnix < 0 {
+				cookie.ExpiresUnix = 0
+			}
+			cookies = append(cookies, cookie)
+		}
+		result, err = session.browserCommand(ctx, "Target.getTargets", struct{}{})
+		if err != nil {
+			return err
+		}
+		var targetResult struct {
+			TargetInfos []struct {
+				TargetID string `json:"targetId"`
+				Type     string `json:"type"`
+				URL      string `json:"url"`
+			} `json:"targetInfos"`
+		}
+		if err := json.Unmarshal(result, &targetResult); err != nil {
+			return err
+		}
+		for _, page := range targetResult.TargetInfos {
+			if page.Type != "page" || logicalOrigin(page.URL) == "" {
+				continue
+			}
+			if err := session.attachTarget(ctx, page.TargetID); err != nil {
+				continue
+			}
+			value, evaluateErr := session.evaluate(ctx, `JSON.stringify([location.origin,Object.fromEntries(Object.entries(localStorage))])`)
+			_, _ = session.browserCommand(ctx, "Target.detachFromTarget", struct {
+				SessionID string `json:"sessionId"`
+			}{SessionID: session.sessionID})
+			session.sessionID = ""
+			if evaluateErr != nil {
+				continue
+			}
+			var resultText string
+			if json.Unmarshal(value, &resultText) != nil {
+				continue
+			}
+			var pair struct {
+				Origin string            `json:"origin"`
+				Values map[string]string `json:"values"`
+			}
+			var values []json.RawMessage
+			if json.Unmarshal([]byte(resultText), &values) != nil || len(values) != 2 || json.Unmarshal(values[0], &pair.Origin) != nil || json.Unmarshal(values[1], &pair.Values) != nil {
+				continue
+			}
+			if validateLogicalOrigin(pair.Origin) && pair.Values != nil {
+				localStorage[pair.Origin] = pair.Values
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	cookieBytes, err := json.Marshal(cookies)
+	if err != nil {
+		return nil, err
+	}
+	storageBytes, err := json.Marshal(localStorage)
+	if err != nil {
+		return nil, err
+	}
+	files["cookies.json"] = cookieBytes
+	files["local_storage.json"] = storageBytes
+	return files, nil
+}
+
+func (target *ProtocolTarget) exportLogicalSessionBiDi(ctx context.Context) (map[string][]byte, error) {
+	files := make(map[string][]byte, 2)
+	cookies := make([]LogicalCookie, 0)
+	localStorage := make(map[string]map[string]string)
+	err := target.withBiDi(ctx, func(session *bidiSession, _ string) error {
+		result, err := session.command(ctx, "storage.getCookies", struct{}{})
+		if err != nil {
+			return err
+		}
+		var cookieResult struct {
+			Cookies []struct {
+				Name         string          `json:"name"`
+				Value        json.RawMessage `json:"value"`
+				Domain       string          `json:"domain"`
+				Path         string          `json:"path"`
+				Secure       bool            `json:"secure"`
+				HTTPOnly     bool            `json:"httpOnly"`
+				SameSite     string          `json:"sameSite"`
+				Expiry       json.RawMessage `json:"expiry"`
+				PartitionKey json.RawMessage `json:"partitionKey"`
+			} `json:"cookies"`
+		}
+		if err := json.Unmarshal(result, &cookieResult); err != nil {
+			return err
+		}
+		for _, item := range cookieResult.Cookies {
+			value := ""
+			if json.Unmarshal(item.Value, &value) != nil {
+				var remoteValue struct {
+					Value string `json:"value"`
+				}
+				_ = json.Unmarshal(item.Value, &remoteValue)
+				value = remoteValue.Value
+			}
+			cookie := LogicalCookie{Name: item.Name, Value: value, Domain: item.Domain, Path: item.Path,
+				Secure: item.Secure, HTTPOnly: item.HTTPOnly, SameSite: parseSameSite(item.SameSite),
+				ExpiresUnix: cookieExpiryUnix(item.Expiry), HostOnly: !strings.HasPrefix(item.Domain, "."),
+				PartitionKey: partitionSite(item.PartitionKey)}
+			cookies = append(cookies, cookie)
+		}
+		result, err = session.command(ctx, "browsingContext.getTree", struct{}{})
+		if err != nil {
+			return err
+		}
+		var tree struct {
+			Contexts []struct {
+				Context  string `json:"context"`
+				Parent   string `json:"parent"`
+				URL      string `json:"url"`
+				Children []struct {
+					Context  string `json:"context"`
+					Parent   string `json:"parent"`
+					URL      string `json:"url"`
+					Children []struct {
+						Context string `json:"context"`
+						Parent  string `json:"parent"`
+						URL     string `json:"url"`
+					} `json:"children"`
+				} `json:"children"`
+			} `json:"contexts"`
+		}
+		if err := json.Unmarshal(result, &tree); err != nil {
+			return err
+		}
+		for _, page := range tree.Contexts {
+			if page.Parent != "" || logicalOrigin(page.URL) == "" {
+				continue
+			}
+			value, evaluateErr := session.evaluate(ctx, page.Context, `JSON.stringify([location.origin,Object.fromEntries(Object.entries(localStorage))])`, true)
+			if evaluateErr != nil {
+				continue
+			}
+			var encoded string
+			if json.Unmarshal(value, &encoded) != nil {
+				continue
+			}
+			var pair []json.RawMessage
+			if json.Unmarshal([]byte(encoded), &pair) != nil || len(pair) != 2 {
+				continue
+			}
+			var origin string
+			var values map[string]string
+			if json.Unmarshal(pair[0], &origin) != nil || json.Unmarshal(pair[1], &values) != nil || !validateLogicalOrigin(origin) {
+				continue
+			}
+			localStorage[origin] = values
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	cookieBytes, err := json.Marshal(cookies)
+	if err != nil {
+		return nil, err
+	}
+	storageBytes, err := json.Marshal(localStorage)
+	if err != nil {
+		return nil, err
+	}
+	files["cookies.json"] = cookieBytes
+	files["local_storage.json"] = storageBytes
+	return files, nil
+}
+
+func (target *ProtocolTarget) ImportLogicalSession(ctx context.Context, files map[string][]byte, startURL ...string) error {
+	var cookies []LogicalCookie
+	if encoded := files["cookies.json"]; len(encoded) > 0 {
+		if err := json.Unmarshal(encoded, &cookies); err != nil {
+			return err
+		}
+	}
+	localStorage := make(map[string]map[string]string)
+	if encoded := files["local_storage.json"]; len(encoded) > 0 {
+		if err := json.Unmarshal(encoded, &localStorage); err != nil {
+			return err
+		}
+	}
+	for origin := range localStorage {
+		if !validateLogicalOrigin(origin) {
+			return errors.New("invalid logical local storage origin")
+		}
+	}
+	if target.protocol == "cdp" {
+		pageURL := ""
+		if len(startURL) > 0 {
+			pageURL = startURL[0]
+		}
+		return target.importLogicalSessionCDP(ctx, cookies, localStorage, pageURL)
+	}
+	if target.protocol == "bidi" {
+		pageURL := ""
+		if len(startURL) > 0 {
+			pageURL = startURL[0]
+		}
+		return target.importLogicalSessionBiDi(ctx, cookies, localStorage, pageURL)
+	}
+	return errors.New("unsupported browser control protocol")
+}
+
+func (target *ProtocolTarget) importLogicalSessionCDP(ctx context.Context, cookies []LogicalCookie, localStorage map[string]map[string]string, startURL string) error {
+	if len(cookies) > 0 {
+		params := struct {
+			Cookies []cdpLogicalCookie `json:"cookies"`
+		}{Cookies: make([]cdpLogicalCookie, 0, len(cookies))}
+		for _, cookie := range cookies {
+			params.Cookies = append(params.Cookies, cdpLogicalCookie{LogicalCookie: cookie})
+		}
+		if err := target.withCDPBrowser(ctx, func(session *cdpSession) error {
+			_, err := session.browserCommand(ctx, "Storage.setCookies", params)
+			return err
+		}); err != nil {
+			return err
+		}
+	}
+	startOrigin := logicalOrigin(startURL)
+	navigated := false
+	if len(localStorage) > 0 {
+		_ = target.withCDP(ctx, func(session *cdpSession) error {
+			enabled := session.commandNoResult(ctx, "DOMStorage.enable", struct{}{}) == nil
+			needsStartURLFallback := false
+			for origin, values := range localStorage {
+				written := enabled
+				for key, value := range values {
+					if !written {
+						break
+					}
+					if err := session.commandNoResult(ctx, "DOMStorage.setDOMStorageItem", struct {
+						StorageID struct {
+							SecurityOrigin string `json:"securityOrigin"`
+							IsLocalStorage bool   `json:"isLocalStorage"`
+						} `json:"storageId"`
+						Key   string `json:"key"`
+						Value string `json:"value"`
+					}{StorageID: struct {
+						SecurityOrigin string `json:"securityOrigin"`
+						IsLocalStorage bool   `json:"isLocalStorage"`
+					}{SecurityOrigin: origin, IsLocalStorage: true}, Key: key, Value: value}); err != nil {
+						written = false
+						break
+					}
+				}
+				if !written && origin == startOrigin {
+					needsStartURLFallback = true
+				}
+			}
+			if !needsStartURLFallback || startURL == "" {
+				return nil
+			}
+			parsedURL, err := validateProtocolURL(startURL)
+			if err != nil {
+				return nil
+			}
+			values := localStorage[startOrigin]
+			expression, err := localStorageImportExpression(values)
+			if err != nil {
+				return err
+			}
+			originLiteral, err := json.Marshal(startOrigin)
+			if err != nil {
+				return err
+			}
+			result, err := session.command(ctx, "Page.addScriptToEvaluateOnNewDocument", struct {
+				Source string `json:"source"`
+			}{Source: `if(location.origin===` + string(originLiteral) + `){` + expression + `}`})
+			if err != nil {
+				return err
+			}
+			var script struct {
+				Identifier string `json:"identifier"`
+			}
+			if err := json.Unmarshal(result, &script); err != nil {
+				return err
+			}
+			if err := session.commandNoResult(ctx, "Page.enable", struct{}{}); err != nil {
+				return err
+			}
+			if err := session.commandNoResult(ctx, "Page.navigate", struct {
+				URL string `json:"url"`
+			}{URL: parsedURL.String()}); err != nil {
+				return err
+			}
+			if err := session.waitComplete(ctx); err != nil {
+				return err
+			}
+			if err := session.commandNoResult(ctx, "Page.removeScriptToEvaluateOnNewDocument", struct {
+				Identifier string `json:"identifier"`
+			}{Identifier: script.Identifier}); err != nil {
+				return err
+			}
+			navigated = true
+			return nil
+		})
+	}
+	if startURL == "" || navigated {
+		return nil
+	}
+	return target.navigate(ctx, startURL)
+}
+
+func (target *ProtocolTarget) importLogicalSessionBiDi(ctx context.Context, cookies []LogicalCookie, localStorage map[string]map[string]string, startURL string) error {
+	return target.withBiDi(ctx, func(session *bidiSession, contextID string) error {
+		for _, cookie := range cookies {
+			cookieValue := struct {
+				Name  string `json:"name"`
+				Value struct {
+					Type  string `json:"type"`
+					Value string `json:"value"`
+				} `json:"value"`
+				Domain   string `json:"domain,omitempty"`
+				Path     string `json:"path"`
+				Secure   bool   `json:"secure"`
+				HTTPOnly bool   `json:"httpOnly"`
+				SameSite string `json:"sameSite"`
+				Expiry   int64  `json:"expiry,omitempty"`
+			}{Name: cookie.Name, Domain: cookie.Domain, Path: cookie.Path, Secure: cookie.Secure,
+				HTTPOnly: cookie.HTTPOnly, SameSite: strings.ToLower(cookie.SameSite), Expiry: cookie.ExpiresUnix}
+			cookieValue.Value.Type = "string"
+			cookieValue.Value.Value = cookie.Value
+			encodedCookie, err := json.Marshal(cookieValue)
+			if err != nil {
+				return err
+			}
+			params := struct {
+				Cookie    json.RawMessage `json:"cookie"`
+				Partition json.RawMessage `json:"partition,omitempty"`
+			}{Cookie: encodedCookie}
+			if cookie.PartitionKey != "" {
+				params.Partition, _ = json.Marshal(struct {
+					Type         string `json:"type"`
+					SourceOrigin string `json:"sourceOrigin"`
+				}{Type: "storageKey", SourceOrigin: cookie.PartitionKey})
+			}
+			encodedParams, err := json.Marshal(params)
+			if err != nil {
+				return err
+			}
+			if _, err := session.connection.command(ctx, "storage.setCookie", encodedParams, ""); err != nil {
+				return err
+			}
+		}
+		if len(localStorage) == 0 {
+			return nil
+		}
+		contextURL := session.contextURL
+		contextOrigin := logicalOrigin(contextURL)
+		origin := contextOrigin
+		if origin == "" && startURL != "" {
+			origin = logicalOrigin(startURL)
+			if _, ok := localStorage[origin]; ok {
+				_, err := session.command(ctx, "browsingContext.navigate", struct {
+					Context string `json:"context"`
+					URL     string `json:"url"`
+					Wait    string `json:"wait"`
+				}{Context: contextID, URL: startURL, Wait: "complete"})
+				if err != nil {
+					return nil
+				}
+			}
+		}
+		values, ok := localStorage[origin]
+		if !ok {
+			return nil
+		}
+		expression, err := localStorageImportExpression(values)
+		if err != nil {
+			return nil
+		}
+		_, err = session.evaluate(ctx, contextID, expression, true)
+		return nil
+	})
+}
+
+func localStorageImportExpression(values map[string]string) (string, error) {
+	encoded, err := json.Marshal(values)
+	if err != nil {
+		return "", err
+	}
+	literal, err := json.Marshal(string(encoded))
+	if err != nil {
+		return "", err
+	}
+	return `(()=>{const v=JSON.parse(` + string(literal) + `);for(const [k,x] of Object.entries(v))localStorage.setItem(k,x);return true})()`, nil
+}
+
+type cdpLogicalCookie struct {
+	LogicalCookie
+}
+
+func (cookie cdpLogicalCookie) MarshalJSON() ([]byte, error) {
+	type cookieFields struct {
+		Name         string  `json:"name"`
+		Value        string  `json:"value"`
+		Domain       string  `json:"domain"`
+		Path         string  `json:"path"`
+		Secure       bool    `json:"secure"`
+		HTTPOnly     bool    `json:"httpOnly"`
+		Expires      float64 `json:"expires,omitempty"`
+		SameSite     string  `json:"sameSite,omitempty"`
+		PartitionKey *struct {
+			TopLevelSite         string `json:"topLevelSite"`
+			HasCrossSiteAncestor bool   `json:"hasCrossSiteAncestor"`
+		} `json:"partitionKey,omitempty"`
+	}
+	logical := cookie.LogicalCookie
+	fields := cookieFields{Name: logical.Name, Value: logical.Value, Domain: logical.Domain, Path: logical.Path,
+		Secure: logical.Secure, HTTPOnly: logical.HTTPOnly, Expires: expiresTime(logical.ExpiresUnix), SameSite: logical.SameSite}
+	if logical.PartitionKey != "" {
+		fields.PartitionKey = &struct {
+			TopLevelSite         string `json:"topLevelSite"`
+			HasCrossSiteAncestor bool   `json:"hasCrossSiteAncestor"`
+		}{TopLevelSite: logical.PartitionKey, HasCrossSiteAncestor: false}
+	}
+	return json.Marshal(fields)
 }
 
 func (target *ProtocolTarget) Capabilities() mcpserver.TargetCapabilities {
@@ -95,6 +566,7 @@ func (target *ProtocolTarget) Click(ctx context.Context, x, y int, button string
 	if err != nil {
 		return err
 	}
+	defer target.notifyAction()
 	if target.protocol == "cdp" {
 		return target.withCDP(ctx, func(session *cdpSession) error {
 			if err := session.commandNoResult(ctx, "Input.dispatchMouseEvent", cdpMouseEvent{Type: "mouseMoved", X: x, Y: y}); err != nil {
@@ -143,6 +615,7 @@ func (target *ProtocolTarget) Drag(ctx context.Context, fromX, fromY, toX, toY i
 	if err != nil {
 		return err
 	}
+	defer target.notifyAction()
 	if target.protocol == "cdp" {
 		return target.withCDP(ctx, func(session *cdpSession) error {
 			if err := session.commandNoResult(ctx, "Input.dispatchMouseEvent", cdpMouseEvent{Type: "mouseMoved", X: fromX, Y: fromY}); err != nil {
@@ -176,6 +649,7 @@ func (target *ProtocolTarget) TypeText(ctx context.Context, value string) error 
 	if value == "" {
 		return nil
 	}
+	defer target.notifyAction()
 	if target.protocol == "cdp" {
 		return target.withCDP(ctx, func(session *cdpSession) error {
 			return session.commandNoResult(ctx, "Input.insertText", struct {
@@ -201,6 +675,7 @@ func (target *ProtocolTarget) PressKey(ctx context.Context, key string) error {
 	if err != nil {
 		return err
 	}
+	defer target.notifyAction()
 	if target.protocol == "cdp" {
 		return target.withCDP(ctx, func(session *cdpSession) error {
 			down := cdpKeyEvent{Type: "keyDown", Key: parsed.key, Code: parsed.code, WindowsVirtualKeyCode: parsed.virtualKey, Modifiers: parsed.modifiers}
@@ -233,6 +708,7 @@ func (target *ProtocolTarget) PressKey(ctx context.Context, key string) error {
 }
 
 func (target *ProtocolTarget) Scroll(ctx context.Context, x, y, deltaX, deltaY int) error {
+	defer target.notifyAction()
 	if target.protocol == "cdp" {
 		return target.withCDP(ctx, func(session *cdpSession) error {
 			return session.commandNoResult(ctx, "Input.dispatchMouseEvent", cdpMouseEvent{Type: "mouseWheel", X: x, Y: y, DeltaX: deltaX, DeltaY: deltaY})
@@ -251,6 +727,11 @@ func (target *ProtocolTarget) Scroll(ctx context.Context, x, y, deltaX, deltaY i
 }
 
 func (target *ProtocolTarget) Navigate(ctx context.Context, rawURL string) error {
+	defer target.notifyAction()
+	return target.navigate(ctx, rawURL)
+}
+
+func (target *ProtocolTarget) navigate(ctx context.Context, rawURL string) error {
 	parsed, err := validateProtocolURL(rawURL)
 	if err != nil {
 		return err
@@ -339,6 +820,7 @@ func (target *ProtocolTarget) SetClipboard(ctx context.Context, value string) er
 	if err != nil {
 		return err
 	}
+	defer target.notifyAction()
 	expression := `(async()=>{const a=document.activeElement;const v=` + string(encoded) + `;if(a instanceof HTMLInputElement||a instanceof HTMLTextAreaElement){const s=a.selectionStart??a.value.length,e=a.selectionEnd??s;a.setRangeText(v,s,e,"end");a.dispatchEvent(new InputEvent("input",{bubbles:true,inputType:"insertText",data:v}));return true}if(a?.isContentEditable){const s=window.getSelection();if(!s||!s.rangeCount)throw new Error("editable selection is unavailable");const r=s.getRangeAt(0);r.deleteContents();r.insertNode(document.createTextNode(v));a.dispatchEvent(new InputEvent("input",{bubbles:true,inputType:"insertText",data:v}));return true}if(!navigator.clipboard?.writeText)throw new Error("clipboard access is unavailable");await navigator.clipboard.writeText(v);return true})()`
 	return target.evaluate(ctx, expression, func(json.RawMessage) error { return nil })
 }
@@ -1009,7 +1491,8 @@ func (session *bidiSession) evaluate(ctx context.Context, contextID, expression 
 		return nil, err
 	}
 	var response struct {
-		Type   string `json:"type"`
+		Type   string          `json:"type"`
+		Value  json.RawMessage `json:"value"`
 		Result struct {
 			Type  string          `json:"type"`
 			Value json.RawMessage `json:"value"`
@@ -1018,8 +1501,14 @@ func (session *bidiSession) evaluate(ctx context.Context, contextID, expression 
 	if err := json.Unmarshal(result, &response); err != nil {
 		return nil, err
 	}
-	if response.Type == "error" || response.Result.Type == "exception" {
+	if response.Type == "error" || response.Type == "exception" || response.Result.Type == "exception" {
 		return nil, fmt.Errorf("script.evaluate failed: %s", result)
+	}
+	if len(response.Result.Value) > 0 {
+		return response.Result.Value, nil
+	}
+	if len(response.Value) > 0 {
+		return response.Value, nil
 	}
 	return response.Result.Value, nil
 }

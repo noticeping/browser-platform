@@ -134,7 +134,11 @@ func (b *NativeBackend) Start(ctx context.Context, spec BackendStartSpec) (Insta
 		if err := osutil.EnsurePrivateDir(spec.RuntimeDir); err != nil {
 			return nil, err
 		}
+		directDisplay := spec.Display.Env["DISPLAY"]
 		delete(launchEnv, "DISPLAY")
+		if spec.DisplayDriver == "direct" && directDisplay != "" {
+			launchEnv["DISPLAY"] = directDisplay
+		}
 	}
 	displayEnv := make(map[string]string)
 	var displayCommand *exec.Cmd

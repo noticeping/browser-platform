@@ -119,6 +119,9 @@ func prepareDisplayPlanWithDrivers(driverName string, runtimeDir string, display
 		return (HeadlessDriver{}).Prepare(DisplaySpec{RuntimeDir: runtimeDir})
 	}
 	if driverName == "direct" {
+		if driver := displays[driverName]; driver != nil {
+			return driver.Prepare(DisplaySpec{RuntimeDir: runtimeDir, Mode: display.Mode, Width: display.Width, Height: display.Height})
+		}
 		return (DirectDriver{}).Prepare(DisplaySpec{RuntimeDir: runtimeDir})
 	}
 	driver := displays[driverName]

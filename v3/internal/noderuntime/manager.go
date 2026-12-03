@@ -72,6 +72,7 @@ type runningInstance struct {
 	controlDir          string
 	lock                *osutil.FileLock
 	relay               *localrelay.Relay
+	capturedSession     map[string][]byte
 	handle              InstanceHandle
 	timer               *time.Timer
 	exited              chan struct{}
@@ -259,6 +260,11 @@ func (m *Manager) Start(ctx context.Context, browserID string, unlock UnlockMate
 	if err := ValidateBrowserPolicy(policy); err != nil {
 		return rollback(err)
 	}
+	if policy.SessionMode == "account_round" {
+		if err := m.config.Store.DeleteSetting(pendingSessionPrefix + browserID); err != nil {
+			return rollback(err)
+		}
+	}
 	defaultsRaw, defaultsErr := m.config.Store.GetSetting("browser_defaults_json")
 	if defaultsErr != nil && !errors.Is(defaultsErr, sql.ErrNoRows) {
 		return rollback(defaultsErr)
@@ -317,6 +323,13 @@ func (m *Manager) Start(ctx context.Context, browserID string, unlock UnlockMate
 			return rollbackResources(err)
 		}
 		launchProfileDir = roundProfileDir
+	}
+	var pendingFiles map[string][]byte
+	if roundProfileDir == "" {
+		pendingFiles, err = m.pendingSessionFiles(browserID)
+		if err != nil {
+			return rollbackResources(err)
+		}
 	}
 	if err := cleanStaleProfileLocks(launchProfileDir); err != nil {
 		return rollbackResources(err)
@@ -401,6 +414,10 @@ func (m *Manager) Start(ctx context.Context, browserID string, unlock UnlockMate
 			return rollbackResources(err)
 		}
 	}
+	deferredStartURL := startURL
+	if len(pendingFiles) > 0 && controlProtocol != "" {
+		startURL = ""
+	}
 	launch, err := plugin.BuildLaunchSpec(engines.LaunchInput{
 		Seed: seed, Persona: persona, Region: launchConfig.Region, Display: launchConfig.Display,
 		OSPersona: launchConfig.OSPersona, TargetOS: m.hostOS(), ProxyAddr: proxyAddr, UserDataDir: userDataDir,
@@ -417,6 +434,14 @@ func (m *Manager) Start(ctx context.Context, browserID string, unlock UnlockMate
 	}
 	if err := writeControlState(controlDir, activeResinJSON, leaseDeadline); err != nil {
 		return rollbackResources(err)
+	}
+	if len(pendingFiles) > 0 && controlProtocol == "" && isolationTier == 2 && m.hostOS() == "linux" {
+		if err := writeLogicalCookiesSQLite(browser.Config.Engine, userDataDir, pendingFiles); err != nil {
+			return rollbackResources(err)
+		}
+		if err := m.config.Store.DeleteSetting(pendingSessionPrefix + browserID); err != nil {
+			return rollbackResources(err)
+		}
 	}
 	handle, err := m.config.Backend.Start(ctx, BackendStartSpec{
 		BrowserID: browserID, RuntimeDir: runtimeDir, ProfileDir: launchProfileDir, ControlDir: controlDir,
@@ -447,6 +472,30 @@ func (m *Manager) Start(ctx context.Context, browserID string, unlock UnlockMate
 		}()
 	}
 	go m.watchExit(browserID, entry)
+	if len(pendingFiles) > 0 && controlProtocol != "" {
+		importCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		target, targetErr := m.ProtocolTarget(importCtx, browserID)
+		if targetErr == nil {
+			targetErr = target.ImportLogicalSession(importCtx, pendingFiles, deferredStartURL)
+		}
+		if targetErr == nil {
+			targetErr = m.config.Store.DeleteSetting(pendingSessionPrefix + browserID)
+		}
+		if targetErr == nil && deferredStartURL != "" && target.protocol != "cdp" {
+			targetErr = target.navigate(importCtx, deferredStartURL)
+		}
+		cancel()
+		if targetErr != nil {
+			stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = m.gracefulStopEntry(stopCtx, browserID, entry)
+			select {
+			case <-entry.exited:
+			case <-stopCtx.Done():
+			}
+			stopCancel()
+			return nil, targetErr
+		}
+	}
 	return handle, nil
 }
 
@@ -511,7 +560,11 @@ func (m *Manager) ProtocolTarget(ctx context.Context, browserID string) (*Protoc
 	if err != nil {
 		return nil, err
 	}
-	return NewProtocolTarget(entry.controlProtocol, endpoint), nil
+	target := NewProtocolTarget(entry.controlProtocol, endpoint)
+	target.onAction = func() {
+		go m.RefreshLogicalSession(context.Background(), browserID)
+	}
+	return target, nil
 }
 
 func (m *Manager) peekProtocolTarget(browserID string, entry *runningInstance) (*ProtocolTarget, bool) {
@@ -546,6 +599,23 @@ func (m *Manager) peekProtocolTarget(browserID string, entry *runningInstance) (
 
 func (m *Manager) gracefulStopEntry(ctx context.Context, browserID string, entry *runningInstance) error {
 	if target, ok := m.peekProtocolTarget(browserID, entry); ok {
+		isolated := entry.roundProfileDir != ""
+		if m.config.Store != nil {
+			browser, err := m.config.Store.LoadBrowser(browserID)
+			isolated = isolated || err == nil && ParseBrowserPolicy(browser.Config.PolicyJSON).SessionMode == "account_round"
+		}
+		if !isolated {
+			exportCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			files, err := target.ExportLogicalSession(exportCtx)
+			cancel()
+			if err == nil {
+				m.mu.Lock()
+				if m.running[browserID] == entry && entry.roundProfileDir == "" {
+					entry.capturedSession = files
+				}
+				m.mu.Unlock()
+			}
+		}
 		closeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		err := target.CloseBrowser(closeCtx)
 		if err == nil {
@@ -1055,7 +1125,7 @@ func (m *Manager) CreateNamedSnapshot(browserID, note string) (sqlstore.PinnedSn
 	if err != nil {
 		return sqlstore.PinnedSnapshotRecord{}, err
 	}
-	if err := m.sealProfileSequence(browserID, profileDir, seq, false); err != nil {
+	if err := m.sealProfileSequence(browserID, profileDir, seq, false, nil, false); err != nil {
 		_ = m.config.Store.AbortLocalSeal(browserID)
 		return sqlstore.PinnedSnapshotRecord{}, err
 	}
@@ -1111,15 +1181,19 @@ func (m *Manager) RestoreNamedSnapshot(browserID string, targetSeq uint64, unloc
 		return 0, err
 	}
 	hasDEK := len(unlock.DEK) != 0
+	var opened capsule.OpenResult
 	if hasDEK {
-		_, err = capsule.OpenWithDEK(file, unlock.DEK, temporary, capsule.Limits{})
+		opened, err = capsule.OpenWithDEK(file, unlock.DEK, temporary, capsule.Limits{})
 	}
 	if !hasDEK && err == nil {
 		if unlock.Passphrase == "" {
 			file.Close()
 			return 0, errors.New("capsule unlock material is required")
 		}
-		_, err = capsule.OpenWithPassphrase(file, unlock.Passphrase, temporary, capsule.Limits{})
+		opened, err = capsule.OpenWithPassphrase(file, unlock.Passphrase, temporary, capsule.Limits{})
+	}
+	if err == nil {
+		err = m.PrepareOpenedCapsule(browserID, temporary, browser.Config.PolicyJSON, opened)
 	}
 	closeErr = file.Close()
 	if err != nil {
@@ -1144,7 +1218,7 @@ func (m *Manager) RestoreNamedSnapshot(browserID string, targetSeq uint64, unloc
 		}
 		return 0, err
 	}
-	if err := m.sealProfileSequence(browserID, profileDir, seq, false); err != nil {
+	if err := m.sealProfileSequence(browserID, profileDir, seq, false, nil, false); err != nil {
 		_ = os.RemoveAll(profileDir)
 		if profileExists {
 			_ = os.Rename(backupDir, profileDir)
@@ -1339,14 +1413,20 @@ func (m *Manager) restoreProfile(browser sqlstore.NodeBrowser, profileDir string
 	}
 	defer file.Close()
 	if len(unlock.DEK) != 0 {
-		_, err = capsule.OpenWithDEK(file, unlock.DEK, profileDir, capsule.Limits{})
-		return err
+		opened, err := capsule.OpenWithDEK(file, unlock.DEK, profileDir, capsule.Limits{})
+		if err != nil {
+			return err
+		}
+		return m.PrepareOpenedCapsule(browser.ID, profileDir, browser.Config.PolicyJSON, opened)
 	}
 	if unlock.Passphrase == "" {
 		return errors.New("capsule unlock material is required")
 	}
-	_, err = capsule.OpenWithPassphrase(file, unlock.Passphrase, profileDir, capsule.Limits{})
-	return err
+	opened, err := capsule.OpenWithPassphrase(file, unlock.Passphrase, profileDir, capsule.Limits{})
+	if err != nil {
+		return err
+	}
+	return m.PrepareOpenedCapsule(browser.ID, profileDir, browser.Config.PolicyJSON, opened)
 }
 
 func cleanStaleProfileLocks(profileDir string) error {
@@ -1408,13 +1488,14 @@ func (m *Manager) watchExit(browserID string, entry *runningInstance) {
 	if m.running[browserID] == entry {
 		delete(m.running, browserID)
 	}
+	capturedSession := entry.capturedSession
 	m.mu.Unlock()
 	_ = event
 	sealErr := error(nil)
 	if entry.roundProfileDir != "" {
 		_ = os.RemoveAll(entry.roundProfileDir)
 		if entry.baselineSeq == 0 {
-			sealErr = m.sealProfile(browserID, entry.profileDir)
+			sealErr = m.sealProfile(browserID, entry.profileDir, nil, true)
 			if sealErr != nil {
 				_ = m.config.Store.AbortStart(browserID)
 			}
@@ -1422,11 +1503,15 @@ func (m *Manager) watchExit(browserID string, entry *runningInstance) {
 	}
 	if entry.roundProfileDir == "" {
 		m.autoCleanBrowserCacheOnStop(browserID, entry.profileDir)
-		sealErr = m.sealProfile(browserID, entry.profileDir)
+		sealErr = m.sealProfile(browserID, entry.profileDir, capturedSession, false)
 	}
 	if entry.roundProfileDir != "" && entry.baselineSeq != 0 {
 		sealErr = m.config.Store.AbortStart(browserID)
 	}
+	m.mu.Lock()
+	entry.capturedSession = nil
+	m.mu.Unlock()
+	clearSessionFiles(capturedSession)
 	sink, _ := m.remoteBackup()
 	if sealErr == nil && sink != nil {
 		select {
@@ -1436,7 +1521,7 @@ func (m *Manager) watchExit(browserID string, entry *runningInstance) {
 	}
 }
 
-func (m *Manager) sealProfile(browserID, profileDir string) error {
+func (m *Manager) sealProfile(browserID, profileDir string, capturedSession map[string][]byte, accountRound bool) error {
 	seq, err := m.config.Store.BeginLocalSeal(browserID)
 	if err != nil {
 		return err
@@ -1447,19 +1532,19 @@ func (m *Manager) sealProfile(browserID, profileDir string) error {
 			_ = m.config.Store.AbortLocalSeal(browserID)
 		}
 	}()
-	if err := m.sealProfileSequence(browserID, profileDir, seq, true); err != nil {
+	if err := m.sealProfileSequence(browserID, profileDir, seq, true, capturedSession, accountRound); err != nil {
 		return err
 	}
 	sealed = true
 	return nil
 }
 
-func (m *Manager) sealProfileSequence(browserID, profileDir string, seq uint64, applyCacheMode bool) error {
+func (m *Manager) sealProfileSequence(browserID, profileDir string, seq uint64, applyCacheMode bool, capturedSession map[string][]byte, accountRound bool) error {
 	browser, err := m.config.Store.LoadBrowser(browserID)
 	if err != nil {
 		return err
 	}
-	finalPath, digest, err := m.writeCapsuleFile(browser, profileDir, seq)
+	finalPath, digest, err := m.writeCapsuleFile(browser, profileDir, seq, capturedSession, accountRound)
 	if err != nil {
 		return err
 	}
@@ -1476,10 +1561,10 @@ func (m *Manager) SealImportedLocalCapsule(browserID, profileDir string, seq uin
 	if err != nil {
 		return "", "", err
 	}
-	return m.writeCapsuleFile(browser, profileDir, seq)
+	return m.writeCapsuleFile(browser, profileDir, seq, nil, false)
 }
 
-func (m *Manager) writeCapsuleFile(browser sqlstore.NodeBrowser, profileDir string, seq uint64) (string, string, error) {
+func (m *Manager) writeCapsuleFile(browser sqlstore.NodeBrowser, profileDir string, seq uint64, capturedSession map[string][]byte, accountRound bool) (string, string, error) {
 	dir := filepath.Join(m.config.CapsulesDir, browser.ID)
 	if err := osutil.EnsurePrivateDir(dir); err != nil {
 		return "", "", err
@@ -1530,7 +1615,34 @@ func (m *Manager) writeCapsuleFile(browser sqlstore.NodeBrowser, profileDir stri
 		vaultPub.PassSlot = &slot
 	}
 	m.keyMu.RUnlock()
-	_, err = capsule.Seal(writer, profileDir, nil, capsule.SealMeta{BrowserID: browser.ID, OwnerEpoch: browser.OwnerEpoch, StateSeq: seq, EncKeyID: m.config.EncKeyID}, manifest, vaultPub, m.config.Signer)
+	policyRound := ParseBrowserPolicy(browser.Config.PolicyJSON).SessionMode == "account_round"
+	if accountRound || policyRound {
+		if err := m.config.Store.DeleteSetting(pendingSessionPrefix + browser.ID); err != nil {
+			return "", "", err
+		}
+	}
+	var sessionFiles map[string][]byte
+	if !accountRound && !policyRound {
+		sessionFiles = capturedSession
+		if len(sessionFiles) == 0 {
+			sessionFiles, err = m.pendingSessionFiles(browser.ID)
+			if err != nil {
+				return "", "", err
+			}
+		}
+		if len(sessionFiles) == 0 {
+			var skipped int
+			sessionFiles, skipped, err = extractOfflineSessionFiles(browser.Config.Engine, m.hostOS(), profileDir)
+			if err != nil && m.errLog != nil {
+				m.errLog.Printf("node: offline session extraction failed browser=%s err=%s", browser.ID, osutil.SanitizeErrorDetail(err.Error(), 180))
+				sessionFiles = nil
+			}
+			if skipped > 0 && m.errLog != nil {
+				m.errLog.Printf("node: skipped unavailable browser cookies browser=%s count=%d", browser.ID, skipped)
+			}
+		}
+	}
+	_, err = capsule.Seal(writer, profileDir, sessionFiles, capsule.SealMeta{BrowserID: browser.ID, OwnerEpoch: browser.OwnerEpoch, StateSeq: seq, EncKeyID: m.config.EncKeyID}, manifest, vaultPub, m.config.Signer)
 	if err != nil {
 		temporary.Close()
 		return "", "", err

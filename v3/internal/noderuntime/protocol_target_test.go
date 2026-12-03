@@ -752,14 +752,14 @@ func startProtocolTestWebSocket(t *testing.T, respond func(protocolTestRequest) 
 			}
 			result := respond(request)
 			var reply []byte
-			if request.Method == "session.new" || request.Method == "session.end" || strings.HasPrefix(request.Method, "browsingContext.") || strings.HasPrefix(request.Method, "input.") || request.Method == "script.evaluate" || request.Method == "browser.close" {
+			if request.Method == "session.new" || request.Method == "session.end" || strings.HasPrefix(request.Method, "browsingContext.") || strings.HasPrefix(request.Method, "input.") || strings.HasPrefix(request.Method, "storage.") || request.Method == "script.evaluate" || request.Method == "browser.close" {
 				reply, _ = json.Marshal(struct {
 					Type   string          `json:"type"`
 					ID     uint64          `json:"id"`
 					Result json.RawMessage `json:"result"`
 				}{Type: "success", ID: request.ID, Result: result})
 			}
-			if request.Method != "session.new" && request.Method != "session.end" && !strings.HasPrefix(request.Method, "browsingContext.") && !strings.HasPrefix(request.Method, "input.") && request.Method != "script.evaluate" && request.Method != "browser.close" {
+			if request.Method != "session.new" && request.Method != "session.end" && !strings.HasPrefix(request.Method, "browsingContext.") && !strings.HasPrefix(request.Method, "input.") && !strings.HasPrefix(request.Method, "storage.") && request.Method != "script.evaluate" && request.Method != "browser.close" {
 				reply, _ = json.Marshal(struct {
 					ID     uint64          `json:"id"`
 					Result json.RawMessage `json:"result"`

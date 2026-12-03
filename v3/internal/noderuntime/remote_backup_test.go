@@ -58,7 +58,7 @@ func TestRemoteBackupPrunesAfterUpload(t *testing.T) {
 		if err := store.MarkStart(browserID); err != nil {
 			t.Fatal(err)
 		}
-		if err := manager.sealProfile(browserID, profileDir); err != nil {
+		if err := manager.sealProfile(browserID, profileDir, nil, false); err != nil {
 			t.Fatal(err)
 		}
 		select {

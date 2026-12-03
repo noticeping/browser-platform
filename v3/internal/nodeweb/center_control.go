@@ -1410,6 +1410,11 @@ func (s *Server) centerActivateCapsule(w http.ResponseWriter, r *http.Request, b
 		s.writeNodeActionError(w, http.StatusConflict, "browser activation failed", "upsert-imported-browser", browserID, err)
 		return
 	}
+	if err := s.manager.PrepareOpenedCapsule(browserID, profileDir, policy, opened); err != nil {
+		cleanupErr := os.RemoveAll(profileDir)
+		s.writeNodeActionError(w, http.StatusInternalServerError, "capsule session preparation failed", "prepare-opened-capsule", browserID, errors.Join(err, cleanupErr))
+		return
+	}
 	capsuleSeq := request.StateSeq
 	capsulePath := path
 	capsuleSHA := hex.EncodeToString(hasher.Sum(nil))

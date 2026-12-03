@@ -492,6 +492,11 @@ func (s *NodeStore) SetSetting(key, value string) error {
 	return err
 }
 
+func (s *NodeStore) DeleteSetting(key string) error {
+	_, err := s.db.Exec(`DELETE FROM kv_settings WHERE key=?`, key)
+	return err
+}
+
 func (s *NodeStore) GetSetting(key string) (string, error) {
 	var value string
 	err := s.db.QueryRow("SELECT value FROM kv_settings WHERE key=?", key).Scan(&value)
