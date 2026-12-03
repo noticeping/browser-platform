@@ -318,7 +318,10 @@ func startAutomationSessionsTunnelTest(t *testing.T, nodeID string, maxSessions 
 		Engine  string `json:"engine"`
 		Version string `json:"version"`
 	}{{Engine: "chromix", Version: "test"}}, DisplayDrivers: []string{"xvnc"}, MemTotalMiB: 4096,
-		Automation: noderuntime.AutomationCapabilities{Protocols: []string{"cdp"}, DisplayModes: []string{"xvnc", "headless"}}})
+		Automation: noderuntime.AutomationCapabilities{
+			EngineProtocols: map[string][]string{"chromix": {"cdp"}, "camoufox": {"bidi"}},
+			DisplayModes:    []string{"xvnc", "headless"},
+		}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -376,7 +379,11 @@ func TestSelectAutomationNode(t *testing.T) {
 		}
 		return automationNodeSnapshot{NodeID: id, Online: online, InstalledEngines: installed, MaxSessions: maxSessions,
 			TrackedActive: tracked, MemTotalMiB: memoryTotal, MemUsedMiB: memoryUsed,
-			AutomationCaps: &noderuntime.AutomationCapabilities{Protocols: []string{"cdp"}, DisplayModes: displayModes, ActiveSessions: active}}
+			AutomationCaps: &noderuntime.AutomationCapabilities{
+				EngineProtocols: map[string][]string{"chromix": {"cdp"}},
+				DisplayModes:    displayModes,
+				ActiveSessions:  active,
+			}}
 	}
 
 	selected, selectionErr := selectAutomationNode([]automationNodeSnapshot{
@@ -420,6 +427,25 @@ func TestSelectAutomationNode(t *testing.T) {
 	}, request)
 	if selectionErr != nil {
 		t.Fatalf("sole low-memory candidate was rejected: %v", selectionErr)
+	}
+	camoufoxReq := automationSessionRequest{Engine: "camoufox", Protocol: "bidi", DisplayMode: "headless"}
+	bidiCapable := automationNodeSnapshot{
+		NodeID: "bidi-cap-no-bin", Online: true, InstalledEngines: []string{"chromix"}, MaxSessions: 4,
+		MemTotalMiB: 4096,
+		AutomationCaps: &noderuntime.AutomationCapabilities{
+			EngineProtocols: map[string][]string{"chromix": {"cdp"}, "camoufox": {"bidi"}},
+			DisplayModes:    []string{"headless", "xvnc"},
+		},
+	}
+	_, selectionErr = selectAutomationNode([]automationNodeSnapshot{bidiCapable}, camoufoxReq)
+	if selectionErr == nil || selectionErr.Code != "engine_not_installed" {
+		t.Fatalf("node supporting bidi without camoufox installed = %#v, want engine_not_installed", selectionErr)
+	}
+	_, selectionErr = selectAutomationNode([]automationNodeSnapshot{
+		candidate("chromix-only-cap", true, true, 4, 0, 0, []string{"headless", "xvnc"}, 4096, 0),
+	}, camoufoxReq)
+	if selectionErr == nil || selectionErr.Code != "no_eligible_node" {
+		t.Fatalf("node without camoufox capability = %#v, want no_eligible_node", selectionErr)
 	}
 }
 
@@ -518,7 +544,10 @@ func TestAutomationSessionsAPIAndAdminViewOverTunnel(t *testing.T) {
 		MemUsedMiB     uint64                             `json:"mem_used_mib"`
 		Automation     noderuntime.AutomationCapabilities `json:"automation_capabilities"`
 	}{InstalledEngines: installed, DisplayDrivers: []string{"xvnc"}, MemTotalMiB: 4096,
-		Automation: noderuntime.AutomationCapabilities{Protocols: []string{"cdp"}, DisplayModes: []string{"xvnc", "headless"}}})
+		Automation: noderuntime.AutomationCapabilities{
+			EngineProtocols: map[string][]string{"chromix": {"cdp"}, "camoufox": {"bidi"}},
+			DisplayModes:    []string{"xvnc", "headless"},
+		}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -578,8 +607,8 @@ func TestAutomationSessionsAPIAndAdminViewOverTunnel(t *testing.T) {
 		t.Fatal(err)
 	}
 	xvnc, xvncJSON := create("xvnc")
-	if xvnc.ViewURL == "" || !strings.HasPrefix(xvnc.WSURL, "ws://") || xvnc.CDPWSURL != xvnc.WSURL ||
-		strings.Contains(string(xvncJSON), "connect_secret") {
+	if xvnc.ViewURL == "" || !strings.HasPrefix(xvnc.WSURL, "ws://") ||
+		strings.Contains(string(xvncJSON), "cdp_ws_url") || strings.Contains(string(xvncJSON), "connect_secret") {
 		t.Fatal("xvnc session response fields are invalid")
 	}
 	headless, headlessJSON := create("headless")
@@ -690,6 +719,131 @@ func TestAutomationSessionsAPIAndAdminViewOverTunnel(t *testing.T) {
 		response.Body.Close()
 		if response.StatusCode != http.StatusNotFound {
 			t.Fatalf("revoked token left node session %s active: %d", sessionID, response.StatusCode)
+		}
+	}
+}
+
+func TestAutomationSessionCamoufoxBiDiOverTunnel(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires Linux process groups and Unix sockets")
+	}
+	t.Setenv("BP_CENTER_TEST_CHILD_BINARY", mustTestExecutable(t))
+	test := newCenterTest(t)
+	enrollment := test.enroll(t, "bidi-api-node", "")
+	mtlsServer, _ := startNodeMTLSServer(t, test.server, []enrollResponse{enrollment})
+	_, nodeStore, _, nodeDir := startCenterTunnelNode(t, test.http.URL, mtlsServer.URL, enrollment, true)
+	camoufoxDir := filepath.Join(nodeDir, "engines", "camoufox")
+	if err := os.MkdirAll(camoufoxDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := nodeStore.SaveEngine(sqlstore.EngineRecord{Engine: "camoufox", Version: "159.0-beta.43", GOOS: runtime.GOOS,
+		GOARCH: runtime.GOARCH, InstallDir: camoufoxDir, InstalledAt: time.Now().Unix()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(camoufoxDir, "camoufox"), []byte(automationBiDiEchoBrowser), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(camoufoxDir, "camoufox"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if !waitForNodeTunnels(t, test.server, enrollment.NodeID) {
+		t.Fatal("node did not connect to center over mTLS")
+	}
+	capabilities, err := json.Marshal(struct {
+		InstalledEngines []struct {
+			Engine  string `json:"engine"`
+			Version string `json:"version"`
+		} `json:"installed_engines"`
+		DisplayDrivers []string                           `json:"display_drivers"`
+		MemTotalMiB    uint64                             `json:"mem_total_mib"`
+		MemUsedMiB     uint64                             `json:"mem_used_mib"`
+		Automation     noderuntime.AutomationCapabilities `json:"automation_capabilities"`
+	}{
+		InstalledEngines: []struct {
+			Engine  string `json:"engine"`
+			Version string `json:"version"`
+		}{{Engine: "camoufox", Version: "159.0-beta.43"}},
+		DisplayDrivers: []string{"xvnc"},
+		MemTotalMiB:    4096,
+		Automation: noderuntime.AutomationCapabilities{
+			EngineProtocols: map[string][]string{"chromix": {"cdp"}, "camoufox": {"bidi"}},
+			DisplayModes:    []string{"xvnc", "headless"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := test.server.store.RecordNodeHeartbeat(enrollment.NodeID, test.now.Unix(), string(capabilities)); err != nil {
+		t.Fatal(err)
+	}
+	if err := test.server.SaveNodeAutomationLimit(enrollment.NodeID, 2); err != nil {
+		t.Fatal(err)
+	}
+	token := "bpai1.bidi-owner"
+	if err := test.server.store.SaveMCPTokenRich(token, "bidi owner", `{"mode":"none"}`, 0, false, true); err != nil {
+		t.Fatal(err)
+	}
+
+	mismatchRequest := httptest.NewRequest(http.MethodPost, test.http.URL+"/api/v1/sessions",
+		strings.NewReader(`{"engine":"camoufox","protocol":"cdp","display_mode":"headless"}`))
+	mismatchRequest.Header.Set("Authorization", "Bearer "+token)
+	mismatchResponse := httptest.NewRecorder()
+	test.server.ServeHTTP(mismatchResponse, mismatchRequest)
+	assertSessionError(t, mismatchResponse, http.StatusBadRequest, "invalid_request")
+
+	postCreate := func(payload string) (automationSessionResponse, string) {
+		t.Helper()
+		request, err := http.NewRequest(http.MethodPost, test.http.URL+"/api/v1/sessions", strings.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer "+token)
+		request.Header.Set("Content-Type", "application/json")
+		response, err := test.client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if response.StatusCode != http.StatusCreated {
+			t.Fatalf("POST /api/v1/sessions %s = %d %s", payload, response.StatusCode, body)
+		}
+		var created automationSessionResponse
+		if err := json.Unmarshal(body, &created); err != nil {
+			t.Fatal(err)
+		}
+		return created, string(body)
+	}
+
+	for _, payload := range []string{
+		`{"engine":"camoufox","display_mode":"headless"}`,
+		`{"protocol":"bidi","display_mode":"headless"}`,
+	} {
+		created, raw := postCreate(payload)
+		if created.Engine != "camoufox" || created.Protocol != "bidi" || created.DisplayMode != "headless" ||
+			!strings.HasPrefix(created.WSURL, "ws://") || strings.Contains(raw, "cdp_ws_url") {
+			t.Fatalf("bidi session response for %s = %#v (%s)", payload, created, raw)
+		}
+		conn, reader, wsResp := openAutomationSessionWebSocket(t, created.WSURL, "")
+		if wsResp.StatusCode != http.StatusSwitchingProtocols {
+			conn.Close()
+			t.Fatalf("bidi connect %s status = %d", payload, wsResp.StatusCode)
+		}
+		sendAndReadCenterTunnelFrame(t, conn, reader)
+		conn.Close()
+
+		deleteRequest, _ := http.NewRequest(http.MethodDelete, test.http.URL+"/api/v1/sessions/"+created.SessionID, nil)
+		deleteRequest.Header.Set("Authorization", "Bearer "+token)
+		deleteResponse, err := test.client.Do(deleteRequest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		deleteResponse.Body.Close()
+		if deleteResponse.StatusCode != http.StatusNoContent {
+			t.Fatalf("DELETE bidi session = %d", deleteResponse.StatusCode)
 		}
 	}
 }
@@ -808,6 +962,86 @@ while True:
         conn.close()
 `
 
+const automationBiDiEchoBrowser = `#!/usr/bin/env python3
+import base64
+import hashlib
+import json
+import os
+import pathlib
+import socket
+import struct
+import sys
+
+args = sys.argv[1:]
+profile = args[args.index("--profile") + 1]
+if "--headless" not in args or "--remote-debugging-port=0" not in args or "DISPLAY" in os.environ:
+    sys.exit(2)
+listener = socket.socket()
+listener.bind(("127.0.0.1", 0))
+listener.listen(8)
+port = listener.getsockname()[1]
+pathlib.Path(profile, "WebDriverBiDiServer.json").write_text(json.dumps({"ws_host": "localhost", "ws_port": port}))
+
+def read_exact(conn, size):
+    data = b""
+    while len(data) < size:
+        chunk = conn.recv(size - len(data))
+        if not chunk:
+            raise EOFError()
+        data += chunk
+    return data
+
+while True:
+    conn, _ = listener.accept()
+    try:
+        request = b""
+        while b"\r\n\r\n" not in request:
+            request += conn.recv(4096)
+        lines = request.split(b"\r\n")
+        method, path, _ = lines[0].decode().split(" ", 2)
+        headers = {}
+        for line in lines[1:]:
+            if not line:
+                break
+            name, value = line.decode().split(":", 1)
+            headers[name.lower()] = value.strip()
+        if (
+            method != "GET"
+            or path != "/session"
+            or headers.get("host") != f"localhost:{port}"
+            or "origin" in headers
+            or "cookie" in headers
+            or "authorization" in headers
+        ):
+            conn.sendall(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            continue
+        key = headers["sec-websocket-key"]
+        accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+        conn.sendall(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n").encode())
+        while True:
+            first, second = read_exact(conn, 2)
+            opcode = first & 15
+            length = second & 127
+            if length == 126:
+                length = struct.unpack("!H", read_exact(conn, 2))[0]
+            if length == 127:
+                length = struct.unpack("!Q", read_exact(conn, 8))[0]
+            mask = b""
+            if second & 128:
+                mask = read_exact(conn, 4)
+            payload = read_exact(conn, length)
+            if mask:
+                payload = bytes(value ^ mask[index % 4] for index, value in enumerate(payload))
+            if length < 126:
+                conn.sendall(bytes((128 | opcode, length)) + payload)
+            if opcode == 8:
+                break
+    except (EOFError, OSError, ValueError, KeyError):
+        pass
+    finally:
+        conn.close()
+`
+
 func assertSessionError(t *testing.T, response *httptest.ResponseRecorder, status int, code string) {
 	t.Helper()
 	var result struct {
@@ -851,9 +1085,9 @@ func TestAutomationSessionUIAndControls(t *testing.T) {
 
 	now := test.now.Unix()
 	test.server.reconcileNodeAutomationSessions(enrollment.NodeID, "ui-auto-node", &noderuntime.AutomationCapabilities{
-		Protocols:      []string{"cdp"},
-		DisplayModes:   []string{"headless", "xvnc"},
-		ActiveSessions: 2,
+		EngineProtocols: map[string][]string{"chromix": {"cdp"}, "camoufox": {"bidi"}},
+		DisplayModes:    []string{"headless", "xvnc"},
+		ActiveSessions:  2,
 		Sessions: []noderuntime.EphemeralSessionSummary{
 			{
 				SessionID: "sess-xvnc-1", Engine: "chromix", Protocol: "cdp", DisplayMode: "xvnc",

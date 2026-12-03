@@ -154,7 +154,9 @@ func TestSessionManagerCreateProxyDisplayAndGrace(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "ephemeral", headless.SessionID)); err != nil {
 		t.Fatalf("headless session directory is missing: %v", err)
 	}
-	if got := manager.Capabilities([]string{"xvnc"}); got.ActiveSessions != 1 || strings.Join(got.Protocols, ",") != "cdp" {
+	if got := manager.Capabilities([]string{"xvnc"}); got.ActiveSessions != 1 ||
+		strings.Join(got.EngineProtocols["chromix"], ",") != "cdp" ||
+		strings.Join(got.EngineProtocols["camoufox"], ",") != "bidi" {
 		t.Fatalf("automation capabilities = %#v", got)
 	}
 
@@ -587,3 +589,160 @@ func waitForUnixSocket(t *testing.T, path string) {
 	}
 	t.Fatalf("Unix socket %q did not become ready", path)
 }
+
+func TestSessionManagerCamoufoxBiDiLifecycle(t *testing.T) {
+	requireLinuxSessionTest(t)
+	root := t.TempDir()
+	engineRoot := filepath.Join(root, "engines")
+	camoufoxDir := filepath.Join(engineRoot, "camoufox")
+	if err := os.MkdirAll(camoufoxDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeSessionScript(t, filepath.Join(camoufoxDir, "camoufox"), sessionBiDiBrowserScript)
+	backend, err := NewNativeBackend(NativeBackendConfig{EngineRoot: engineRoot})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := NewSessionManager(SessionManagerConfig{
+		RootDir:                filepath.Join(root, "ephemeral"),
+		EngineRoot:             engineRoot,
+		Backend:                backend,
+		DefaultDisconnectGrace: 250 * time.Millisecond,
+		EndpointReadyTimeout:   5 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/_center/sessions/"), "/")
+		manager.ProxyControlWS(w, r, parts[0])
+	}))
+	defer server.Close()
+
+	spec := CreateSessionSpec{
+		SessionID:   "camou-bidi-1",
+		Engine:      "camoufox",
+		DisplayMode: "headless",
+		OSPersona:   "linux",
+		Region:      fptemplates.BuiltinRegions()[0],
+		Display:     fptemplates.BuiltinDisplays()[0],
+		MaxSessions: 2,
+	}
+	summary, err := manager.Create(context.Background(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary.Engine != "camoufox" || summary.Protocol != "bidi" || summary.HasView {
+		t.Fatalf("camoufox bidi summary = %#v", summary)
+	}
+
+	ws := connectSessionWebSocket(t, server.URL, summary.SessionID)
+	writeClientFrame(t, ws, []byte(`{"id":1,"method":"session.new"}`))
+	if got := string(readServerFrame(t, ws)); got != `{"id":1,"method":"session.new"}` {
+		t.Fatalf("bidi websocket echo = %q", got)
+	}
+	ws.Close()
+
+	encodedReq, err := os.ReadFile(filepath.Join(root, "ephemeral", summary.SessionID, "profile", "ws-request.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var req struct {
+		Method  string            `json:"method"`
+		Path    string            `json:"path"`
+		Headers map[string]string `json:"headers"`
+	}
+	if err := json.Unmarshal(encodedReq, &req); err != nil {
+		t.Fatal(err)
+	}
+	if req.Method != http.MethodGet || req.Path != "/session" || !strings.HasPrefix(req.Headers["host"], "localhost:") {
+		t.Fatalf("rewritten bidi websocket request = %#v", req)
+	}
+	for _, name := range []string{"origin", "cookie", "authorization"} {
+		if req.Headers[name] != "" {
+			t.Errorf("forwarded sensitive header %q = %q", name, req.Headers[name])
+		}
+	}
+
+	if err := manager.Delete(context.Background(), summary.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	waitForSessionEnd(t, manager, filepath.Join(root, "ephemeral", summary.SessionID), summary.SessionID, 2*time.Second)
+}
+
+const sessionBiDiBrowserScript = `#!/usr/bin/env python3
+import base64
+import hashlib
+import json
+import os
+import pathlib
+import signal
+import socket
+import struct
+import sys
+
+def stop(*_):
+    sys.exit(0)
+
+signal.signal(signal.SIGTERM, stop)
+signal.signal(signal.SIGINT, stop)
+
+args = sys.argv[1:]
+profile = args[args.index("--profile") + 1]
+listener = socket.socket()
+listener.bind(("127.0.0.1", 0))
+listener.listen(8)
+port = listener.getsockname()[1]
+pathlib.Path(profile, "WebDriverBiDiServer.json").write_text(json.dumps({"ws_host": "localhost", "ws_port": port}))
+
+def read_exact(conn, size):
+    data = b""
+    while len(data) < size:
+        chunk = conn.recv(size - len(data))
+        if not chunk:
+            raise EOFError()
+        data += chunk
+    return data
+
+while True:
+    conn, _ = listener.accept()
+    try:
+        request = b""
+        while b"\r\n\r\n" not in request:
+            request += conn.recv(4096)
+        lines = request.split(b"\r\n")
+        method, path, _ = lines[0].decode().split(" ", 2)
+        headers = {}
+        for line in lines[1:]:
+            if not line:
+                break
+            name, value = line.decode().split(":", 1)
+            headers[name.lower()] = value.strip()
+        pathlib.Path(profile, "ws-request.json").write_text(json.dumps({"method": method, "path": path, "headers": headers}))
+        key = headers["sec-websocket-key"]
+        accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+        conn.sendall(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n").encode())
+        while True:
+            first, second = read_exact(conn, 2)
+            opcode = first & 15
+            length = second & 127
+            if length == 126:
+                length = struct.unpack("!H", read_exact(conn, 2))[0]
+            if length == 127:
+                length = struct.unpack("!Q", read_exact(conn, 8))[0]
+            mask = b""
+            if second & 128:
+                mask = read_exact(conn, 4)
+            payload = read_exact(conn, length)
+            if mask:
+                payload = bytes(value ^ mask[index % 4] for index, value in enumerate(payload))
+            if length < 126:
+                conn.sendall(bytes((128 | opcode, length)) + payload)
+            if opcode == 8:
+                break
+    except (EOFError, OSError, ValueError, KeyError):
+        pass
+    finally:
+        conn.close()
+`

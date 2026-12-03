@@ -260,8 +260,20 @@ func TestCenterEphemeralSessionTunnelAndHeartbeat(t *testing.T) {
 		t.Fatal("heartbeat omitted automation capabilities")
 	}
 	capabilities := heartbeat.Capabilities.AutomationCapabilities
-	if capabilities.ActiveSessions != 2 || len(capabilities.Sessions) != 2 || !containsString(capabilities.DisplayModes, "headless") || !containsString(capabilities.DisplayModes, "xvnc") {
+	if capabilities.ActiveSessions != 2 || len(capabilities.Sessions) != 2 ||
+		!containsString(capabilities.DisplayModes, "headless") || !containsString(capabilities.DisplayModes, "xvnc") ||
+		!containsString(capabilities.EngineProtocols["chromix"], "cdp") ||
+		!containsString(capabilities.EngineProtocols["camoufox"], "bidi") {
 		t.Fatalf("heartbeat automation capabilities = %#v", capabilities)
+	}
+	mismatchResp, err := client.Post(httpServer.URL+"/_center/sessions", "application/json",
+		strings.NewReader(`{"engine":"camoufox","protocol":"cdp","display_mode":"headless","max_sessions":2}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mismatchResp.Body.Close()
+	if mismatchResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("camoufox+cdp status = %d, want 400", mismatchResp.StatusCode)
 	}
 	encodedHeartbeat, err := json.Marshal(heartbeat)
 	if err != nil || !strings.Contains(string(encodedHeartbeat), `"automation_capabilities"`) {

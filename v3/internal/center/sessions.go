@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"browser-platform/v3/internal/engines"
 	"browser-platform/v3/internal/fptemplates"
 	"browser-platform/v3/internal/noderuntime"
 	"browser-platform/v3/internal/sqlstore"
@@ -60,7 +61,6 @@ type automationSessionResponse struct {
 	DisplayMode   string `json:"display_mode"`
 	Label         string `json:"label,omitempty"`
 	WSURL         string `json:"ws_url,omitempty"`
-	CDPWSURL      string `json:"cdp_ws_url,omitempty"`
 	ViewURL       string `json:"view_url,omitempty"`
 	CreatedAt     int64  `json:"created_at"`
 	ExpiresAt     int64  `json:"expires_at"`
@@ -196,14 +196,13 @@ func (s *Server) createAutomationSession(w http.ResponseWriter, r *http.Request)
 		writeSessionAPIError(w, http.StatusBadRequest, "invalid_request", "invalid session request")
 		return
 	}
-	request.Engine = strings.TrimSpace(request.Engine)
-	if request.Engine == "" {
-		request.Engine = "chromix"
+	engine, protocol, err := engines.ResolveAutomationTarget(strings.TrimSpace(request.Engine), strings.TrimSpace(request.Protocol))
+	if err != nil {
+		writeSessionAPIError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
 	}
-	request.Protocol = strings.TrimSpace(request.Protocol)
-	if request.Protocol == "" {
-		request.Protocol = "cdp"
-	}
+	request.Engine = engine
+	request.Protocol = protocol
 	request.DisplayMode = strings.TrimSpace(request.DisplayMode)
 	if request.DisplayMode == "" {
 		request.DisplayMode = "xvnc"
@@ -529,13 +528,13 @@ func (s *Server) automationNodeSnapshots() ([]automationNodeSnapshot, error) {
 			return nil, err
 		}
 		installed := parseNodeRuntimeCaps(node.CapabilitiesJSON).InstalledEngines
-		engines := make([]string, 0, len(installed))
+		installedEngines := make([]string, 0, len(installed))
 		for _, engine := range installed {
-			engines = append(engines, engine.Engine)
+			installedEngines = append(installedEngines, engine.Engine)
 		}
 		online := s.HasNodeTunnel(node.ID) || node.LastHeartbeat > 0 && s.now().Unix()-node.LastHeartbeat <= noderuntime.NodeOfflineWindowSeconds(s.EffectiveNodeHeartbeatSeconds(node.ID))
 		snapshots = append(snapshots, automationNodeSnapshot{NodeID: node.ID, NodeName: node.Name, Online: online,
-			InstalledEngines: engines, AutomationCaps: capabilities.Automation, MaxSessions: settings.MaxEphemeralSessions,
+			InstalledEngines: installedEngines, AutomationCaps: capabilities.Automation, MaxSessions: settings.MaxEphemeralSessions,
 			TrackedActive: activeByNode[node.ID], MemTotalMiB: capabilities.MemTotalMiB, MemUsedMiB: capabilities.MemUsedMiB})
 	}
 	return snapshots, nil
@@ -556,9 +555,9 @@ func selectAutomationNode(candidates []automationNodeSnapshot, request automatio
 		if selected.MaxSessions <= 0 {
 			return automationNodeSnapshot{}, &automationSelectionError{http.StatusForbidden, "forbidden", "automation sessions are disabled for this node"}
 		}
-		if selected.AutomationCaps == nil || !containsString(selected.AutomationCaps.Protocols, request.Protocol) ||
+		if selected.AutomationCaps == nil || !containsString(selected.AutomationCaps.EngineProtocols[request.Engine], request.Protocol) ||
 			!containsString(selected.AutomationCaps.DisplayModes, request.DisplayMode) {
-			return automationNodeSnapshot{}, &automationSelectionError{http.StatusUnprocessableEntity, "no_eligible_node", "node does not support the requested protocol or display mode"}
+			return automationNodeSnapshot{}, &automationSelectionError{http.StatusUnprocessableEntity, "no_eligible_node", "node does not support the requested engine, protocol, or display mode"}
 		}
 		if !containsString(selected.InstalledEngines, request.Engine) {
 			return automationNodeSnapshot{}, &automationSelectionError{http.StatusUnprocessableEntity, "engine_not_installed", "requested engine is not installed on the node"}
@@ -571,13 +570,13 @@ func selectAutomationNode(candidates []automationNodeSnapshot, request automatio
 	var base []automationNodeSnapshot
 	for _, candidate := range candidates {
 		if candidate.Online && candidate.AutomationCaps != nil && candidate.MaxSessions > 0 &&
-			containsString(candidate.AutomationCaps.Protocols, request.Protocol) &&
+			containsString(candidate.AutomationCaps.EngineProtocols[request.Engine], request.Protocol) &&
 			containsString(candidate.AutomationCaps.DisplayModes, request.DisplayMode) {
 			base = append(base, candidate)
 		}
 	}
 	if len(base) == 0 {
-		return automationNodeSnapshot{}, &automationSelectionError{http.StatusUnprocessableEntity, "no_eligible_node", "no node supports the requested protocol and display mode"}
+		return automationNodeSnapshot{}, &automationSelectionError{http.StatusUnprocessableEntity, "no_eligible_node", "no node supports the requested engine, protocol, and display mode"}
 	}
 	var withEngine []automationNodeSnapshot
 	for _, candidate := range base {
@@ -717,7 +716,7 @@ func automationSessionView(session *centerAutomationSession, wsURL, viewURL stri
 	summary := session.Summary
 	return automationSessionResponse{SessionID: summary.SessionID, NodeID: session.NodeID, NodeName: session.NodeName,
 		Engine: summary.Engine, Protocol: summary.Protocol, DisplayMode: summary.DisplayMode, Label: summary.Label,
-		WSURL: wsURL, CDPWSURL: wsURL, ViewURL: viewURL, CreatedAt: summary.CreatedAt, ExpiresAt: summary.ExpiresAt,
+		WSURL: wsURL, ViewURL: viewURL, CreatedAt: summary.CreatedAt, ExpiresAt: summary.ExpiresAt,
 		ActiveClients: summary.ActiveClients}
 }
 

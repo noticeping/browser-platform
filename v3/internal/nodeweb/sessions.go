@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"browser-platform/v3/internal/engines"
 	"browser-platform/v3/internal/fptemplates"
 	"browser-platform/v3/internal/noderuntime"
 )
@@ -138,9 +139,10 @@ func (s *Server) createEphemeralSession(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "invalid session request", http.StatusBadRequest)
 		return
 	}
-	engine := request.Engine
-	if engine == "" {
-		engine = "chromix"
+	engine, protocol, err := engines.ResolveAutomationTarget(strings.TrimSpace(request.Engine), strings.TrimSpace(request.Protocol))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
 	}
 	region := fptemplates.RegionTemplate{}
 	if request.CustomRegion != nil {
@@ -179,7 +181,7 @@ func (s *Server) createEphemeralSession(w http.ResponseWriter, r *http.Request) 
 	}
 	summary, err := s.sessions.Create(r.Context(), noderuntime.CreateSessionSpec{
 		SessionID: request.SessionID, Label: request.Label, Engine: engine, EngineDir: engineRoot,
-		Protocol: request.Protocol, DisplayMode: request.DisplayMode, OSPersona: request.OSPersona,
+		Protocol: protocol, DisplayMode: request.DisplayMode, OSPersona: request.OSPersona,
 		Region: region, Display: display, ProxyURL: request.ProxyURL, ProxySuffixMode: request.ProxySuffixMode,
 		ProxyAccount: request.ProxyAccount, ProxyCAPEM: request.ProxyCAPEM, TTLSeconds: request.TTLSeconds,
 		DisconnectGraceSeconds: request.DisconnectGraceSeconds, MaxSessions: request.MaxSessions,

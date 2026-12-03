@@ -46,10 +46,10 @@ type EphemeralSessionSummary struct {
 }
 
 type AutomationCapabilities struct {
-	Protocols      []string                  `json:"protocols"`
-	DisplayModes   []string                  `json:"display_modes"`
-	ActiveSessions int                       `json:"active_sessions"`
-	Sessions       []EphemeralSessionSummary `json:"sessions,omitempty"`
+	EngineProtocols map[string][]string       `json:"engine_protocols"`
+	DisplayModes    []string                  `json:"display_modes"`
+	ActiveSessions  int                       `json:"active_sessions"`
+	Sessions        []EphemeralSessionSummary `json:"sessions,omitempty"`
 }
 
 type SessionManagerConfig struct {
@@ -152,7 +152,11 @@ func NewSessionManager(cfg SessionManagerConfig) (*SessionManager, error) {
 		cfg.Now = time.Now
 	}
 	if cfg.Plugins == nil {
-		cfg.Plugins = map[string]engines.Plugin{"chromix": engines.ChromixPlugin{}, "camoufox": engines.CamoufoxPlugin{}}
+		defaults := engines.DefaultAutomationPlugins()
+		cfg.Plugins = make(map[string]engines.Plugin, len(defaults))
+		for _, plugin := range defaults {
+			cfg.Plugins[plugin.Name()] = plugin
+		}
 	}
 	var cleanupErr error
 	if cleanup, ok := cfg.Backend.(interface{ CleanupEphemeral(context.Context) error }); ok {
@@ -182,18 +186,11 @@ func NewSessionManager(cfg SessionManagerConfig) (*SessionManager, error) {
 }
 
 func (m *SessionManager) Create(ctx context.Context, spec CreateSessionSpec) (EphemeralSessionSummary, error) {
-	engine := spec.Engine
-	if engine == "" {
-		engine = "chromix"
-	}
-	protocol := spec.Protocol
-	if protocol == "" {
-		protocol = "cdp"
+	engine, protocol, err := engines.ResolveAutomationTarget(spec.Engine, spec.Protocol)
+	if err != nil {
+		return EphemeralSessionSummary{}, fmt.Errorf("%w: %v", ErrSessionInvalid, err)
 	}
 	displayMode := spec.DisplayMode
-	if engine != "chromix" || protocol != "cdp" {
-		return EphemeralSessionSummary{}, fmt.Errorf("%w: unsupported engine or protocol", ErrSessionInvalid)
-	}
 	if displayMode != "xvnc" && displayMode != "headless" {
 		return EphemeralSessionSummary{}, fmt.Errorf("%w: unsupported display mode", ErrSessionInvalid)
 	}
@@ -247,8 +244,9 @@ func (m *SessionManager) Create(ctx context.Context, spec CreateSessionSpec) (Ep
 	proxy.UsernameSuffixMode = spec.ProxySuffixMode
 	proxy.CAPEM = spec.ProxyCAPEM
 	plugin := m.cfg.Plugins[engine]
-	if plugin == nil {
-		return EphemeralSessionSummary{}, fmt.Errorf("%w: chromix plugin is unavailable", ErrSessionInvalid)
+	automationPlugin, ok := plugin.(engines.AutomationPlugin)
+	if !ok || !slices.Contains(automationPlugin.ControlProtocols(), protocol) {
+		return EphemeralSessionSummary{}, fmt.Errorf("%w: automation plugin %q does not support protocol %q", ErrSessionInvalid, engine, protocol)
 	}
 	spec.Engine = engine
 	spec.Protocol = protocol
@@ -415,7 +413,7 @@ func (m *SessionManager) Create(ctx context.Context, spec CreateSessionSpec) (Ep
 			if readErr != nil {
 				continue
 			}
-			endpoint, parseErr := ParseDevToolsActivePort(encoded)
+			endpoint, parseErr := ParseControlEndpoint(protocol, encoded)
 			if parseErr != nil {
 				continue
 			}
@@ -677,8 +675,25 @@ func (m *SessionManager) Capabilities(displayDrivers []string) AutomationCapabil
 	if slices.Contains(displayDrivers, "xvnc") {
 		displayModes = append(displayModes, "xvnc")
 	}
+	engineProtocols := make(map[string][]string, len(m.cfg.Plugins))
+	for name, plugin := range m.cfg.Plugins {
+		automationPlugin, ok := plugin.(engines.AutomationPlugin)
+		if !ok {
+			continue
+		}
+		protocols := automationPlugin.ControlProtocols()
+		if len(protocols) == 0 {
+			continue
+		}
+		engineProtocols[name] = append([]string(nil), protocols...)
+	}
 	sessions := m.List()
-	return AutomationCapabilities{Protocols: []string{"cdp"}, DisplayModes: displayModes, ActiveSessions: len(sessions), Sessions: sessions}
+	return AutomationCapabilities{
+		EngineProtocols: engineProtocols,
+		DisplayModes:    displayModes,
+		ActiveSessions:  len(sessions),
+		Sessions:        sessions,
+	}
 }
 
 func (m *SessionManager) ProxyControlWS(w http.ResponseWriter, r *http.Request, sid string) {
@@ -736,7 +751,7 @@ func (m *SessionManager) ProxyControlWS(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 	if backendConn == nil {
-		backendConn, err = (&net.Dialer{}).DialContext(r.Context(), "tcp", fmt.Sprintf("127.0.0.1:%d", sess.endpoint.Port))
+		backendConn, err = sess.endpoint.DialLoopback(r.Context())
 		if err != nil {
 			http.Error(w, "control endpoint unavailable", http.StatusBadGateway)
 			return
@@ -745,19 +760,8 @@ func (m *SessionManager) ProxyControlWS(w http.ResponseWriter, r *http.Request, 
 	defer backendConn.Close()
 	outbound := r.Clone(r.Context())
 	urlCopy := *r.URL
-	urlCopy.Scheme = "http"
-	urlCopy.Host = fmt.Sprintf("127.0.0.1:%d", sess.endpoint.Port)
-	urlCopy.Path = sess.endpoint.Path
-	urlCopy.RawPath = ""
-	urlCopy.RawQuery = ""
-	urlCopy.Fragment = ""
-	urlCopy.Opaque = ""
 	outbound.URL = &urlCopy
-	outbound.RequestURI = ""
-	outbound.Host = urlCopy.Host
-	for _, header := range []string{"Origin", "Cookie", "Authorization", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-IP"} {
-		outbound.Header.Del(header)
-	}
+	sess.endpoint.RewriteUpgrade(outbound)
 	if err := outbound.Write(backendConn); err != nil {
 		http.Error(w, "control endpoint unavailable", http.StatusBadGateway)
 		return
