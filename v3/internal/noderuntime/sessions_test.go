@@ -22,6 +22,7 @@ import (
 
 	"browser-platform/v3/internal/displayauth"
 	"browser-platform/v3/internal/fptemplates"
+	"browser-platform/v3/internal/osutil"
 )
 
 const sessionBrowserScript = `#!/usr/bin/env python3
@@ -746,3 +747,46 @@ while True:
     finally:
         conn.close()
 `
+
+func TestSessionManagerResourceGuardrails(t *testing.T) {
+	requireLinuxSessionTest(t)
+	root := t.TempDir()
+	engineRoot := writeSessionEngines(t, root)
+	backend, err := NewNativeBackend(NativeBackendConfig{EngineRoot: engineRoot})
+	if err != nil {
+		t.Fatal(err)
+	}
+	telemetry := osutil.HostTelemetry{MemTotalMiB: 2048, MemUsedMiB: 1800, DiskTotalMiB: 4096, DiskUsedMiB: 3000}
+	manager, err := NewSessionManager(SessionManagerConfig{
+		RootDir:              filepath.Join(root, "ephemeral"),
+		EngineRoot:           engineRoot,
+		Backend:              backend,
+		EndpointReadyTimeout: 5 * time.Second,
+		HostStats:            func(string) osutil.HostTelemetry { return telemetry },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+
+	spec := sessionSpec("guard-mem", "headless", 2)
+	spec.MinFreeMemMiB = 512
+	if _, err := manager.Create(context.Background(), spec); !errors.Is(err, ErrSessionInsufficientResources) {
+		t.Fatalf("low free memory Create err = %v, want ErrSessionInsufficientResources", err)
+	}
+
+	specDisk := sessionSpec("guard-disk", "headless", 2)
+	specDisk.MinFreeDiskMiB = 2048
+	if _, err := manager.Create(context.Background(), specDisk); !errors.Is(err, ErrSessionInsufficientResources) {
+		t.Fatalf("low free disk Create err = %v, want ErrSessionInsufficientResources", err)
+	}
+
+	specDisabled := sessionSpec("guard-disabled", "headless", 2)
+	summary, err := manager.Create(context.Background(), specDisabled)
+	if err != nil || summary.SessionID != "guard-disabled" {
+		t.Fatalf("disabled guardrail Create = %+v, err = %v", summary, err)
+	}
+	if err := manager.Delete(context.Background(), summary.SessionID); err != nil {
+		t.Fatal(err)
+	}
+}

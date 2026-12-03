@@ -95,6 +95,8 @@ type automationNodeSnapshot struct {
 	TrackedActive    int
 	MemTotalMiB      uint64
 	MemUsedMiB       uint64
+	DiskTotalMiB     uint64
+	DiskUsedMiB      uint64
 }
 
 type automationSelectionError struct {
@@ -296,10 +298,12 @@ func (s *Server) createAutomationSession(w http.ResponseWriter, r *http.Request)
 		failCreate(http.StatusServiceUnavailable, "node_unavailable", "node directory unavailable")
 		return
 	}
-	candidate, selectionErr := selectAutomationNode(candidates, request)
+	defaults, _ := s.GetBrowserDefaults()
+	minFreeMemMiB, minFreeDiskMiB := defaults.MinFreeMemMiB, defaults.MinFreeDiskMiB
+	candidate, selectionErr := selectAutomationNode(candidates, request, minFreeMemMiB, minFreeDiskMiB)
 	if selectionErr != nil {
-		if selectionErr.Code == "quota_exceeded" && s.refreshFullAutomationNodes(r.Context(), candidates, request) {
-			candidate, selectionErr = selectAutomationNode(candidates, request)
+		if selectionErr.Code == "quota_exceeded" && s.refreshFullAutomationNodes(r.Context(), candidates, request, minFreeMemMiB, minFreeDiskMiB) {
+			candidate, selectionErr = selectAutomationNode(candidates, request, minFreeMemMiB, minFreeDiskMiB)
 		}
 		if selectionErr != nil {
 			failCreate(selectionErr.Status, selectionErr.Code, selectionErr.Message)
@@ -328,9 +332,11 @@ func (s *Server) createAutomationSession(w http.ResponseWriter, r *http.Request)
 		TTLSeconds             int                         `json:"ttl_seconds"`
 		DisconnectGraceSeconds int                         `json:"disconnect_grace_seconds"`
 		MaxSessions            int                         `json:"max_sessions"`
+		MinFreeMemMiB          *int                        `json:"min_free_mem_mib,omitempty"`
+		MinFreeDiskMiB         *int                        `json:"min_free_disk_mib,omitempty"`
 	}{request.Label, request.Engine, request.Protocol, request.DisplayMode, request.OSPersona, region, display,
 		proxyURL, suffixMode, request.ProxyAccount, caPEM, request.TTLSeconds, request.DisconnectGraceSeconds,
-		candidate.MaxSessions})
+		candidate.MaxSessions, &minFreeMemMiB, &minFreeDiskMiB})
 	if err != nil {
 		failCreate(http.StatusInternalServerError, "session_start_failed", "session request encoding failed")
 		return
@@ -345,6 +351,10 @@ func (s *Server) createAutomationSession(w http.ResponseWriter, r *http.Request)
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusTooManyRequests {
 		failCreate(http.StatusTooManyRequests, "quota_exceeded", "node automation session quota is full")
+		return
+	}
+	if response.StatusCode == http.StatusServiceUnavailable {
+		failCreate(http.StatusServiceUnavailable, "insufficient_resources", "selected node does not meet minimum free memory or disk guardrail")
 		return
 	}
 	if response.StatusCode == http.StatusBadRequest {
@@ -468,11 +478,17 @@ func (s *Server) refreshNodeAutomationSessionsOnce(ctx context.Context, nodeID, 
 }
 
 type automationCapabilitiesResponse struct {
-	Enabled  bool                             `json:"enabled"`
-	Defaults automationCapabilityDefaults     `json:"defaults"`
-	Token    automationCapabilityToken        `json:"token"`
-	Engines  []automationCapabilityEngineInfo `json:"engines"`
-	Nodes    []automationCapabilityNodeInfo   `json:"nodes"`
+	Enabled    bool                             `json:"enabled"`
+	Defaults   automationCapabilityDefaults     `json:"defaults"`
+	Guardrails automationCapabilityGuardrails   `json:"guardrails"`
+	Token      automationCapabilityToken        `json:"token"`
+	Engines    []automationCapabilityEngineInfo `json:"engines"`
+	Nodes      []automationCapabilityNodeInfo   `json:"nodes"`
+}
+
+type automationCapabilityGuardrails struct {
+	MinFreeMemMiB  int `json:"min_free_mem_mib"`
+	MinFreeDiskMiB int `json:"min_free_disk_mib"`
 }
 
 type automationCapabilityDefaults struct {
@@ -508,6 +524,8 @@ type automationCapabilityNodeInfo struct {
 	MaxSessions       int                 `json:"max_sessions"`
 	ActiveSessions    int                 `json:"active_sessions"`
 	AvailableSessions int                 `json:"available_sessions"`
+	FreeMemMiB        uint64              `json:"free_mem_mib,omitempty"`
+	FreeDiskMiB       uint64              `json:"free_disk_mib,omitempty"`
 }
 
 func (s *Server) handleAutomationSessionCapabilities(w http.ResponseWriter, record sqlstore.CenterMCPTokenRecord) {
@@ -516,6 +534,8 @@ func (s *Server) handleAutomationSessionCapabilities(w http.ResponseWriter, reco
 		writeSessionAPIError(w, http.StatusServiceUnavailable, "node_unavailable", "node directory unavailable")
 		return
 	}
+	defaults, _ := s.GetBrowserDefaults()
+	minFreeMemMiB, minFreeDiskMiB := defaults.MinFreeMemMiB, defaults.MinFreeDiskMiB
 	tokenActive := len(s.automationSessionsForToken(record.TokenHash))
 	tokenInfo := automationCapabilityToken{
 		ActiveSessions: tokenActive,
@@ -562,6 +582,9 @@ func (s *Server) handleAutomationSessionCapabilities(w http.ResponseWriter, reco
 		if available < 0 {
 			available = 0
 		}
+		if !automationNodeHasResources(candidate, minFreeMemMiB, minFreeDiskMiB) {
+			available = 0
+		}
 		modes := append([]string(nil), candidate.AutomationCaps.DisplayModes...)
 		sort.Strings(modes)
 		nodeInfos = append(nodeInfos, automationCapabilityNodeInfo{
@@ -572,6 +595,8 @@ func (s *Server) handleAutomationSessionCapabilities(w http.ResponseWriter, reco
 			MaxSessions:       candidate.MaxSessions,
 			ActiveSessions:    active,
 			AvailableSessions: available,
+			FreeMemMiB:        automationFreeMemory(candidate),
+			FreeDiskMiB:       automationFreeDisk(candidate),
 		})
 		for engineName, protocols := range nodeEngines {
 			agg := engineMap[engineName]
@@ -632,13 +657,17 @@ func (s *Server) handleAutomationSessionCapabilities(w http.ResponseWriter, reco
 			MaxLifetimeSeconds:     86400,
 			DisconnectGraceSeconds: 60,
 		},
+		Guardrails: automationCapabilityGuardrails{
+			MinFreeMemMiB:  minFreeMemMiB,
+			MinFreeDiskMiB: minFreeDiskMiB,
+		},
 		Token:   tokenInfo,
 		Engines: engineInfos,
 		Nodes:   nodeInfos,
 	})
 }
 
-func (s *Server) refreshFullAutomationNodes(ctx context.Context, candidates []automationNodeSnapshot, request automationSessionRequest) bool {
+func (s *Server) refreshFullAutomationNodes(ctx context.Context, candidates []automationNodeSnapshot, request automationSessionRequest, minFreeMemMiB, minFreeDiskMiB int) bool {
 	const maxAttempts = 12
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		available := false
@@ -648,7 +677,7 @@ func (s *Server) refreshFullAutomationNodes(ctx context.Context, candidates []au
 			if request.NodeID != "" && candidate.NodeID != request.NodeID {
 				continue
 			}
-			_, selectionErr := selectAutomationNode([]automationNodeSnapshot{candidate}, request)
+			_, selectionErr := selectAutomationNode([]automationNodeSnapshot{candidate}, request, minFreeMemMiB, minFreeDiskMiB)
 			if selectionErr == nil || selectionErr.Code != "quota_exceeded" {
 				continue
 			}
@@ -836,9 +865,11 @@ func (s *Server) automationNodeSnapshots() ([]automationNodeSnapshot, error) {
 	snapshots := make([]automationNodeSnapshot, 0, len(nodes))
 	for _, node := range nodes {
 		var capabilities struct {
-			MemTotalMiB uint64                              `json:"mem_total_mib"`
-			MemUsedMiB  uint64                              `json:"mem_used_mib"`
-			Automation  *noderuntime.AutomationCapabilities `json:"automation_capabilities"`
+			MemTotalMiB  uint64                              `json:"mem_total_mib"`
+			MemUsedMiB   uint64                              `json:"mem_used_mib"`
+			DiskTotalMiB uint64                              `json:"disk_total_mib"`
+			DiskUsedMiB  uint64                              `json:"disk_used_mib"`
+			Automation   *noderuntime.AutomationCapabilities `json:"automation_capabilities"`
 		}
 		_ = json.Unmarshal([]byte(node.CapabilitiesJSON), &capabilities)
 		settings, err := s.NodeDirectConfig(node.ID)
@@ -853,12 +884,13 @@ func (s *Server) automationNodeSnapshots() ([]automationNodeSnapshot, error) {
 		online := s.HasNodeTunnel(node.ID) || node.LastHeartbeat > 0 && s.now().Unix()-node.LastHeartbeat <= noderuntime.NodeOfflineWindowSeconds(s.EffectiveNodeHeartbeatSeconds(node.ID))
 		snapshots = append(snapshots, automationNodeSnapshot{NodeID: node.ID, NodeName: node.Name, Online: online,
 			InstalledEngines: installedEngines, AutomationCaps: capabilities.Automation, MaxSessions: settings.MaxEphemeralSessions,
-			TrackedActive: activeByNode[node.ID], MemTotalMiB: capabilities.MemTotalMiB, MemUsedMiB: capabilities.MemUsedMiB})
+			TrackedActive: activeByNode[node.ID], MemTotalMiB: capabilities.MemTotalMiB, MemUsedMiB: capabilities.MemUsedMiB,
+			DiskTotalMiB: capabilities.DiskTotalMiB, DiskUsedMiB: capabilities.DiskUsedMiB})
 	}
 	return snapshots, nil
 }
 
-func selectAutomationNode(candidates []automationNodeSnapshot, request automationSessionRequest) (automationNodeSnapshot, *automationSelectionError) {
+func selectAutomationNode(candidates []automationNodeSnapshot, request automationSessionRequest, minFreeMemMiB, minFreeDiskMiB int) (automationNodeSnapshot, *automationSelectionError) {
 	if request.NodeID != "" {
 		var selected *automationNodeSnapshot
 		for index := range candidates {
@@ -882,6 +914,9 @@ func selectAutomationNode(candidates []automationNodeSnapshot, request automatio
 		}
 		if automationEffectiveActive(*selected) >= selected.MaxSessions {
 			return automationNodeSnapshot{}, &automationSelectionError{http.StatusTooManyRequests, "quota_exceeded", "node automation session quota is full"}
+		}
+		if !automationNodeHasResources(*selected, minFreeMemMiB, minFreeDiskMiB) {
+			return automationNodeSnapshot{}, &automationSelectionError{http.StatusServiceUnavailable, "insufficient_resources", "requested node does not meet minimum free memory or disk guardrail"}
 		}
 		return *selected, nil
 	}
@@ -914,15 +949,16 @@ func selectAutomationNode(candidates []automationNodeSnapshot, request automatio
 	if len(available) == 0 {
 		return automationNodeSnapshot{}, &automationSelectionError{http.StatusTooManyRequests, "quota_exceeded", "all eligible nodes have reached their automation session quota"}
 	}
-	var withMemory []automationNodeSnapshot
+	var withResources []automationNodeSnapshot
 	for _, candidate := range available {
-		if candidate.MemTotalMiB == 0 || automationFreeMemory(candidate) >= 256 {
-			withMemory = append(withMemory, candidate)
+		if automationNodeHasResources(candidate, minFreeMemMiB, minFreeDiskMiB) {
+			withResources = append(withResources, candidate)
 		}
 	}
-	if len(withMemory) > 0 {
-		available = withMemory
+	if len(withResources) == 0 {
+		return automationNodeSnapshot{}, &automationSelectionError{http.StatusServiceUnavailable, "insufficient_resources", "all eligible nodes are below minimum free memory or disk guardrail"}
 	}
+	available = withResources
 	sort.Slice(available, func(i, j int) bool {
 		activeI, activeJ := automationEffectiveActive(available[i]), automationEffectiveActive(available[j])
 		if activeI != activeJ {
@@ -935,6 +971,23 @@ func selectAutomationNode(candidates []automationNodeSnapshot, request automatio
 		return available[i].NodeID < available[j].NodeID
 	})
 	return available[0], nil
+}
+
+func automationNodeHasResources(candidate automationNodeSnapshot, minFreeMemMiB, minFreeDiskMiB int) bool {
+	if minFreeMemMiB > 0 && candidate.MemTotalMiB > 0 && automationFreeMemory(candidate) < uint64(minFreeMemMiB) {
+		return false
+	}
+	if minFreeDiskMiB > 0 && candidate.DiskTotalMiB > 0 && automationFreeDisk(candidate) < uint64(minFreeDiskMiB) {
+		return false
+	}
+	return true
+}
+
+func automationFreeDisk(candidate automationNodeSnapshot) uint64 {
+	if candidate.DiskTotalMiB <= candidate.DiskUsedMiB {
+		return 0
+	}
+	return candidate.DiskTotalMiB - candidate.DiskUsedMiB
 }
 
 func automationEffectiveActive(candidate automationNodeSnapshot) int {

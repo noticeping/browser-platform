@@ -24,13 +24,15 @@ import (
 	"browser-platform/v3/internal/engines"
 	"browser-platform/v3/internal/fptemplates"
 	"browser-platform/v3/internal/localrelay"
+	"browser-platform/v3/internal/osutil"
 )
 
 var (
-	ErrSessionNotFound      = errors.New("ephemeral session not found")
-	ErrSessionQuotaExceeded = errors.New("ephemeral session quota exceeded")
-	ErrSessionInvalid       = errors.New("invalid ephemeral session")
-	ErrSessionStartFailed   = errors.New("ephemeral session failed to start")
+	ErrSessionNotFound              = errors.New("ephemeral session not found")
+	ErrSessionQuotaExceeded         = errors.New("ephemeral session quota exceeded")
+	ErrSessionInsufficientResources = errors.New("insufficient node resources for ephemeral session")
+	ErrSessionInvalid               = errors.New("invalid ephemeral session")
+	ErrSessionStartFailed           = errors.New("ephemeral session failed to start")
 )
 
 type EphemeralSessionSummary struct {
@@ -64,6 +66,7 @@ type SessionManagerConfig struct {
 	DefaultDisconnectGrace time.Duration
 	EndpointReadyTimeout   time.Duration
 	Now                    func() time.Time
+	HostStats              func(string) osutil.HostTelemetry
 	OnSessionEnded         func(sessionID string)
 }
 
@@ -84,6 +87,8 @@ type CreateSessionSpec struct {
 	TTLSeconds             int
 	DisconnectGraceSeconds int
 	MaxSessions            int
+	MinFreeMemMiB          int
+	MinFreeDiskMiB         int
 }
 
 type sessionPhase uint8
@@ -151,6 +156,9 @@ func NewSessionManager(cfg SessionManagerConfig) (*SessionManager, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
+	if cfg.HostStats == nil {
+		cfg.HostStats = osutil.HostStats
+	}
 	if cfg.Plugins == nil {
 		defaults := engines.DefaultAutomationPlugins()
 		cfg.Plugins = make(map[string]engines.Plugin, len(defaults))
@@ -183,6 +191,26 @@ func NewSessionManager(cfg SessionManagerConfig) (*SessionManager, error) {
 		return nil, fmt.Errorf("clean up stale ephemeral sessions: %w", cleanupErr)
 	}
 	return &SessionManager{cfg: cfg, sessions: make(map[string]*ephemeralSession)}, nil
+}
+
+func (m *SessionManager) checkSessionResources(minFreeMemMiB, minFreeDiskMiB int) error {
+	if minFreeMemMiB <= 0 && minFreeDiskMiB <= 0 {
+		return nil
+	}
+	stats := m.cfg.HostStats(m.cfg.RootDir)
+	if minFreeDiskMiB > 0 && stats.DiskTotalMiB > 0 {
+		freeDisk := stats.DiskTotalMiB - min(stats.DiskTotalMiB, stats.DiskUsedMiB)
+		if freeDisk < uint64(minFreeDiskMiB) {
+			return fmt.Errorf("%w: free disk %d MiB is below minimum %d MiB", ErrSessionInsufficientResources, freeDisk, minFreeDiskMiB)
+		}
+	}
+	if minFreeMemMiB > 0 && stats.MemTotalMiB > 0 {
+		freeMem := stats.MemTotalMiB - min(stats.MemTotalMiB, stats.MemUsedMiB)
+		if freeMem < uint64(minFreeMemMiB) {
+			return fmt.Errorf("%w: free memory %d MiB is below minimum %d MiB", ErrSessionInsufficientResources, freeMem, minFreeMemMiB)
+		}
+	}
+	return nil
 }
 
 func (m *SessionManager) Create(ctx context.Context, spec CreateSessionSpec) (EphemeralSessionSummary, error) {
@@ -247,6 +275,9 @@ func (m *SessionManager) Create(ctx context.Context, spec CreateSessionSpec) (Ep
 	automationPlugin, ok := plugin.(engines.AutomationPlugin)
 	if !ok || !slices.Contains(automationPlugin.ControlProtocols(), protocol) {
 		return EphemeralSessionSummary{}, fmt.Errorf("%w: automation plugin %q does not support protocol %q", ErrSessionInvalid, engine, protocol)
+	}
+	if err := m.checkSessionResources(spec.MinFreeMemMiB, spec.MinFreeDiskMiB); err != nil {
+		return EphemeralSessionSummary{}, err
 	}
 	spec.Engine = engine
 	spec.Protocol = protocol

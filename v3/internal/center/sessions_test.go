@@ -390,19 +390,19 @@ func TestSelectAutomationNode(t *testing.T) {
 		candidate("offline", false, true, 8, 0, 0, []string{"xvnc"}, 4096, 0),
 		candidate("headless", true, true, 8, 0, 0, []string{"headless"}, 4096, 0),
 		candidate("disabled", true, true, 0, 0, 0, []string{"xvnc"}, 4096, 0),
-	}, request)
+	}, request, 512, 2048)
 	if selectionErr == nil || selectionErr.Code != "no_eligible_node" {
 		t.Fatalf("ineligible nodes result = %#v, %#v", selected, selectionErr)
 	}
 	_, selectionErr = selectAutomationNode([]automationNodeSnapshot{
 		candidate("engine-missing", true, false, 8, 0, 0, []string{"xvnc"}, 4096, 0),
-	}, request)
+	}, request, 512, 2048)
 	if selectionErr == nil || selectionErr.Code != "engine_not_installed" {
 		t.Fatalf("missing engine result = %#v", selectionErr)
 	}
 	_, selectionErr = selectAutomationNode([]automationNodeSnapshot{
 		candidate("full", true, true, 2, 0, 2, []string{"xvnc"}, 4096, 0),
-	}, request)
+	}, request, 512, 2048)
 	if selectionErr == nil || selectionErr.Code != "quota_exceeded" {
 		t.Fatalf("full quota result = %#v", selectionErr)
 	}
@@ -410,7 +410,7 @@ func TestSelectAutomationNode(t *testing.T) {
 	unsupportedProtocol.Protocol = "bidi"
 	_, selectionErr = selectAutomationNode([]automationNodeSnapshot{
 		candidate("protocol-mismatch", true, true, 4, 0, 0, []string{"xvnc"}, 4096, 0),
-	}, unsupportedProtocol)
+	}, unsupportedProtocol, 512, 2048)
 	if selectionErr == nil || selectionErr.Code != "no_eligible_node" {
 		t.Fatalf("unsupported protocol result = %#v", selectionErr)
 	}
@@ -418,15 +418,36 @@ func TestSelectAutomationNode(t *testing.T) {
 		candidate("low-memory", true, true, 4, 0, 0, []string{"xvnc"}, 1024, 900),
 		candidate("active-one", true, true, 4, 1, 0, []string{"xvnc"}, 4096, 512),
 		candidate("active-one-more-ram", true, true, 4, 1, 0, []string{"xvnc"}, 8192, 1024),
-	}, request)
+	}, request, 512, 2048)
 	if selectionErr != nil || selected.NodeID != "active-one-more-ram" {
 		t.Fatalf("active and free-memory ordering = %q, %v", selected.NodeID, selectionErr)
 	}
 	_, selectionErr = selectAutomationNode([]automationNodeSnapshot{
 		candidate("low-memory-only", true, true, 4, 0, 0, []string{"xvnc"}, 1024, 900),
-	}, request)
+	}, request, 512, 2048)
+	if selectionErr == nil || selectionErr.Status != http.StatusServiceUnavailable || selectionErr.Code != "insufficient_resources" {
+		t.Fatalf("sole low-memory candidate with guardrail = %#v, want 503 insufficient_resources", selectionErr)
+	}
+	explicitLowMem := request
+	explicitLowMem.NodeID = "low-memory-only"
+	_, selectionErr = selectAutomationNode([]automationNodeSnapshot{
+		candidate("low-memory-only", true, true, 4, 0, 0, []string{"xvnc"}, 1024, 900),
+	}, explicitLowMem, 512, 2048)
+	if selectionErr == nil || selectionErr.Status != http.StatusServiceUnavailable || selectionErr.Code != "insufficient_resources" {
+		t.Fatalf("explicit low-memory node = %#v, want 503 insufficient_resources", selectionErr)
+	}
+	lowDisk := candidate("low-disk-only", true, true, 4, 0, 0, []string{"xvnc"}, 8192, 512)
+	lowDisk.DiskTotalMiB = 4096
+	lowDisk.DiskUsedMiB = 3000
+	_, selectionErr = selectAutomationNode([]automationNodeSnapshot{lowDisk}, request, 512, 2048)
+	if selectionErr == nil || selectionErr.Status != http.StatusServiceUnavailable || selectionErr.Code != "insufficient_resources" {
+		t.Fatalf("low-disk candidate = %#v, want 503 insufficient_resources", selectionErr)
+	}
+	_, selectionErr = selectAutomationNode([]automationNodeSnapshot{
+		candidate("low-memory-only", true, true, 4, 0, 0, []string{"xvnc"}, 1024, 900),
+	}, request, 0, 0)
 	if selectionErr != nil {
-		t.Fatalf("sole low-memory candidate was rejected: %v", selectionErr)
+		t.Fatalf("disabled guardrail rejected low-memory candidate: %v", selectionErr)
 	}
 	camoufoxReq := automationSessionRequest{Engine: "camoufox", Protocol: "bidi", DisplayMode: "headless"}
 	bidiCapable := automationNodeSnapshot{
@@ -437,13 +458,13 @@ func TestSelectAutomationNode(t *testing.T) {
 			DisplayModes:    []string{"headless", "xvnc"},
 		},
 	}
-	_, selectionErr = selectAutomationNode([]automationNodeSnapshot{bidiCapable}, camoufoxReq)
+	_, selectionErr = selectAutomationNode([]automationNodeSnapshot{bidiCapable}, camoufoxReq, 512, 2048)
 	if selectionErr == nil || selectionErr.Code != "engine_not_installed" {
 		t.Fatalf("node supporting bidi without camoufox installed = %#v, want engine_not_installed", selectionErr)
 	}
 	_, selectionErr = selectAutomationNode([]automationNodeSnapshot{
 		candidate("chromix-only-cap", true, true, 4, 0, 0, []string{"headless", "xvnc"}, 4096, 0),
-	}, camoufoxReq)
+	}, camoufoxReq, 512, 2048)
 	if selectionErr == nil || selectionErr.Code != "no_eligible_node" {
 		t.Fatalf("node without camoufox capability = %#v, want no_eligible_node", selectionErr)
 	}
@@ -1475,5 +1496,54 @@ func TestAutomationSessionCapabilitiesTokenQuotaAndAudits(t *testing.T) {
 	ttlAudits, err := test.server.store.ListSessionAudits(sqlstore.SessionAuditFilter{Query: "sess-ttl-gone"})
 	if err != nil || len(ttlAudits) != 1 || ttlAudits[0].EndReason != "ttl_expired" {
 		t.Fatalf("ttl_expired audit = %+v, err = %v", ttlAudits, err)
+	}
+
+	// Simulate low free memory below default 512 MiB guardrail -> capabilities available_sessions=0 and POST returns 503 insufficient_resources
+	lowMemCaps, err := json.Marshal(struct {
+		InstalledEngines []struct {
+			Engine  string `json:"engine"`
+			Version string `json:"version"`
+		} `json:"installed_engines"`
+		DisplayDrivers []string                           `json:"display_drivers"`
+		MemTotalMiB    uint64                             `json:"mem_total_mib"`
+		MemUsedMiB     uint64                             `json:"mem_used_mib"`
+		DiskTotalMiB   uint64                             `json:"disk_total_mib"`
+		DiskUsedMiB    uint64                             `json:"disk_used_mib"`
+		Automation     noderuntime.AutomationCapabilities `json:"automation_capabilities"`
+	}{
+		InstalledEngines: []struct {
+			Engine  string `json:"engine"`
+			Version string `json:"version"`
+		}{{Engine: "camoufox", Version: "159.0-beta.43"}},
+		DisplayDrivers: []string{"xvnc"},
+		MemTotalMiB:    2048,
+		MemUsedMiB:     1800,
+		DiskTotalMiB:   10000,
+		DiskUsedMiB:    1000,
+		Automation: noderuntime.AutomationCapabilities{
+			EngineProtocols: map[string][]string{"camoufox": {"bidi"}},
+			DisplayModes:    []string{"headless", "xvnc"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := test.server.store.RecordNodeHeartbeat(activeNode.NodeID, test.now.Unix(), string(lowMemCaps)); err != nil {
+		t.Fatal(err)
+	}
+	capsLowMem, _ := getCaps(unlimitedToken)
+	if capsLowMem.Guardrails.MinFreeMemMiB != noderuntime.DefaultMinFreeMemMiB ||
+		len(capsLowMem.Nodes) != 1 || capsLowMem.Nodes[0].FreeMemMiB != 248 ||
+		capsLowMem.Nodes[0].AvailableSessions != 0 || capsLowMem.Engines[0].AvailableQuota != 0 {
+		t.Fatalf("low-memory capabilities = %+v", capsLowMem)
+	}
+	reqLow := httptest.NewRequest(http.MethodPost, "/api/v1/sessions", strings.NewReader(`{"engine":"camoufox","display_mode":"headless","label":"low-mem"}`))
+	reqLow.Header.Set("Authorization", "Bearer "+unlimitedToken)
+	respLow := httptest.NewRecorder()
+	test.server.ServeHTTP(respLow, reqLow)
+	assertSessionError(t, respLow, http.StatusServiceUnavailable, "insufficient_resources")
+	lowAudits, err := test.server.store.ListSessionAudits(sqlstore.SessionAuditFilter{Query: "insufficient_resources"})
+	if err != nil || len(lowAudits) != 1 || lowAudits[0].OK {
+		t.Fatalf("insufficient_resources audit = %+v, err = %v", lowAudits, err)
 	}
 }

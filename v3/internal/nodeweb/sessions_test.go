@@ -275,6 +275,15 @@ func TestCenterEphemeralSessionTunnelAndHeartbeat(t *testing.T) {
 	if mismatchResp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("camoufox+cdp status = %d, want 400", mismatchResp.StatusCode)
 	}
+	lowMemResp, err := client.Post(httpServer.URL+"/_center/sessions", "application/json",
+		strings.NewReader(`{"engine":"chromix","protocol":"cdp","display_mode":"headless","max_sessions":4,"min_free_mem_mib":999999999}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lowMemResp.Body.Close()
+	if lowMemResp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("insufficient resources status = %d, want 503", lowMemResp.StatusCode)
+	}
 	encodedHeartbeat, err := json.Marshal(heartbeat)
 	if err != nil || !strings.Contains(string(encodedHeartbeat), `"automation_capabilities"`) {
 		t.Fatalf("serialized heartbeat lacks automation capabilities: %v", err)

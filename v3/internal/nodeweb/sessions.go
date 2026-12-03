@@ -134,6 +134,8 @@ func (s *Server) createEphemeralSession(w http.ResponseWriter, r *http.Request) 
 		TTLSeconds             int                          `json:"ttl_seconds"`
 		DisconnectGraceSeconds int                          `json:"disconnect_grace_seconds"`
 		MaxSessions            int                          `json:"max_sessions"`
+		MinFreeMemMiB          *int                         `json:"min_free_mem_mib,omitempty"`
+		MinFreeDiskMiB         *int                         `json:"min_free_disk_mib,omitempty"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&request); err != nil {
 		http.Error(w, "invalid session request", http.StatusBadRequest)
@@ -179,15 +181,29 @@ func (s *Server) createEphemeralSession(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "engine registration lookup failed", http.StatusInternalServerError)
 		return
 	}
+	defaultsRaw, _ := s.store.GetSetting("browser_defaults_json")
+	defaults := noderuntime.ParseBrowserDefaults(defaultsRaw)
+	minFreeMemMiB, minFreeDiskMiB := defaults.MinFreeMemMiB, defaults.MinFreeDiskMiB
+	if request.MinFreeMemMiB != nil {
+		minFreeMemMiB = *request.MinFreeMemMiB
+	}
+	if request.MinFreeDiskMiB != nil {
+		minFreeDiskMiB = *request.MinFreeDiskMiB
+	}
 	summary, err := s.sessions.Create(r.Context(), noderuntime.CreateSessionSpec{
 		SessionID: request.SessionID, Label: request.Label, Engine: engine, EngineDir: engineRoot,
 		Protocol: protocol, DisplayMode: request.DisplayMode, OSPersona: request.OSPersona,
 		Region: region, Display: display, ProxyURL: request.ProxyURL, ProxySuffixMode: request.ProxySuffixMode,
 		ProxyAccount: request.ProxyAccount, ProxyCAPEM: request.ProxyCAPEM, TTLSeconds: request.TTLSeconds,
 		DisconnectGraceSeconds: request.DisconnectGraceSeconds, MaxSessions: request.MaxSessions,
+		MinFreeMemMiB: minFreeMemMiB, MinFreeDiskMiB: minFreeDiskMiB,
 	})
 	if errors.Is(err, noderuntime.ErrSessionQuotaExceeded) {
 		http.Error(w, err.Error(), http.StatusTooManyRequests)
+		return
+	}
+	if errors.Is(err, noderuntime.ErrSessionInsufficientResources) {
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}
 	if errors.Is(err, noderuntime.ErrSessionInvalid) {
