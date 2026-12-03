@@ -49,8 +49,8 @@ Status: implemented
 - **代价与边界**：
   - 中心与节点需同步更新至支持 `engine_protocols` 与单字段 `ws_url` 的版本（无旧 `protocols` / `cdp_ws_url` 向下兼容）。
   - 中心重启后心跳重建的 `恢复追踪` 会话不再持有原内存 `connect_secret`，仅支持管理员观测、裸看屏与强杀。
-  - MCP 协议动作会重复执行 WebSocket 握手；BiDi 操作依赖内核允许会话访问系统页面脚本能力。静默 FP5 标签只在探针期间存在，协议关闭失败仍由受管进程回收兜底。
-  - Unix 进程组强杀依赖类 Unix 平台，Windows 仅依赖普通进程终止；高并发控制流吞吐受中心与节点间 mTLS 带宽及节点 `max_ephemeral_sessions` 配额约束。
+  - MCP 协议动作会重复执行 WebSocket 握手；BiDi 操作在零 `MOZ_REMOTE_ALLOW_SYSTEM_ACCESS` 父进程特权下运行（`stabilityState` 直接识别 `about:*` 内置页）。静默 FP5 标签只在探针期间存在，协议关闭失败仍由受管进程回收兜底。
+  - 类 Unix 平台使用独立进程组排空与强杀，Windows 原生进程通过 `CREATE_SUSPENDED` 绑定 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` `JobObject` 实现进程树排空与终止（详见 [v3.1 免容器 Mac / Windows 原生桌面运行时](./2026-12-03-v3-1-native-desktop-runtime.md)）；高并发控制流吞吐受中心与节点间 mTLS 带宽及节点 `max_ephemeral_sessions` 配额约束。
 - **验证证据**：
   - 三端静态门禁：`GOOS=linux/darwin/windows go vet ./...`、`./scripts/ci-check.sh` 与 `npm run verify-notes` 全部通过。
   - 单元测试：覆盖 `engines`（`AutomationPlugin`、`ResolveAutomationTarget`、Camoufox headless/BiDi 与持久化字节不变）、`noderuntime`（`ParseControlEndpoint`、`DialLoopback`、`RewriteUpgrade`、PGID 清理、Docker 标签隔离、Chromix/Camoufox 完整生命周期）、`cmd/bp-worker`（BiDi 桥接与半写 JSON 重试）、`nodeweb`、`sqlstore` 与 `center`（`EngineProtocols` 调度、`400`/`422`/`429`/`503` 错误码、mTLS 隧道 BiDi WS 代理、令牌联动、心跳恢复、UI 渲染）。

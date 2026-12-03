@@ -5,8 +5,8 @@
 ## 文档清单
 
 1. **[ACTIVE.md](ACTIVE.md)**：全仓唯一滚动施工板，跟踪当前活跃任务的切片状态、验证命令与检查点（结案重置）。
-2. **[architecture.md](architecture.md)**：`v3.0` 解耦拓扑、`.bpbundle v1` 流式分块加密规格、`owner_epoch` 单写租约状态机及 `v3.1` 全平台原生预留接口。
-3. **[engines.md](engines.md)**：`Chromix FP3` 与 `Camoufox` 制品规范、12 区域 / 6 显示内置模板、Resin 100ms 动态轮次及 Tier 1 / Tier 2 网络防漏等级。
-4. **[automation-and-ui.md](automation-and-ui.md)**：统一中心控制台与 `uikit` 视觉规范、双模式看屏与免重启直连鉴权、中心 `/mcp` 自动化接口及 `cred-broker` 凭据注入。
-5. **[operations.md](operations.md)**：`--dir` 单目录部署、Rootful Docker / Native / All-in-One 安装矩阵、S3/R2 异地备份与 mTLS 双阶段换证。
-6. **[roadmap.md](roadmap.md)**：`v3.0`（路线 A 纯 Linux 底座）交付门槛与 `v3.1`（路线 B 免自编译 Mac/Win 原生扩展）演进边界。
+2. **[architecture.md](architecture.md)**：`v3.1` 全平台解耦拓扑、`.bpbundle v1` 流式分块加密与跨系统 `session/` 逻辑会话规格、`owner_epoch` 单写租约状态机。
+3. **[engines.md](engines.md)**：六平台预编译 `Chromix v157` 与 `Camoufox v159` 制品规范、12 区域 / 6 显示内置模板、回环 `ProtocolTarget` 静默 FP5 与 Tier 1 / Tier 2 网络防漏等级。
+4. **[automation-and-ui.md](automation-and-ui.md)**：统一中心控制台与 `uikit` 视觉规范、`xvnc`/`selkies`/`direct` 三正交显示模式与本机协同控制页、中心 `/mcp` 后台回环自动化接口及 `cred-broker` 凭据注入。
+5. **[operations.md](operations.md)**：`--dir` 单目录与 `--detach` 后台部署、Linux（DooD / AIO / Native）与 macOS / Windows 免容器原生桌面接入矩阵、S3/R2 异地备份与全平台在线自更新。
+6. **[roadmap.md](roadmap.md)**：`v3.1`（Linux 容器/原生 + macOS / Windows 免容器原生桌面）当前已交付基线与后续演进边界。

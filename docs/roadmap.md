@@ -1,19 +1,16 @@
 # 阶段演进路线图
 
-## 当前已交付基线：`v3.0`（路线 A · 纯 Linux 生产级解耦底座）
+## 当前已交付基线：`v3.1`（全平台解耦底座 + 免容器 Mac / Windows 原生桌面扩展）
 
-位于独立模块 `v3/` 下，提供零历史包袱的纯 Go（`CGO_ENABLED=0`）双守护进程解耦架构（`bp-node` 与 `bp-center`）：
-- **流式加密胶囊（`.bpbundle v1`）**：4 MiB 分块 AES-256-GCM、`X25519` 单向公钥槽 + `Argon2id` 主口令灾备槽、加密内层 `manifest.json`（云端零业务元数据暴露）与 `os.OpenRoot` 防越界解包；
-- **全矩阵无头执行节点（`bp-node`）**：三轴正交解耦运行形态（`native` / `aio` / `docker` Tier 1 DooD，含真实 Unix Socket Docker Engine 客户端、`bp-relay` 与 `bp-worker`）× 显示驱动（`xvnc` 经典 noVNC 图标轨 `bp-display` / 正版上游 `selkies 2.2.1` + `pixelflux` + 隔离 PulseAudio 桥接 `bp-selkies`）× 外置浏览器引擎（`Chromix v157.0.8103.78` / `Camoufox v159.0-beta.43`），按 `3 × 2 = 6` 标准部署组合交付（`v3/Dockerfile.{node,relay,worker,node-aio}` + `scripts/install-node.sh`），无独立管理面板与外部 `/mcp` 暴露面，默认回环 `127.0.0.1:17980` 支持直连域名免重启热同步（亦支持 `--listen ""` 纯零端口模式），经反向 `mTLS` 隧道承载中心远控、看屏转发（根页 `no-store` 与统一双悬浮窗）、内部 22 项 `/_center/mcp` 原生 Linux X11 执行能力、FP5 实时 JS 指纹体检、命名 `.bpbundle` 快照（最多 5 个）与单调回滚、多账号轮转（`account_round`）、空闲自动停止与 S3/本地备份槽；
-- **多节点统一管理中心（`bp-center`）**：一次性节点注册与双阶段 mTLS 换证、宿主机内存/磁盘/引擎与可用显示驱动遥测、按节点能力联动过滤创建/编辑选项、`owner_epoch` 四阶段受控搬家（含目标引擎前置校验与跨驱动自动适配）与 `210s` 异地复活、离线分叉裁决与旧节点围栏、自定义地区/屏幕与全局指纹模板、指纹健康总览（跨节点版本对齐 + GeoIP 漂移 + 批量 FP5 体检）、结构化加密代理池（Resin 粘性 + 离线 GeoIP MMDB + 多节点巡检）、批量运维与克隆、实时 `cred-broker.service` Vaultwarden 集成与零明文 AI 填表、OAuth 2.0 PKCE + 全局 26 工具 `/mcp` 路由及调用审计、TOTP 2FA 与操作记录；
-- **桌面端容器运行支持**：个人 Mac / Windows 用户通过 OrbStack / Docker Desktop / WSL2 一键运行 `v3/Dockerfile.node-aio`（`xvnc` / `selkies` 两档）容器，零跨系统指纹失真与密钥链锁死问题。
+位于独立模块 `v3/` 下，提供零历史包袱的纯 Go（`CGO_ENABLED=0`）双守护进程解耦架构（`bp-node` 与 `bp-center`，均原生交付 `linux-{amd64,arm64}`、`darwin-{arm64,amd64}`、`windows-amd64` 静态产物与在线自更新）：
+- **流式加密胶囊与跨系统逻辑会话（`.bpbundle v1`）**：4 MiB 分块 AES-256-GCM、`X25519` 单向公钥槽 + `Argon2id` 主口令灾备槽、加密内层 `manifest.json`（云端零业务元数据暴露）、`os.OpenRoot` 防越界解包，以及 `session/{cookies,local_storage}.json` 逻辑登录态提取与跨 OS 干净注入（同 OS 保留 `profile/engine-data`，跨 OS 自动重置异构 `engine-data` 防止 DPAPI/Keychain 死锁并注入逻辑会话；`account_round` 严格硬隔离绝不写入基线 `session/`）；
+- **全矩阵执行节点（`bp-node`）**：正交解耦运行形态（Linux `docker` Tier 1 DooD / `aio` 单容器 / `native` 含零 Root 用户态 `sysroot`，以及 macOS / Windows 免容器原生桌面）× 显示驱动（`xvnc` / 正版上游 `selkies 2.2.1` / `direct` 本机桌面弹窗）× 六平台外置预编译引擎（`Chromix v157.0.8103.78` / `Camoufox v159.0-beta.43`，macOS 完整保留 `.app` Bundle）；支持 `--detach` 免黑框后台守护、Unix 进程组与 Windows `CREATE_SUSPENDED` `JobObject` 进程树零竞态排空、点窗口 `❌` 自动封存、回环 `ProtocolTarget`（`cdpTarget` + `bidiTarget`，保持 `navigator.webdriver === false` 且 Linux `xvnc`/`selkies` 持久浏览器保持零调试端口）后台无感 MCP 与静默后台标签 FP5 探针；
+- **多节点统一管理中心（`bp-center`）**：一次性节点注册与双阶段 mTLS 换证、三端宿主机内存/磁盘/引擎与可用显示驱动遥测、按节点能力联动过滤创建/编辑选项、跨 `os_persona` 非阻断风控差异提示、`direct` 实例专属 `/view/<id>/` 本机协同与轮次控制页、`/nodes/enroll` 五形态接入向导（含 macOS `launchd` Aqua `plist` 与 Windows `Interactive` 计划任务脚本下载）、`owner_epoch` 四阶段受控搬家与 `210s` 异地复活、结构化加密代理池（Resin 粘性 + 离线 GeoIP MMDB）、实时 `cred-broker.service` Vaultwarden 零明文填表、OAuth 2.0 PKCE + 全局 26 工具 `/mcp` 路由及 `/api/v1/sessions` 临时自动化会话池。
 
 ---
 
-## 下一演进阶段：`v3.1`（路线 B · 免自编译 C++ 的 Mac / Windows 原生桌面扩展）
+## 后续可选演进边界（按真实需求驱动）
 
-复用 `v3.0` 已落地的 6 处零返工接口（`osutil` 三端编译门禁、四元组引擎表、`.bpbundle` 逻辑 `session/` 槽、`AutomationTarget`、`WaitExit`、`DisplayDriver.Capabilities`）：
-- **免自建 C++ 跨端编译机**：直接按插件契约接入上游官方六平台预编译 **`Camoufox`**（`v159+`）与 **`xiaozhou26/Chromix`**（`v157+`，已同步提供 `darwin-arm64` / `darwin-amd64` / `windows-amd64` 官方预编译包）；
-- 实现 `direct` 本机桌面弹窗驱动、Windows JobObject / macOS 原生进程生命周期管控与关窗自动封存；
-- 实现 `session/{cookies,local_storage}.json` 逻辑登录态提取注入（规避跨 OS 底层目录差异与系统密钥链绑定）及跨 `os_persona` 打开时的风控差异提醒；
-- 实现 `bidiTarget`（WebDriver BiDi / 反检测内部协议）驱动，使 Mac / Windows 原生最小化窗口在后台执行 MCP 自动化时不抢占真机物理键鼠。
+- **Windows App-Bound Encryption (`v20`) 离线兜底演进**：当前受控停机与 MCP 动作镜像已通过回环 CDP 完整捕获全部明文 Cookie，用户直接点窗口 `❌` 关闭时仅同用户经典 `v10` DPAPI 记录可离线解密；后续若上游 `Chromix` 引入免系统特权的可移植密钥开关，可在不引入提权服务的前提下补齐关窗瞬间的 `v20` 离线提取；
+- **独立权威 DNS 进程拆分**：`v3/internal/nodedns` 已通过正交 `Provider` / `Publisher` 接口与 `bp-center` 解耦，多中心集群场景下可零返工拆分为独立权威 DNS 守护进程；
+- **跨平台桌面系统沙箱纵深加固**：在保持免 root / 免管理员安装体验的前提下，评估可选接入 macOS Seatbelt 自定义网络规则或 Windows Filtering Platform 用户态辅助策略以逼近 Tier 1 网络防漏边界。

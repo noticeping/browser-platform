@@ -1,12 +1,12 @@
-# v3.0 系统架构与核心协议规格
+# 系统架构与核心协议规格
 
 ## 一、设计原则与组件边界
 
-`v3.0` 以**流式加密浏览器胶囊（`.bpbundle v1`）**为唯一核心资产，将系统解耦为三个独立层次：
+系统（`v3.1`）以**流式加密浏览器胶囊（`.bpbundle v1`）**为唯一核心资产，采用纯 Go（`CGO_ENABLED=0`）将中心控制与跨平台（Linux / macOS / Windows）执行节点彻底解耦：
 
-1. **浏览器胶囊（`.bpbundle v1`）**：自包含单个浏览器的身份（`br-<32hex>`）、展开后的完整冻结指纹与引擎参数、代理连接快照、运行策略、标签备注及除缓存外的 `profile/` 目录，不携带任何特定节点、中心或显示驱动的硬绑定印记（盲导入与跨节点激活统一按目标节点实际可用显示驱动适配）。
-2. **无头执行节点（`bp-node`）**：持有本地 `node.db`（SQLite WAL）、`localrelay`、看屏网关与 22 项底层执行能力，不提供独立 Web 管理面板、管理员密码或外部 `/mcp` 接口；默认仅回环监听 `127.0.0.1:17980`（仅处理 `/view/center-handoff` 与 `/view/<id>/*`，其余路径一律 `404`，亦支持 `--listen ""` 关闭入站监听），入网后主动向中心维持双向 `mTLS` 心跳与反向连接池（`offline_autonomous` 实例在中心短时维护时仍可持续本地运行）。
-3. **统一管理中心（`bp-center`）**：持有 `center.db`（SQLite WAL），作为系统唯一的 Web 管理控制台、统一 `/mcp` 入口与临时自动化会话网关（`/api/v1/sessions`），经反向 `mTLS` 通道向归属节点下发新建/启停/改配/批量运维/命名快照回滚/多账号轮转/FP5 实时指纹体检/直连域名热同步、删除指令与按需临时自动化会话调度，默认转发远程看屏流并统一注入双悬浮窗（临时会话裸看屏 `/sessions/<sid>/view/` 零注入；持久实例可选配节点直连域名免密换票与免重启同步），同时提供 `owner_epoch` 单写防双开裁决、四步受控跨节点在线搬家、失联节点异地复活、全局 OAuth 2.0 PKCE + `/mcp` 路由、结构化加密代理池（Resin 粘性 + 离线 GeoIP MMDB）及实时 `cred-broker.service` 凭据解析。
+1. **浏览器胶囊（`.bpbundle v1`）**：自包含单个浏览器的身份（`br-<32hex>`）、展开后的完整冻结指纹与引擎参数、代理连接快照、运行策略、标签备注、除缓存外的 `profile/` 目录，以及可选跨平台逻辑会话层 `session/{cookies,local_storage}.json`；不携带任何特定节点、中心或显示驱动的硬绑定印记（同操作系统激活完整保留 `profile/engine-data`，跨操作系统激活自动清空异构 `engine-data` 并注入逻辑 `session/` 会话，盲导入与跨节点搬家均按目标节点实际可用显示驱动自动适配）。
+2. **无头执行节点（`bp-node`，支持 `linux-{amd64,arm64}`、`darwin-{arm64,amd64}`、`windows-amd64`）**：持有本地 `node.db`（SQLite WAL）、`localrelay`、看屏网关与 22 项底层执行能力（Linux `xvnc`/`selkies` 采用 X11 视觉键鼠，macOS/Windows `direct` 原生桌面采用 `127.0.0.1` 回环 `cdpTarget`/`bidiTarget` 后台无感协议控制），支持 `--detach` 免黑框守护启动，不提供独立 Web 管理面板、管理员密码或外部 `/mcp` 接口；默认仅回环监听 `127.0.0.1:17980`（仅处理 `/view/center-handoff` 与 `/view/<id>/*`，其余路径一律 `404`，亦支持 `--listen=""` 关闭入站监听），入网后主动向中心维持双向 `mTLS` 心跳与反向连接池（`offline_autonomous` 实例在中心短时维护时仍可持续本地运行）。
+3. **统一管理中心（`bp-center`，同样支持 Linux / macOS / Windows 三端原生运行）**：持有 `center.db`（SQLite WAL），作为系统唯一的 Web 管理控制台、统一 `/mcp` 入口与临时自动化会话网关（`/api/v1/sessions`），经反向 `mTLS` 通道向归属节点下发新建/启停/改配/批量运维/命名快照回滚/多账号轮转/FP5 实时指纹体检/直连域名热同步、删除指令与按需临时自动化会话调度；对 `xvnc`/`selkies` 实例默认转发远程看屏流并统一注入双悬浮窗，对 `direct` 原生桌面实例直接在 `/view/<id>/` 渲染中心人机协同与轮次控制页，同时提供跨 `os_persona` 非阻断风控差异提示、`owner_epoch` 单写防双开裁决、四步受控跨节点在线搬家、失联节点异地复活、全局 OAuth 2.0 PKCE + `/mcp` 路由、结构化加密代理池（Resin 粘性 + 离线 GeoIP MMDB）及实时 `cred-broker.service` 凭据解析。
 4. **异地归档（`BackupSink`）**：支持节点本地 `capsules/`、中心金库与标准 S3 兼容对象存储（AWS S3 / Cloudflare R2 / MinIO），消除中心与节点同机部署时的单盘损毁风险。
 5. **受管直连 DNS 与可选内置 HTTPS（`v3/internal/nodedns` + `v3/internal/nodetls`）**：纯 Go 标准库权威 DNS 引擎通过正交的 `Provider` / `Publisher` 接口与 `bp-center` 解耦（当前默认内嵌于 `bp-center` 并通过 `--dns-listen` 显式开启，未来可零返工切换为独立统一中心 DNS）；仅对已注册节点发布公网 `A/AAAA`（严格拒绝私网与回环地址）与单节点限权 `_acme-challenge TXT`（经 `POST /api/v3/nodes/<id>/acme-dns01` 双向 mTLS 校验节点身份），支持按节点并存「手动域名 / 受管 DNS + 节点 Caddy 443 反代 / 受管 DNS + `bp-node --tls-listen` 内置 DNS-01 自动 HTTPS」。
 
@@ -53,11 +53,15 @@
 
 ---
 
-## 四、面向 `v3.1` 的 6 处全平台原生预留契约
+## 四、跨平台原生桌面运行时与逻辑会话同步契约
 
-1. **`v3/internal/osutil` + 首日三端编译门禁**：核心包自 S1 起强制通过 `GOOS=linux/darwin/windows` 编译检查。
-2. **引擎四元组主键 `(engine, version, goos, goarch)`**：返回平台无关 `LaunchSpec`，`v3.1` 接入 Win/Mac 预编译包零改表结构。
-3. **`.bpbundle v1` 双层状态槽**：除 `profile/` 外预留可选 `session/{cookies,local_storage}.json` 逻辑登录态槽位。
-4. **`AutomationTarget` 接口**：解耦 `mcpserver` 与 Linux X11，`v3.1` 可直接插入 `bidiTarget` 后台驱动。
-5. **`WaitExit()` 自发关窗事件流**：用户在远程画布或未来原生桌面直接点 ❌ 关窗时自动触发封存流水线。
-6. **`DisplayDriver.Capabilities()`**：显式声明串流/音频/缩放能力，兼容未来 `direct` 本机弹窗驱动。
+1. **三端本地安全与遥测底座（`v3/internal/osutil`）**：
+   - 宿主机磁盘/内存与实例进程内存采集原生覆盖 Linux（`/proc` + `Statfs`）、macOS（`sysctl hw.memsize` + `vm_stat` + `ps`）与 Windows（`GlobalMemoryStatusEx` + `GetDiskFreeSpaceExW` + `K32GetProcessMemoryInfo`）；
+   - 本地磁盘类型校验覆盖 Linux `statfs`、macOS `f_fstypename` 与 Windows `GetDriveTypeW`（拦截 `DRIVE_REMOTE` 网络映射盘）；Windows `--dir` 自动以 `SetNamedSecurityInfoW` 收紧为当前登录用户 `SID` 独占 NTFS DACL（阻断继承），且删除引擎或重置目录前自动递归清除 Windows `FILE_ATTRIBUTE_READONLY`。
+2. **`DirectDriver` 本机桌面弹窗与进程树零竞态排空（`v3/internal/noderuntime`）**：
+   - macOS 与 Windows 原生节点默认启用 `direct` 显示驱动（Linux 可通过 `BP_DIRECT_DISPLAY=1` 开启），在当前已登录图形桌面直接弹出浏览器窗口，运行期间自动豁免“无人看屏空闲自停”；
+   - Unix（Linux / macOS）通过独立进程组（`Setpgid`）管控并排空子进程；Windows 通过 `CREATE_SUSPENDED` 原子创建浏览器进程、先绑定 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 的 `JobObject` 再 `ResumeThread`，停机先投递 `WM_CLOSE` 并等待 `QueryInformationJobObject` 确认 Job 内全部渲染/网络子进程退出释放 SQLite 锁后才启动 `.bpbundle` 封存（超时由 `TerminateJobObject` 兜底）；用户在桌面直接点击窗口关闭按钮（`❌`）时，`WaitExit()` 自动捕获退出并执行同一套排空与封存流水线。
+3. **回环控制协议范围与 `session/` 跨 OS 迁移硬隔离**：
+   - **回环协议严格限域**：仅在 `direct` 原生桌面模式与 `/api/v1/sessions` 临时会话下启用 `127.0.0.1:0` 随机回环控制端点（`Chromix -> cdp` 经 `DevToolsActivePort`，`Camoufox -> bidi` 经 `WebDriverBiDiServer.json`，且均保持 `navigator.webdriver === false` 与零特权 `MOZ_REMOTE_ALLOW_SYSTEM_ACCESS` 暴露）；**Linux `xvnc`/`selkies` 持久浏览器保持零调试端口**；
+   - **双轨会话提取与跨 OS 干净注入**：仅 `persistent` 实例在受控停机前通过回环协议导出全量 Cookie（含 `HttpOnly`、CHIPS `PartitionKey`）与已打开 HTTP(S) 标签页 `localStorage`，在用户直接关窗或零端口停机时回退至只读离线 SQLite 提取（`Camoufox` `cookies.sqlite` / `Chromix` `Cookies` Linux `peanuts`、macOS `--use-mock-keychain` 与 Windows 当前用户 `CryptUnprotectData`）；同 OS（`manifest.OriginPlatform == hostOS`）保留完整 `profile/engine-data`，跨 OS（`manifest.OriginPlatform != hostOS`）清空异构 `engine-data` 防止 DPAPI/Keychain 死锁并在首次启动时注入逻辑会话（支持 `ephemeral_cache` 激活重封与命名快照回滚无损传递）；
+   - **`account_round` 零污染硬隔离**：多账号轮转实例（无论初始空基线 `baselineSeq == 0` 还是非零基线）严禁导出、缓存或向基线 `.bpbundle` 写入任何 `session/` 文件，收轮即彻底销毁 `round-profile`。

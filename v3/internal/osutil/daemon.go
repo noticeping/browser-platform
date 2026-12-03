@@ -35,10 +35,11 @@ func MaybeDetachDaemon(dir string, detach bool, stdout io.Writer) (bool, error) 
 		return false, err
 	}
 	_ = logFile.Close()
+	pid := command.Process.Pid
 	if err := command.Process.Release(); err != nil {
 		return false, err
 	}
-	if _, err := fmt.Fprintf(stdout, "Started detached daemon (pid %d), log: %s\n", command.Process.Pid, logPath); err != nil {
+	if _, err := fmt.Fprintf(stdout, "Started detached daemon (pid %d), log: %s\n", pid, logPath); err != nil {
 		return false, err
 	}
 	return true, nil

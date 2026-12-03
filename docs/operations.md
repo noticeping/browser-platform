@@ -1,22 +1,23 @@
 # 部署矩阵、异地备份与日常运维
 
-## 一、单目录免路径污染规则（`--dir`）
+## 一、单目录免路径污染规则（`--dir`）与后台守护启动（`--detach`）
 
-`bp-center` 与 `bp-node` 均只接收单一数据根目录 `--dir <本地磁盘可写路径>`：
-- 数据库（`center.db` / `node.db`）、加密胶囊库（`capsules/`）、解压内核（`engines/`）、本机静态加密主密钥（`0600`）全部收敛于 `--dir` 下；
-- 启动时通过 `statfs` 强制校验 `--dir` 位于本地文件系统（ext4/xfs/btrfs/apfs/tmpfs 等），显式拒绝 NFS/SMB/CIFS 网络挂载盘以保障 SQLite WAL 锁语义安全；使用 `VACUUM INTO` 执行在线一致性热备。
+`bp-center` 与 `bp-node`（均提供 `linux-{amd64,arm64}`、`darwin-{arm64,amd64}`、`windows-amd64` 五架构静态二进制）只接收单一数据根目录 `--dir <本地磁盘可写路径>`，并均支持 `--detach` 免黑框后台守护模式（自动将标准输出/错误写入 `<dir>/daemon.log`）：
+- 数据库（`center.db` / `node.db`）、加密胶囊库（`capsules/`）、解压内核（`engines/`）、本机静态加密主密钥（`0600`；Windows 自动施加当前登录用户 `SID` 专属 NTFS DACL 并阻断权限继承）全部收敛于 `--dir` 下；
+- 启动时强制校验 `--dir` 位于本地文件系统（Linux `statfs` ext4/xfs/btrfs/tmpfs、macOS APFS/HFS+、Windows 本地盘），显式拒绝 NFS/SMB/CIFS 与 Windows `DRIVE_REMOTE` 网络映射盘以保障 SQLite WAL 锁语义安全；使用 `VACUUM INTO` 执行在线一致性热备。
 
 ---
 
-## 二、节点部署三形态 × 双显示驱动正交矩阵（`3 × 2 = 6`）与域名策略
+## 二、节点部署矩阵（Linux `3 × 2` + macOS / Windows 免容器原生桌面）与域名策略
 
-`bp-node` 在代码与协议层严格解耦「节点运行形态（`native`/`aio`/`docker`）× 显示驱动（`xvnc`/`selkies`）× 外置浏览器引擎（`<dir>/engines/`）」，标准部署交付收敛为 **6 种清晰组合（不构建冗余 `:both` 混合镜像）**，同时运行时环境变量保持正交以支持单机高玩按需并存：
+`bp-node` 在代码与协议层严格解耦「节点运行形态（`native`/`aio`/`docker`）× 显示驱动（`xvnc`/`selkies`/`direct`）× 外置浏览器引擎（`<dir>/engines/`）」：Linux 标准容器与服务器交付覆盖 **6 种 `xvnc`/`selkies` 组合**，个人与团队 macOS / Windows 桌面机器直接以单文件 `bp-node` 启用 **`direct` 本机桌面弹窗形态**（既可接入远端 Linux `bp-center`，也可在单台 Mac/Windows 上同时运行 `bp-center` + `bp-node`）：
 
-| 节点运行形态 | `xvnc`（极简轻量 · TigerVNC/noVNC） | `selkies`（正版 Selkies 2.2.1 · WebCodecs + 隔离音频） | 隔离等级 |
-| --- | --- | --- | --- |
-| **`native`**（宿主机直跑） | `scripts/install-node.sh --display xvnc` + `BP_XVNC_LAUNCHER` | `scripts/install-node.sh --display selkies` + `BP_SELKIES_LAUNCHER` | Tier 2 |
-| **`aio`**（单容器多实例） | `v3/Dockerfile.node-aio --target xvnc`（`bp-node-aio:v3-xvnc`） | `v3/Dockerfile.node-aio --target selkies`（`bp-node-aio:v3-selkies`） | Tier 2 |
-| **`docker`**（DooD 兄弟容器） | `bp-node:v3` + `bp-relay:v3` + `bp-worker:v3-xvnc` | `bp-node:v3` + `bp-relay:v3` + `bp-worker:v3-selkies` | **Tier 1** |
+| 节点运行形态 | `xvnc`（极简轻量 · TigerVNC/noVNC） | `selkies`（正版 Selkies 2.2.1 · WebCodecs + 隔离音频） | `direct`（免容器本机桌面弹窗 + 回环后台 MCP） | 隔离等级 |
+| --- | --- | --- | --- | --- |
+| **`native`（Linux）** | `scripts/install-node.sh --display xvnc` + `BP_XVNC_LAUNCHER` | `scripts/install-node.sh --display selkies` + `BP_SELKIES_LAUNCHER` | 可选 `BP_DIRECT_DISPLAY=1`（本机 X11 桌面） | Tier 2 |
+| **`native`（macOS / Windows）** | — | — | `bp-node(.exe) serve --detach` 默认自动启用 | Tier 2 |
+| **`aio`**（单容器多实例） | `v3/Dockerfile.node-aio --target xvnc`（`bp-node-aio:v3-xvnc`） | `v3/Dockerfile.node-aio --target selkies`（`bp-node-aio:v3-selkies`） | — | Tier 2 |
+| **`docker`**（DooD 兄弟容器） | `bp-node:v3` + `bp-relay:v3` + `bp-worker:v3-xvnc` | `bp-node:v3` + `bp-relay:v3` + `bp-worker:v3-selkies` | — | **Tier 1** |
 
 1. **宿主机单二进制直跑（`native`）**：支持 root `systemd` 服务，也完整支持 **无 root / 仅特定可写目录权限** 部署。
    - **有 root 权限**：运行 `sudo ./scripts/install-node.sh --display xvnc|selkies --bin-dir <安装目录>/bin`（单机需并存体验时可选 `--display both`）安装系统依赖；其中正版 `selkies 2.2.1` 官方 `.deb` 经 SHA-256 校验安装至隔离目录 `/opt/selkies`，不污染宿主机 Python 环境；管理中心向导支持分别指定程序安装目录与数据目录，并直接生成可复制/下载的系统级 `bp-node.service`。
@@ -27,12 +28,15 @@
    - `bp-node:v3` 仅含纯 Go 静态二进制，挂载 `/var/run/docker.sock` 并配置 `BP_HOST_DATA_DIR`（宿主机真实数据目录）、`BP_DOCKER_RELAY_IMAGE=bp-relay:v3` 与 `BP_DOCKER_WORKER_IMAGE_XVNC` / `BP_DOCKER_WORKER_IMAGE_SELKIES`；节点启动时会自动检查并在后台预拉本机缺失的 `bp-relay`/`bp-worker` 镜像，创建容器若遇 `404` 亦会通过按镜像去重的单飞逻辑自动拉取后重试；管理中心「接入新节点向导」同步提供 `docker run` 命令与可直接下载的 `compose.yaml` 双 Tab 生成。
    - 每个实例创建专属 `internal: true` 隔离网段：双归属 `bp-relay` 同时接入 `bridge` 与内部网段（别名 `profile-relay:1080`），`bp-worker` 仅接入内部网段（禁特权、`CapDrop: NET_ADMIN/NET_RAW`、`no-new-privileges:true`、只读挂载 `/engines`、共享 `/run/bp-display/view.sock` 与临时会话私有 `0600` `/run/bp-display/control.sock`、绝不挂载 `docker.sock` 与含代理凭据的 `controlDir`），提供 **Tier 1 内核级网络防漏**及 `bp-node` 升级热认领能力；临时自动化会话容器单独使用 `io.bp.v3.ephemeral_session` 标签（绝不混入持久浏览器 `Reattach` 列表），节点启动与会话销毁时均自动回收残留容器与内部网络。
    - **临时自动化会话节点配额护栏**：所有既有与新入网节点的 `max_ephemeral_sessions` 默认均为 **`0`**，确保主力养号宿主机不被外部并发脚本误调度；需要在指定节点启用 `/api/v1/sessions` 时，在中心 **节点管理 → 配置** 中显式调大并发上限（`1–64`，专用节点建议从 `4` 起步），并在 **令牌管理** 中为外部脚本签发开启「临时自动化会话」的 `bpai1.*` 令牌。原生模式下临时会话均运行在独立 Unix 进程组中（记录于 `<dir>/ephemeral/<sid>/runtime/proc.json`），销毁与节点重启恢复均先杀进程组再删目录，杜绝孤儿浏览器（Chromix / Camoufox）与 Xvnc 残留。
-3. **Docker All-in-One 单容器（`v3/Dockerfile.node-aio`）**：免挂 `docker.sock`（建议 `--shm-size=1g`），按需选用 `v3-xvnc` 或 `v3-selkies`，适用于受限容器云、NAS 及个人 Mac / Windows（OrbStack / Docker Desktop / WSL2）一键启动。
-4. **单机与多机统一拓扑及看屏路径（默认中心转发 + 免重启节点直连）**：
+3. **macOS 与 Windows 免容器原生桌面部署（`/nodes/enroll` 一键生成）**：
+   - **macOS（`darwin-arm64` / `darwin-amd64`）**：在已登录图形桌面用户（Aqua Session）下解压 `bp-node-darwin-<arch>.tar.gz`（执行 `xattr -dr com.apple.quarantine`），可通过 `bp-node serve --detach` 快速启动，或下载中心向导生成的 `~/Library/LaunchAgents/io.bp.node.plist`（限定 `LimitLoadToSessionType=Aqua`）开机登录自启；注册后在 `/nodes/<id>/engines` 一键安装 `Chromix.app` / `Camoufox.app`。
+   - **Windows（`windows-amd64`）**：在已登录交互式桌面用户下通过 PowerShell 解压 `bp-node-windows-amd64.tar.gz`，执行 `bp-node.exe serve --detach`（`DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP` 免黑框守护）或使用向导生成的 `Register-ScheduledTask`（限定 `LogonType Interactive` 仅在用户登录时运行）；**严禁注册为无交互桌面的 Session 0 Windows 系统服务**。
+4. **Docker All-in-One 单容器（`v3/Dockerfile.node-aio`）**：免挂 `docker.sock`（建议 `--shm-size=1g`），按需选用 `v3-xvnc` 或 `v3-selkies`，适用于受限容器云、NAS 及偏好容器隔离的桌面环境（OrbStack / Docker Desktop / WSL2）。
+5. **单机与多机统一拓扑及看屏路径（默认中心转发 + 免重启节点直连 + 本机协同页）**：
    - 无论单机还是多机集群，均按统一架构分别运行 `bp-center`（唯一控制台）与 `bp-node`（无头执行节点）；单机部署（Docker / 原生 Root / 原生非 Root）直接在同机运行两者并经回环端口接入（如 `127.0.0.1:29900`）。
    - 全集群默认仅需为 `bp-center` 配置唯一 HTTPS 域名，边缘节点无需域名与公网 Web 端口即可经主动 `mTLS (:29900)` 反向通道由中心统一转发看屏；`bp-node serve` 默认仅绑定本机回环 `127.0.0.1:17980`（仅处理 `/view/center-handoff` 与 `/view/<id>/*`，单节点单端口单域名复用给全部浏览器实例），也支持 `--listen ""` 彻底关闭入站监听。
    - 若跨洲远端节点需更低桌面延迟，在宿主机配置 HTTPS 反代指向 `127.0.0.1:17980` 并在中心「节点管理 → 配置」保存该直连域名即可：中心经反向 `mTLS` 实时推送 `DirectOrigin` 并由心跳兜底收敛，**无需重启 `bp-node` 也不中断运行中浏览器**（清空域名即立即热回退至中心转发）。
-5. **自建受管节点直连 DNS 与双模式 HTTPS（替代第三方 `sslip.io`）**：
+6. **自建受管节点直连 DNS 与双模式 HTTPS（替代第三方 `sslip.io`）**：
    - **一次性子域委派**：主域继续留在 Cloudflare（原有网站/邮箱/代理零影响），仅添加 `A`（如 `ns1.example.com` → 中心公网 IP，灰云 DNS only）与 `NS`（如 `n.example.com` → `ns1.example.com`）两条记录；`bp-center` 追加 `--dns-listen :53`（systemd 加 `AmbientCapabilities=CAP_NET_BIND_SERVICE`）并放行公网 `UDP/TCP 53`，在 **管理员设置 → 直连 DNS** 开启委派区即可。
    - **单节点三模式并存（`/nodes → 配置`）**：
      - `手动直连域名 / 仅中心转发`：沿用自定义域名或纯中心转发；
@@ -90,9 +94,9 @@ Cloudflare R2 永久免费套餐包含 **10 GB/月存储、100 万次 A 类请�
 2. **mTLS 注册与双阶段安全换证**：
    - 节点首次接入使用中心签发的一次性 Enrollment Token 获取客户端证书并固定中心 CA Pin；未注册启动的 `bp-node serve` 每 2 秒轮询本地 SQLite 的 `enrollment_json`，执行 `bp-node enroll` 后自动同步中心金库公钥并建立 mTLS 反向通道与心跳，无需重启进程；
    - 证书在线续期采用**双阶段确认**：中心签发新证书后，必须收到节点落盘激活回执才吊销旧证书序号，消除网络抖动导致的断联死锁。
-3. **版本注入、遥测与分层在线升级（`v3/internal/buildinfo` + `v3/internal/selfupdate`）**：
-   - 发版构建（`.github/workflows/release.yml` 与 5 个 Dockerfile）统一通过 `-ldflags` 向全部二进制注入真实 `VERSION` 与短 `Commit`（Release `.tar.gz` 使用 `--owner=0 --group=0` 规范化属主）；`bp-center --version`、`bp-node --version`、控制台左侧栏与节点心跳均展示真实版本；
-   - 运行时实测进程部署形态（`native` / `aio` / `docker`）与二进制目录实际可写性：原生可写部署支持在中心 `/settings?tab=system` 或 `/nodes` 发起一键升级（下载 `.tar.gz` → 强制校验 `SHA256SUMS.txt` 与 ELF 文件头 → 同盘原子替换 → 优雅停服并经 `execve` 原地平滑重启，兼容 `systemd` / `systemd --user` / `nohup`）；原生只读加固部署与 Docker / AIO 容器不进行进程内覆写，界面自动给出带 `--no-same-owner` 的一键复制宿主机/镜像升级命令（DooD 节点额外支持一键经 `docker.sock` 刷新 `bp-relay` / `bp-worker` 底座镜像）。
+3. **版本注入、遥测与全平台分层在线升级（`v3/internal/buildinfo` + `v3/internal/selfupdate`）**：
+   - 发版构建（`.github/workflows/release.yml` 与 5 个 Dockerfile）统一通过 `-ldflags` 向全部 10 个跨平台发布产物（`bp-center` 与 `bp-node` × `linux-{amd64,arm64}`、`darwin-{arm64,amd64}`、`windows-amd64`）注入真实 `VERSION` 与短 `Commit`（Release `.tar.gz` 使用 `--owner=0 --group=0` 规范化属主）；`bp-center --version`、`bp-node --version`、控制台左侧栏与节点心跳均展示真实版本；
+   - 运行时实测进程部署形态（`native` / `aio` / `docker`）与二进制目录实际可写性：Linux / macOS / Windows 原生可写部署均支持在中心 `/settings?tab=system` 或 `/nodes` 发起一键升级（下载对应 `<goos>-<goarch>.tar.gz` → 强制校验 `SHA256SUMS.txt` 与对应平台 ELF / Mach-O / PE 二进制魔数 → Linux/macOS 同盘原子替换并经 `execve` 原地平滑重启；Windows 先将运行中 `.exe` 重命名为 `.old` 再落位新 `.exe`，关闭监听与 SQLite 锁后以脱离模式拉起新进程退出）；原生只读加固部署与 Docker / AIO 容器不进行进程内覆写，界面自动按节点真实平台（Linux bash / macOS bash / Windows PowerShell）生成一键复制升级命令（DooD 节点额外支持一键经 `docker.sock` 刷新 `bp-relay` / `bp-worker` 底座镜像）。
 
 ### 3.4 线上排障与诊断日志
 

@@ -17,9 +17,9 @@ Status: implemented
    - `.github/workflows/release.yml` 与 5 个 `v3/Dockerfile.*` 统一通过 `-ldflags` 注入 `buildinfo.Version`（取自根目录 `VERSION` / Tag）与 8 位短 `buildinfo.Commit`；
    - `bp-center` 与 `bp-node` 新增 `version` / `--version` / `-version` 输出完整版本；`uikit.RenderShell` 与 `uikit.RenderLogin` 默认渲染 `buildinfo.Short()`；
    - `bp-node` 心跳上报 `node_version`、`node_commit`、`deploy_mode`（`native`/`aio`/`docker`）、`bin_dir`、`self_update_supported` 与 `self_update_reason`，中心 `/nodes` 与 `/settings?tab=system` 非阻塞读取缓存的 GitHub Releases 信息并高亮可升级节点。
-2. **按运行时真实可写性分层的安全自更新（`v3/internal/selfupdate`）**：
-   - 启动/探测时先检测容器标识（`/.dockerenv`、`/run/.containerenv`）与运行形态；仅当部署形态为宿主机 `native` Linux 且实测能在 `filepath.Dir(os.Executable())` 创建并删除临时探测文件时，才宣告 `Supported = true`；
-   - **原生可写部署**：支持在中心 `/settings?tab=system` 与 `/nodes` 发起网页一键升级（中心本地或经反向 `mTLS` 转发至节点 `POST /_center/upgrade`）。流程为：单飞锁 → 下载 `.tar.gz`（支持自定义镜像源与 `http`/`https`/`socks5` 代理，上限 `128 MiB`）→ 强制校验 `SHA256SUMS.txt`（或 GitHub asset `digest`）→ 白名单扁平文件名解包并校验 Linux `\x7fELF` 魔数（拒绝路径穿越/软链/超限文件）→ 同盘备份并原子 `os.Rename` 替换（失败自动回滚）→ `800ms` 后优雅关闭 HTTP/mTLS 监听与 SQLite 锁并经 Unix `syscall.Exec` 原地平滑重启（保留同 PID，天然兼容 `systemd Restart=on-failure`、`systemd --user` 与 `nohup`/`tmux`）；
+2. **按运行时真实可写性分层的全平台安全自更新（`v3/internal/selfupdate`）**：
+   - 启动/探测时先检测容器标识（`/.dockerenv`、`/run/.containerenv`）与运行形态；当部署形态为宿主机 `native`（`linux` / `darwin` / `windows`）且实测能在 `filepath.Dir(os.Executable())` 创建并删除临时探测文件时，宣告 `Supported = true`（跨端桌面扩展见 [v3.1 免容器 Mac / Windows 原生桌面运行时](../architecture/2026-12-03-v3-1-native-desktop-runtime.md)）；
+   - **原生可写部署**：支持在中心 `/settings?tab=system` 与 `/nodes` 发起网页一键升级（中心本地或经反向 `mTLS` 转发至节点 `POST /_center/upgrade`）。流程为：单飞锁 → 下载对应 `<goos>-<goarch>.tar.gz`（支持自定义镜像源与 `http`/`https`/`socks5` 代理，上限 `128 MiB`）→ 强制校验 `SHA256SUMS.txt`（或 GitHub asset `digest`）→ 白名单扁平文件名解包并按目标平台校验二进制魔数（Linux `\x7fELF`、macOS Mach-O、Windows PE `MZ`，拒绝路径穿越/软链/超限文件）→ Linux/macOS 同盘备份并原子 `os.Rename` 替换、优雅关闭监听与 SQLite 锁后经 Unix `syscall.Exec` 原地平滑重启；Windows 先将运行中 `.exe` 重命名为 `.old` 再落位新 `.exe`，关闭监听与 SQLite 锁后以脱离模式拉起新进程退出；
    - **原生只读加固部署与 Docker / AIO 部署**：不进行任何提权或容器层覆写，界面明确提示原因并提供按实际架构/目录/版本生成的一键复制宿主机升级命令；对于挂载了 `docker.sock` 的 **DooD 节点**，额外提供 `POST /_center/docker/pull-images` 一键刷新 `bp-relay` 与已配置的 `bp-worker` 底座镜像。
 
 ## Alternatives considered

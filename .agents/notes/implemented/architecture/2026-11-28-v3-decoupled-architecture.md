@@ -56,11 +56,11 @@ Status: implemented
 - **安全与运维结果**：反向 mTLS 通道承载节点引擎、备份、恢复口令及主动上报控制；公网节点监听强制双向 TLS 且仅开放节点 API；心跳遥测、客户端 IP 与证书到期信息记录于中心。仅来自回环代理时中心信任转发头，并从 `X-Forwarded-For` 右侧选取首个合法 IP；密码/TOTP 登录和节点注册失败按客户端 IP 计数，过期失败桶清理后总量保持在 4096 个以内。审计和命令历史由有界 SQLite 表保存，过期会话在服务端拒绝。
 - **收益与实测验证**：
   - 后续演进中已移除节点侧独立管理面板、外部 `/mcp` 与 `node.db` 本地冗余池表，并落地直连域名免重启热同步与 `--listen ""` 纯零端口模式，详见 [无头执行节点收敛与直连域名免重启热同步](../simplification/2026-11-30-headless-node-direct-origin-sync.md)；
-  - `bp-node` 与 `bp-center` 编译为无 CGO 外部依赖的单文件静态二进制（`linux/amd64` 分别为 `15.01 MiB` 与 `13.90 MiB`，同时直接交叉产出 `darwin/arm64`、`darwin/amd64`、`windows/amd64` 共 8 个产物）；
+  - `bp-node` 与 `bp-center` 编译为无 CGO 外部依赖的单文件静态二进制（同时直接交叉产出 `linux/{amd64,arm64}`、`darwin/{arm64,amd64}`、`windows/amd64` 共 10 个核心产物及 Linux 显示桥接组件）；
   - 全套 14 个 Go 包单测、双进程隔离联调及最新双内核真机 X11 渲染验证全部跑通（`./scripts/ci-check.sh`），实测驱动官方预编译 `Chromix v157.0.8103.78` 与 `Camoufox v159.0-beta.43` 经 `localrelay` 远程 DNS 准确生效跨系统指纹、默认亮色外观与停机胶囊封存，并在中心与源节点整盘 `rmtree` 清空后仅凭 Loopback S3 上的 `.bpbundle + 恢复主口令` 在全新节点完整恢复实例配置与 `profile/` 数据。
 - **代价与运维边界**：
   - 仓库主线物理移除 `v2.x` 遗留目录（`adapter/`、`infra/`、`relay/`、`museai/` 及旧发布迁移脚本），与 `v2.9.0` 数据目录、复合 ID 及 API 不兼容；历史代码、内核校验哈希与过程文档全部通过 `git show v2.9.0-archive:<path>` 查阅，生产割接需采用独立端口灰度并行或全新导入；
   - `native` Selkies 驱动依赖系统安装的 `Xvfb`、`openbox` 与上游 `selkies 2.2.1`，可选启动独立 PulseAudio 实例；`bp-selkies` 仅监督这些进程并暴露上游 Unix Socket 服务；
   - Tier 2 免容器 `native` 后端无独立内核网络命名空间与 `nftables`，仅对遵守代理参数的正常浏览器提供应用层代理路由，高风控防漏生产环境须选用 Tier 1 Rootful Docker 后端；
-  - 纯 Go `modernc.org/sqlite` WAL 模式要求 `--dir` 位于本地磁盘文件系统，不支持 NFS/SMB/CIFS 网络挂载盘（启动时由 `osutil.RejectNetworkFS` 拦截）；`v3.1` 原生 Mac/Win 桌面弹窗与 `bidiTarget` 后台自动化留待路线 B 阶段按预留的 6 处接缝扩展。
+  - 纯 Go `modernc.org/sqlite` WAL 模式要求 `--dir` 位于本地磁盘文件系统，不支持 NFS/SMB/CIFS 网络挂载盘（启动时由 `osutil.RejectNetworkFS` 拦截）；基于上述 6 处预留接缝落地的免容器 Mac/Windows 原生桌面弹窗、回环 `ProtocolTarget` 与跨 OS 逻辑 `session/` 同步详见 [v3.1 免容器 Mac / Windows 原生桌面运行时与逻辑会话同步](./2026-12-03-v3-1-native-desktop-runtime.md)。
   - 节点完成中心 enrollment 后将中心公钥写入后续新胶囊的独立接收槽；尚未入网的本地胶囊仍可由节点槽与恢复口令使用，但无法由中心自动解包。

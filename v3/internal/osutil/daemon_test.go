@@ -23,7 +23,7 @@ func TestMaybeDetachDaemonStartsChildAndCapturesLog(t *testing.T) {
 	if err != nil || !detached {
 		t.Fatalf("MaybeDetachDaemon = %t, %v", detached, err)
 	}
-	if !strings.Contains(output.String(), "Started detached daemon") {
+	if !strings.Contains(output.String(), "Started detached daemon (pid ") || strings.Contains(output.String(), "(pid -1)") || strings.Contains(output.String(), "(pid 0)") {
 		t.Fatalf("parent output = %q", output.String())
 	}
 	deadline := time.Now().Add(5 * time.Second)
