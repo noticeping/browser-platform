@@ -544,6 +544,9 @@ func (h *nativeHandle) Kill() error {
 
 func (h *nativeHandle) waitBrowser() {
 	err := h.browserCmd.Wait()
+	if h.spec.Ephemeral {
+		_ = killProcessGroup(processGroupID(h.browserCmd))
+	}
 	_ = h.browserLog.Close()
 	h.mu.Lock()
 	if h.browserErr != nil {

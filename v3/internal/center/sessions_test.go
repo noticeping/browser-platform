@@ -55,6 +55,318 @@ func TestAutomationSessionTokenPermissionErrors(t *testing.T) {
 	assertSessionError(t, response, http.StatusForbidden, "forbidden")
 }
 
+func TestMCPTokenThreeStatePermissionsAndForms(t *testing.T) {
+	test := newCenterTest(t)
+	if err := test.server.store.SaveMCPTokenRich("bpai1.managed-only", "managed only", `{"mode":"all"}`, 0, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := test.server.store.SaveMCPTokenRich("bpai1.automation-only", "automation only", `{"mode":"none"}`, 0, false, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := test.server.store.SaveMCPTokenRich("bpai1.both-permissions", "both", `{"mode":"all"}`, 0, true, true); err != nil {
+		t.Fatal(err)
+	}
+	apiStatus := func(token string) (int, string) {
+		t.Helper()
+		request, _ := http.NewRequest(http.MethodGet, test.http.URL+"/api/v1/sessions", nil)
+		request.Header.Set("Authorization", "Bearer "+token)
+		response, err := test.client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response.StatusCode, string(body)
+	}
+	mcpStatus := func(token string) int {
+		t.Helper()
+		request, _ := http.NewRequest(http.MethodPost, test.http.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize"}`))
+		request.Header.Set("Authorization", "Bearer "+token)
+		response, err := test.client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		return response.StatusCode
+	}
+	if status, _ := apiStatus("bpai1.managed-only"); status != http.StatusForbidden {
+		t.Fatalf("managed-only automation API status = %d", status)
+	}
+	if status := mcpStatus("bpai1.managed-only"); status != http.StatusOK {
+		t.Fatalf("managed-only MCP initialize status = %d", status)
+	}
+	if status, body := apiStatus("bpai1.automation-only"); status != http.StatusOK || !strings.Contains(body, `"sessions":[]`) {
+		t.Fatalf("automation-only API response = %d %s", status, body)
+	}
+	if status := mcpStatus("bpai1.automation-only"); status != http.StatusForbidden {
+		t.Fatalf("automation-only MCP status = %d", status)
+	}
+	if status, _ := apiStatus("bpai1.both-permissions"); status != http.StatusOK {
+		t.Fatalf("combined API status = %d", status)
+	}
+	if status := mcpStatus("bpai1.both-permissions"); status != http.StatusOK {
+		t.Fatalf("combined MCP initialize status = %d", status)
+	}
+	mode, _, _, _, summary, chips := parseTokenScopeUI(`{"mode":"none"}`, nil)
+	if mode != "none" || summary != "仅临时会话（不授权受管浏览器）" || chips != nil {
+		t.Fatalf("none scope UI summary = %q %q %#v", mode, summary, chips)
+	}
+
+	adminClient, csrf := test.login(t)
+	form := url.Values{"csrf": {csrf}, "label": {"none-requires-automation"}, "scope_mode": {"none"},
+		"allow_credential_fill": {"1"}}
+	response, err := adminClient.PostForm(test.http.URL+"/tokens", form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusSeeOther {
+		t.Fatalf("rejected none token form status = %d", response.StatusCode)
+	}
+	manualTokens, err := test.server.store.ListMCPTokensRich()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, token := range manualTokens {
+		if token.Label == "none-requires-automation" {
+			t.Fatal("none token without automation permission was persisted")
+		}
+	}
+	form.Set("allow_automation_sessions", "1")
+	form.Set("label", "none-automation-only-form")
+	response, err = adminClient.PostForm(test.http.URL+"/tokens", form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	manualTokens, err = test.server.store.ListMCPTokensRich()
+	if err != nil {
+		t.Fatal(err)
+	}
+	createdNone := false
+	for _, token := range manualTokens {
+		if token.Label == "none-automation-only-form" {
+			createdNone = true
+			if token.Scopes != `{"mode":"none"}` || token.AllowCredentialFill {
+				t.Fatalf("none token persisted scope/credential permission = %q %v", token.Scopes, token.AllowCredentialFill)
+			}
+		}
+	}
+	if !createdNone {
+		t.Fatal("none token with automation permission was not persisted")
+	}
+
+	editToken := "bpai1.edit-none-requires-automation"
+	if err := test.server.store.SaveMCPTokenRich(editToken, "edit-none", `{"mode":"all"}`, 0, false, false); err != nil {
+		t.Fatal(err)
+	}
+	editForm := url.Values{"csrf": {csrf}, "scope_mode": {"none"}, "allow_credential_fill": {"1"}}
+	response, err = adminClient.PostForm(test.http.URL+"/tokens/"+mustTokenHash(t, editToken)+"/edit", editForm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	updated, err := test.server.store.GetMCPToken(mustTokenHash(t, editToken))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Scopes != `{"mode":"all"}` {
+		t.Fatalf("edit accepted none scope without automation permission: %q", updated.Scopes)
+	}
+}
+
+func TestAutomationSessionsGlobalSwitchTerminatesAndRestoresProtocol(t *testing.T) {
+	test, _ := startAutomationSessionsTunnelTest(t, "automation-switch-node", 1, "bpai1.automation-switch", automationCDEchoBrowser)
+	created, responseBody := createTestAutomationSession(t, test, "bpai1.automation-switch", "xvnc")
+	if created.SessionID == "" {
+		t.Fatalf("session create response was empty: %s", responseBody)
+	}
+	conn, reader, wsResponse := openAutomationSessionWebSocket(t, created.WSURL, "")
+	if wsResponse.StatusCode != http.StatusSwitchingProtocols {
+		conn.Close()
+		t.Fatalf("automation websocket status before switch = %d", wsResponse.StatusCode)
+	}
+	adminClient, csrf := test.login(t)
+	form := url.Values{"csrf": {csrf}, "enabled": {"0"}}
+	response, err := adminClient.PostForm(test.http.URL+"/settings/automation-sessions", form)
+	if err != nil {
+		conn.Close()
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusSeeOther || response.Header.Get("Location") != "/settings?tab=policies" {
+		conn.Close()
+		t.Fatalf("disable switch response = %d %q", response.StatusCode, response.Header.Get("Location"))
+	}
+	settingsResponse, err := adminClient.Get(test.http.URL + "/settings?tab=policies")
+	if err != nil {
+		conn.Close()
+		t.Fatal(err)
+	}
+	settingsBody, _ := io.ReadAll(settingsResponse.Body)
+	settingsResponse.Body.Close()
+	if !strings.Contains(string(settingsBody), "已终止 1 个会话") {
+		t.Fatalf("global switch flash omitted terminated-session count: %s", settingsBody)
+	}
+	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := reader.ReadByte(); err == nil {
+		conn.Close()
+		t.Fatal("global switch left the active websocket open")
+	}
+	conn.Close()
+	request, _ := http.NewRequest(http.MethodGet, test.http.URL+"/api/v1/sessions", nil)
+	request.Header.Set("Authorization", "Bearer bpai1.automation-switch")
+	response, err = test.client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(response.Body)
+	response.Body.Close()
+	if response.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(body), "protocol_disabled") {
+		t.Fatalf("disabled automation API response = %d %s", response.StatusCode, body)
+	}
+	form.Set("enabled", "1")
+	response, err = adminClient.PostForm(test.http.URL+"/settings/automation-sessions", form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusSeeOther {
+		t.Fatalf("enable switch response = %d", response.StatusCode)
+	}
+	if _, body = createTestAutomationSession(t, test, "bpai1.automation-switch", "headless"); !strings.Contains(string(body), "session_id") {
+		t.Fatalf("automation protocol did not recover: %s", body)
+	}
+	if !test.server.AutomationSessionsEnabled() {
+		t.Fatal("automation protocol remains disabled after enabling")
+	}
+}
+
+func TestAutomationSessionQuotaRefreshesNodeStateOverMTLS(t *testing.T) {
+	browserScript := strings.Replace(automationCDEchoBrowser, "import sys\n", "import sys\nimport os\nimport threading\n", 1)
+	browserScript = strings.Replace(browserScript, "listener.listen(8)\n", "listener.listen(8)\nthreading.Timer(0.5, lambda: os._exit(0)).start()\n", 1)
+	test, enrollment := startAutomationSessionsTunnelTest(t, "automation-quota-node", 1, "bpai1.automation-quota", browserScript)
+	first, body := createTestAutomationSession(t, test, "bpai1.automation-quota", "headless")
+	if first.SessionID == "" {
+		t.Fatalf("initial session create response was empty: %s", body)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		response, err := test.server.nodeTunnelRequest(context.Background(), enrollment.NodeID, http.MethodGet, "/_center/sessions", nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sessions struct {
+			Sessions []noderuntime.EphemeralSessionSummary `json:"sessions"`
+		}
+		decodeErr := json.NewDecoder(response.Body).Decode(&sessions)
+		response.Body.Close()
+		if response.StatusCode != http.StatusOK || decodeErr != nil {
+			t.Fatalf("read node sessions after browser exit = %d, %v", response.StatusCode, decodeErr)
+		}
+		if len(sessions.Sessions) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("node session did not exit on its own")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if sessions := test.server.ListAllAutomationSessions(); len(sessions) != 1 || sessions[0].SessionID != first.SessionID {
+		t.Fatalf("center refreshed before the next create request: %#v", sessions)
+	}
+	second, body := createTestAutomationSession(t, test, "bpai1.automation-quota", "headless")
+	if second.SessionID == "" {
+		t.Fatalf("center returned a false quota response after node session exit: %s", body)
+	}
+}
+
+func startAutomationSessionsTunnelTest(t *testing.T, nodeID string, maxSessions int, token, browserScript string) (*centerTest, enrollResponse) {
+	t.Helper()
+	t.Setenv("BP_CENTER_TEST_CHILD_BINARY", mustTestExecutable(t))
+	t.Setenv("BP_CENTER_TEST_ALLOW_SESSION_VIEW", "1")
+	test := newCenterTest(t)
+	enrollment := test.enroll(t, nodeID, "")
+	mtlsServer, _ := startNodeMTLSServer(t, test.server, []enrollResponse{enrollment})
+	_, nodeStore, _, nodeDir := startCenterTunnelNode(t, test.http.URL, mtlsServer.URL, enrollment, true)
+	if err := nodeStore.SaveEngine(sqlstore.EngineRecord{Engine: "chromix", Version: "test", GOOS: runtime.GOOS,
+		GOARCH: runtime.GOARCH, InstallDir: filepath.Join(nodeDir, "engines", "chromix"), InstalledAt: time.Now().Unix()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nodeDir, "engines", "chromix", "chrome"), []byte(browserScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(nodeDir, "engines", "chromix", "chrome"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if !waitForNodeTunnels(t, test.server, enrollment.NodeID) {
+		t.Fatal("node did not connect to center over mTLS")
+	}
+	capabilities, err := json.Marshal(struct {
+		InstalledEngines []struct {
+			Engine  string `json:"engine"`
+			Version string `json:"version"`
+		} `json:"installed_engines"`
+		DisplayDrivers []string                           `json:"display_drivers"`
+		MemTotalMiB    uint64                             `json:"mem_total_mib"`
+		MemUsedMiB     uint64                             `json:"mem_used_mib"`
+		Automation     noderuntime.AutomationCapabilities `json:"automation_capabilities"`
+	}{InstalledEngines: []struct {
+		Engine  string `json:"engine"`
+		Version string `json:"version"`
+	}{{Engine: "chromix", Version: "test"}}, DisplayDrivers: []string{"xvnc"}, MemTotalMiB: 4096,
+		Automation: noderuntime.AutomationCapabilities{Protocols: []string{"cdp"}, DisplayModes: []string{"xvnc", "headless"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := test.server.store.RecordNodeHeartbeat(enrollment.NodeID, test.now.Unix(), string(capabilities)); err != nil {
+		t.Fatal(err)
+	}
+	if err := test.server.SaveNodeAutomationLimit(enrollment.NodeID, maxSessions); err != nil {
+		t.Fatal(err)
+	}
+	if err := test.server.store.SaveMCPTokenRich(token, "automation test", `{"mode":"all"}`, 0, false, true); err != nil {
+		t.Fatal(err)
+	}
+	return test, enrollment
+}
+
+func createTestAutomationSession(t *testing.T, test *centerTest, token, displayMode string) (automationSessionResponse, []byte) {
+	t.Helper()
+	body, err := json.Marshal(struct {
+		DisplayMode string `json:"display_mode"`
+	}{DisplayMode: displayMode})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequest(http.MethodPost, test.http.URL+"/api/v1/sessions", strings.NewReader(string(body)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("Content-Type", "application/json")
+	response, err := test.client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	encoded, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusCreated {
+		t.Fatalf("create automation session status = %d %s", response.StatusCode, encoded)
+	}
+	var created automationSessionResponse
+	if err := json.Unmarshal(encoded, &created); err != nil {
+		t.Fatal(err)
+	}
+	return created, encoded
+}
+
 func TestSelectAutomationNode(t *testing.T) {
 	request := automationSessionRequest{Engine: "chromix", Protocol: "cdp", DisplayMode: "xvnc"}
 	candidate := func(id string, online bool, engine bool, maxSessions, tracked, active int, displayModes []string, memoryTotal, memoryUsed uint64) automationNodeSnapshot {

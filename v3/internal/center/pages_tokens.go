@@ -65,6 +65,9 @@ func parseTokenScopeUI(scopesJSON string, browsers []PresetChoice) (string, stri
 		if mode == "all" && len(selectedIDs) > 0 && scope.Mode == "" {
 			mode = "browsers"
 		}
+		if scope.Mode == "none" {
+			mode = "none"
+		}
 	}
 	checks := make([]TokenBrowserCheck, 0, len(browsers))
 	for _, b := range browsers {
@@ -97,6 +100,10 @@ func parseTokenScopeUI(scopesJSON string, browsers []PresetChoice) (string, stri
 			chips = append(chips, "#"+t)
 		}
 	}
+	if mode == "none" {
+		summary = "仅临时会话（不授权受管浏览器）"
+		chips = nil
+	}
 	return mode, singleID, checks, strings.Join(tags, ", "), summary, chips
 }
 
@@ -104,6 +111,8 @@ func buildTokenScopeJSON(mode, singleID string, multiIDs []string, tagsCSV strin
 	switch mode {
 	case "all", "":
 		return `{"mode":"all"}`, nil
+	case "none":
+		return `{"mode":"none"}`, nil
 	case "single":
 		id := strings.TrimSpace(singleID)
 		if id == "" || id == "*" {
@@ -411,6 +420,15 @@ func (s *Server) mintMCPToken(w http.ResponseWriter, r *http.Request, sessionID 
 	label := strings.TrimSpace(r.FormValue("label"))
 	allowCred := r.FormValue("allow_credential_fill") == "1" || r.FormValue("allow_credential_fill") == "true"
 	allowAutomation := r.FormValue("allow_automation_sessions") == "1" || r.FormValue("allow_automation_sessions") == "true"
+	noManagedBrowsers := scopeDeniesManagedBrowsers(scopeJSON)
+	if noManagedBrowsers && !allowAutomation {
+		s.setFlash(sessionID, "不授权受管浏览器时必须开启临时自动化会话，否则该令牌无任何权限", "danger")
+		http.Redirect(w, r, "/tokens", http.StatusSeeOther)
+		return
+	}
+	if noManagedBrowsers {
+		allowCred = false
+	}
 	if err := s.store.SaveMCPTokenRich(token, label, scopeJSON, expiresAt, allowCred, allowAutomation); err != nil {
 		http.Error(w, "token persistence failed", http.StatusInternalServerError)
 		return
@@ -435,6 +453,15 @@ func (s *Server) editMCPTokenAction(w http.ResponseWriter, r *http.Request, sess
 	label := strings.TrimSpace(r.FormValue("label"))
 	allowCred := r.FormValue("allow_credential_fill") == "1" || r.FormValue("allow_credential_fill") == "true"
 	allowAutomation := r.FormValue("allow_automation_sessions") == "1" || r.FormValue("allow_automation_sessions") == "true"
+	noManagedBrowsers := scopeDeniesManagedBrowsers(scopeJSON)
+	if noManagedBrowsers && !allowAutomation {
+		s.setFlash(sessionID, "不授权受管浏览器时必须开启临时自动化会话，否则该令牌无任何权限", "danger")
+		http.Redirect(w, r, "/tokens", http.StatusSeeOther)
+		return
+	}
+	if noManagedBrowsers {
+		allowCred = false
+	}
 	record, getErr := s.store.GetMCPToken(tokenHash)
 	if getErr != nil {
 		s.setFlash(sessionID, "更新令牌失败：令牌不存在", "danger")

@@ -271,6 +271,113 @@ func TestSessionManagerQuotaIsAtomicAndExtendCapsAtMaxTTL(t *testing.T) {
 	}
 }
 
+func TestSessionManagerCreateWaitsForStoppingSessionToReleaseQuota(t *testing.T) {
+	requireLinuxSessionTest(t)
+	root := t.TempDir()
+	engineRoot := filepath.Join(root, "engines")
+	engineDir := filepath.Join(engineRoot, "chromix")
+	if err := os.MkdirAll(engineDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	script := strings.Replace(sessionBrowserScript, "import sys\n", "import sys\nimport os\nimport signal\nimport threading\nsignal.signal(signal.SIGINT, lambda *_: threading.Timer(0.5, lambda: os._exit(0)).start())\n", 1)
+	writeSessionScript(t, filepath.Join(engineDir, "chrome"), script)
+	backend, err := NewNativeBackend(NativeBackendConfig{EngineRoot: engineRoot})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := NewSessionManager(SessionManagerConfig{
+		RootDir: filepath.Join(root, "ephemeral"), EngineRoot: engineRoot, Backend: backend, EndpointReadyTimeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	if _, err := manager.Create(context.Background(), sessionSpec("stopping-session", "headless", 1)); err != nil {
+		t.Fatal(err)
+	}
+	deleteDone := make(chan error, 1)
+	go func() { deleteDone <- manager.Delete(context.Background(), "stopping-session") }()
+	deadline := time.Now().Add(time.Second)
+	for {
+		manager.mu.Lock()
+		stoppingSession := manager.sessions["stopping-session"]
+		stopping := stoppingSession != nil && stoppingSession.phase == sessionStopping
+		manager.mu.Unlock()
+		if stopping {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("session did not enter stopping phase")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	created := make(chan error, 1)
+	go func() {
+		_, createErr := manager.Create(context.Background(), sessionSpec("replacement-session", "headless", 1))
+		created <- createErr
+	}()
+	select {
+	case err := <-created:
+		if err != nil {
+			t.Fatalf("create after stopping session release = %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("new session did not start after the stopping session released quota")
+	}
+	if err := <-deleteDone; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSessionManagerExtendSlidesWithinWindowAndStopsAtAbsoluteTTL(t *testing.T) {
+	requireLinuxSessionTest(t)
+	root := t.TempDir()
+	engineRoot := writeSessionEngines(t, root)
+	backend, err := NewNativeBackend(NativeBackendConfig{EngineRoot: engineRoot})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
+	manager, err := NewSessionManager(SessionManagerConfig{
+		RootDir: filepath.Join(root, "ephemeral"), EngineRoot: engineRoot, Backend: backend,
+		EndpointReadyTimeout: 5 * time.Second, Now: func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	if manager.cfg.DefaultTTL != 30*time.Minute || manager.cfg.MaxTTL != 24*time.Hour || manager.cfg.MaxSlideWindow != 2*time.Hour {
+		t.Fatalf("session manager TTL defaults = %s/%s/%s", manager.cfg.DefaultTTL, manager.cfg.MaxTTL, manager.cfg.MaxSlideWindow)
+	}
+	spec := sessionSpec("sliding-session", "headless", 1)
+	spec.TTLSeconds = 7200
+	initial, err := manager.Create(context.Background(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if initial.ExpiresAt != now.Add(2*time.Hour).Unix() {
+		t.Fatalf("initial expiry = %d, want two-hour window", initial.ExpiresAt)
+	}
+	updated, err := manager.Extend(initial.SessionID, 7200)
+	if err != nil || updated.ExpiresAt != now.Add(2*time.Hour).Unix() {
+		t.Fatalf("same-time extension expiry = %#v, %v", updated, err)
+	}
+	for hour := 1; hour <= 23; hour++ {
+		now = now.Add(time.Hour)
+		updated, err = manager.Extend(initial.SessionID, 7200)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := now.Add(2 * time.Hour)
+		if absoluteCap := time.Unix(initial.CreatedAt, 0).Add(24 * time.Hour); want.After(absoluteCap) {
+			want = absoluteCap
+		}
+		if updated.ExpiresAt != want.Unix() {
+			t.Fatalf("expiry after %d hours = %d, want %d", hour, updated.ExpiresAt, want.Unix())
+		}
+	}
+}
+
 func TestNewSessionManagerKillsStaleProcessBeforeRemovingDirectory(t *testing.T) {
 	requireLinuxSessionTest(t)
 	root := t.TempDir()

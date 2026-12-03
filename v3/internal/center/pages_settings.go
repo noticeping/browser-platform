@@ -177,67 +177,86 @@ func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, sessionI
 		lastBackupSize = formatHumanBytes(centerState.LastSizeBytes)
 	}
 	view := CenterSettingsView{
-		CSRF:                    csrf,
-		SystemCaps:              systemCaps,
-		SystemUpgrade:           s.CenterUpgradeStatus(),
-		LatestRelease:           latestRelease,
-		CenterUpdateAvailable:   buildinfo.IsOutdated(systemCaps.Version, latestRelease.Tag),
-		CenterManualUpgradeCmd:  buildManualUpgradeCommand("center", systemCaps.DeployMode, systemCaps.BinDir, systemCaps.GOARCH, latestRelease.Tag),
-		Palette:                 settingOr(s.store, "palette", "ocean"),
-		Theme:                   settingOr(s.store, "theme", "light"),
-		SessionMinutes:          s.LoginSessionMinutes(),
-		TOTP:                    totpStatus,
-		TOTPEnabledText:         totpEnabledText,
-		TOTPPending:             pendingOK,
-		TOTPPendingSecret:       pendingSecret,
-		TOTPPendingFormatted:    pendingFormatted,
-		TOTPQRSVG:               qrSVG,
-		RecoveryCodes:           flash.RecoveryCodes,
-		RecoveryCodesJoined:     strings.Join(flash.RecoveryCodes, "\n"),
-		CenterCerts:             certs,
-		CenterCertNotAfterText:  certs.NotAfter.UTC().Format("2006-01-02"),
-		CenterCertTone:          certTone,
-		CenterCertText:          certText,
-		AuditFilter:             auditFilter,
-		AuditLoginOK24h:         loginOK24h,
-		AuditDenied24h:          denied24h,
-		AuditTotal:              auditTotal,
-		AuditPage:               auditPage.Page,
-		AuditTotalPages:         auditPage.TotalPages,
-		AuditPrevPage:           auditPage.PrevPage,
-		AuditNextPage:           auditPage.NextPage,
-		AuditRows:               auditRows,
-		Backup:                  backup,
-		BrowserCapsuleBackup:    browserCapsuleBackup,
-		CenterVaultDir:          filepath.Join(s.cfg.Dir, "capsules"),
-		VaultBackups:            vaultBackups,
-		RemoteBackups:           remoteBackups,
-		RemoteBackupScanned:     remoteBackupScanned,
-		RemoteBackupScanError:   remoteBackupScanError,
-		CenterStateBackup:       centerState,
-		HasRecoveryPassphrase:   s.HasConfiguredRecoveryPassphrase(),
-		CenterStateLastTimeText: lastBackupTime,
-		CenterStateLastSizeText: lastBackupSize,
-		CenterRestoreCmd:        buildCenterRestoreCommand(backup),
-		Nodes:                   nodeRows,
-		NodeDNS:                 s.GetNodeDNSConfig(),
-		DNSListenAddr:           s.DNSListenAddr(),
-		NodeDNSRecords:          nodeDNSRecords,
-		BrowserDefaults:         defaults,
-		CredBroker:              brokerStatus,
-		CredBrokerItems:         brokerItems,
-		CredBrokerAudits:        brokerAudits[credAuditPage.Start:credAuditPage.End],
-		CredAuditShowSync:       credAuditShowSync,
-		CredAuditTotal:          credAuditTotal,
-		CredAuditPage:           credAuditPage.Page,
-		CredAuditTotalPages:     credAuditPage.TotalPages,
-		CredAuditPrevPage:       credAuditPage.PrevPage,
-		CredAuditNextPage:       credAuditPage.NextPage,
+		CSRF:                      csrf,
+		SystemCaps:                systemCaps,
+		SystemUpgrade:             s.CenterUpgradeStatus(),
+		LatestRelease:             latestRelease,
+		CenterUpdateAvailable:     buildinfo.IsOutdated(systemCaps.Version, latestRelease.Tag),
+		CenterManualUpgradeCmd:    buildManualUpgradeCommand("center", systemCaps.DeployMode, systemCaps.BinDir, systemCaps.GOARCH, latestRelease.Tag),
+		Palette:                   settingOr(s.store, "palette", "ocean"),
+		Theme:                     settingOr(s.store, "theme", "light"),
+		SessionMinutes:            s.LoginSessionMinutes(),
+		AutomationSessionsEnabled: s.AutomationSessionsEnabled(),
+		ActiveAutomationSessions:  len(s.ListAllAutomationSessions()),
+		TOTP:                      totpStatus,
+		TOTPEnabledText:           totpEnabledText,
+		TOTPPending:               pendingOK,
+		TOTPPendingSecret:         pendingSecret,
+		TOTPPendingFormatted:      pendingFormatted,
+		TOTPQRSVG:                 qrSVG,
+		RecoveryCodes:             flash.RecoveryCodes,
+		RecoveryCodesJoined:       strings.Join(flash.RecoveryCodes, "\n"),
+		CenterCerts:               certs,
+		CenterCertNotAfterText:    certs.NotAfter.UTC().Format("2006-01-02"),
+		CenterCertTone:            certTone,
+		CenterCertText:            certText,
+		AuditFilter:               auditFilter,
+		AuditLoginOK24h:           loginOK24h,
+		AuditDenied24h:            denied24h,
+		AuditTotal:                auditTotal,
+		AuditPage:                 auditPage.Page,
+		AuditTotalPages:           auditPage.TotalPages,
+		AuditPrevPage:             auditPage.PrevPage,
+		AuditNextPage:             auditPage.NextPage,
+		AuditRows:                 auditRows,
+		Backup:                    backup,
+		BrowserCapsuleBackup:      browserCapsuleBackup,
+		CenterVaultDir:            filepath.Join(s.cfg.Dir, "capsules"),
+		VaultBackups:              vaultBackups,
+		RemoteBackups:             remoteBackups,
+		RemoteBackupScanned:       remoteBackupScanned,
+		RemoteBackupScanError:     remoteBackupScanError,
+		CenterStateBackup:         centerState,
+		HasRecoveryPassphrase:     s.HasConfiguredRecoveryPassphrase(),
+		CenterStateLastTimeText:   lastBackupTime,
+		CenterStateLastSizeText:   lastBackupSize,
+		CenterRestoreCmd:          buildCenterRestoreCommand(backup),
+		Nodes:                     nodeRows,
+		NodeDNS:                   s.GetNodeDNSConfig(),
+		DNSListenAddr:             s.DNSListenAddr(),
+		NodeDNSRecords:            nodeDNSRecords,
+		BrowserDefaults:           defaults,
+		CredBroker:                brokerStatus,
+		CredBrokerItems:           brokerItems,
+		CredBrokerAudits:          brokerAudits[credAuditPage.Start:credAuditPage.End],
+		CredAuditShowSync:         credAuditShowSync,
+		CredAuditTotal:            credAuditTotal,
+		CredAuditPage:             credAuditPage.Page,
+		CredAuditTotalPages:       credAuditPage.TotalPages,
+		CredAuditPrevPage:         credAuditPage.PrevPage,
+		CredAuditNextPage:         credAuditPage.NextPage,
 	}
 	meta := s.pageMeta(csrf, "settings", "管理员设置", "配置界面外观、密码与主口令、浏览器全局策略、Vaultwarden 凭据服务、安全审计与云备份。", "/settings", flash, nil)
 	if err := RenderCenterSettingsPage(w, http.StatusOK, meta, view); err != nil {
 		http.Error(w, "page render failed", http.StatusInternalServerError)
 	}
+}
+
+func (s *Server) saveAutomationSessionsToggleAction(w http.ResponseWriter, r *http.Request, sessionID string) {
+	enabled := r.FormValue("enabled") == "1"
+	terminated, err := s.SetAutomationSessionsEnabled(enabled)
+	if err != nil {
+		s.setFlash(sessionID, "保存临时自动化会话协议设置失败："+err.Error(), "danger")
+		http.Redirect(w, r, "/settings?tab=policies", http.StatusSeeOther)
+		return
+	}
+	if enabled {
+		s.setFlash(sessionID, "临时自动化会话协议已启用", "success")
+		http.Redirect(w, r, "/settings?tab=policies", http.StatusSeeOther)
+		return
+	}
+	s.setFlash(sessionID, fmt.Sprintf("临时自动化会话协议已关闭，已终止 %d 个会话", terminated), "success")
+	http.Redirect(w, r, "/settings?tab=policies", http.StatusSeeOther)
 }
 
 func securityEventLabel(event string) string {

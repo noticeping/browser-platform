@@ -60,6 +60,7 @@ type SessionManagerConfig struct {
 	Display                *displayauth.Service
 	DefaultTTL             time.Duration
 	MaxTTL                 time.Duration
+	MaxSlideWindow         time.Duration
 	DefaultDisconnectGrace time.Duration
 	EndpointReadyTimeout   time.Duration
 	Now                    func() time.Time
@@ -114,6 +115,7 @@ type ephemeralSession struct {
 	conns           map[net.Conn]struct{}
 	exited          chan struct{}
 	exitedOnce      sync.Once
+	ended           chan struct{}
 	startDone       chan struct{}
 	startDoneOnce   sync.Once
 	cancel          context.CancelFunc
@@ -135,7 +137,10 @@ func NewSessionManager(cfg SessionManagerConfig) (*SessionManager, error) {
 		cfg.DefaultTTL = 30 * time.Minute
 	}
 	if cfg.MaxTTL <= 0 {
-		cfg.MaxTTL = 2 * time.Hour
+		cfg.MaxTTL = 24 * time.Hour
+	}
+	if cfg.MaxSlideWindow <= 0 {
+		cfg.MaxSlideWindow = 2 * time.Hour
 	}
 	if cfg.DefaultDisconnectGrace <= 0 {
 		cfg.DefaultDisconnectGrace = time.Minute
@@ -222,8 +227,9 @@ func (m *SessionManager) Create(ctx context.Context, spec CreateSessionSpec) (Ep
 		spec.TTLSeconds = int(m.cfg.DefaultTTL / time.Second)
 	}
 	ttl := time.Duration(spec.TTLSeconds) * time.Second
-	if ttl > m.cfg.MaxTTL {
-		ttl = m.cfg.MaxTTL
+	ttlLimit := min(m.cfg.MaxTTL, m.cfg.MaxSlideWindow)
+	if ttl > ttlLimit {
+		ttl = ttlLimit
 	}
 	grace := m.cfg.DefaultDisconnectGrace
 	if spec.DisconnectGraceSeconds > 0 {
@@ -251,20 +257,45 @@ func (m *SessionManager) Create(ctx context.Context, spec CreateSessionSpec) (Ep
 	sess := &ephemeralSession{
 		phase: sessionStarting, sessionDir: sessionDir, runtimeDir: filepath.Join(sessionDir, "runtime"),
 		profileDir: filepath.Join(sessionDir, "profile"), controlDir: filepath.Join(sessionDir, "control"),
-		disconnectGrace: grace, conns: make(map[net.Conn]struct{}), exited: make(chan struct{}), startDone: make(chan struct{}),
+		disconnectGrace: grace, conns: make(map[net.Conn]struct{}), exited: make(chan struct{}), ended: make(chan struct{}),
+		startDone: make(chan struct{}),
 	}
+	capacityTimer := time.NewTimer(3 * time.Second)
+	defer capacityTimer.Stop()
+	capacityWaitExpired := false
 	m.mu.Lock()
-	if m.closed {
+	for {
+		if m.closed {
+			m.mu.Unlock()
+			return EphemeralSessionSummary{}, fmt.Errorf("%w: manager is closed", ErrSessionStartFailed)
+		}
+		if m.sessions[sid] != nil {
+			m.mu.Unlock()
+			return EphemeralSessionSummary{}, fmt.Errorf("%w: session ID already exists", ErrSessionInvalid)
+		}
+		if len(m.sessions) < spec.MaxSessions {
+			break
+		}
+		var stopping <-chan struct{}
+		for _, current := range m.sessions {
+			if current.phase == sessionStopping {
+				stopping = current.ended
+				break
+			}
+		}
+		if stopping == nil || capacityWaitExpired {
+			m.mu.Unlock()
+			return EphemeralSessionSummary{}, ErrSessionQuotaExceeded
+		}
 		m.mu.Unlock()
-		return EphemeralSessionSummary{}, fmt.Errorf("%w: manager is closed", ErrSessionStartFailed)
-	}
-	if len(m.sessions) >= spec.MaxSessions {
-		m.mu.Unlock()
-		return EphemeralSessionSummary{}, ErrSessionQuotaExceeded
-	}
-	if m.sessions[sid] != nil {
-		m.mu.Unlock()
-		return EphemeralSessionSummary{}, fmt.Errorf("%w: session ID already exists", ErrSessionInvalid)
+		select {
+		case <-stopping:
+		case <-ctx.Done():
+			return EphemeralSessionSummary{}, fmt.Errorf("%w: %v", ErrSessionStartFailed, ctx.Err())
+		case <-capacityTimer.C:
+			capacityWaitExpired = true
+		}
+		m.mu.Lock()
 	}
 	startCtx, cancel := context.WithCancel(ctx)
 	sess.cancel = cancel
@@ -496,13 +527,21 @@ func (m *SessionManager) Extend(sid string, extendSeconds int) (EphemeralSession
 		m.mu.Unlock()
 		return EphemeralSessionSummary{}, ErrSessionNotFound
 	}
-	seconds := extendSeconds
-	maxSeconds := int(sess.maxExpiresAt.Sub(sess.createdAt) / time.Second)
-	if seconds > maxSeconds {
-		seconds = maxSeconds
+	now := m.cfg.Now()
+	base := sess.expiresAt
+	if base.Before(now) {
+		base = now
 	}
-	extend := time.Duration(seconds) * time.Second
-	next := sess.expiresAt.Add(extend)
+	seconds := int64(extendSeconds)
+	maxSlideSeconds := int64(m.cfg.MaxSlideWindow / time.Second)
+	if seconds > maxSlideSeconds {
+		seconds = maxSlideSeconds
+	}
+	next := base.Add(time.Duration(seconds) * time.Second)
+	slideCap := now.Add(m.cfg.MaxSlideWindow)
+	if next.After(slideCap) {
+		next = slideCap
+	}
 	if next.After(sess.maxExpiresAt) {
 		next = sess.maxExpiresAt
 	}
@@ -607,6 +646,7 @@ func (m *SessionManager) teardown(sid string, sess *ephemeralSession) {
 		m.mu.Lock()
 		delete(m.sessions, sid)
 		sess.phase = sessionEnded
+		close(sess.ended)
 		m.mu.Unlock()
 		if m.cfg.OnSessionEnded != nil {
 			m.cfg.OnSessionEnded(sid)

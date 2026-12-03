@@ -262,6 +262,9 @@ func (s *Server) handlePagePost(w http.ResponseWriter, r *http.Request, sessionI
 	case "/settings/login-session":
 		s.saveLoginSessionAction(w, r, sessionID)
 		return
+	case "/settings/automation-sessions":
+		s.saveAutomationSessionsToggleAction(w, r, sessionID)
+		return
 	case "/settings/totp/start":
 		s.startTOTPAction(w, r, sessionID)
 		return

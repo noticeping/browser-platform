@@ -23,6 +23,8 @@ import (
 	"browser-platform/v3/internal/sqlstore"
 )
 
+const automationSessionsEnabledKey = "automation_sessions_enabled"
+
 type centerAutomationSession struct {
 	NodeID        string
 	NodeName      string
@@ -102,6 +104,10 @@ type automationSelectionError struct {
 }
 
 func (s *Server) handleAutomationSessionsAPI(w http.ResponseWriter, r *http.Request) {
+	if !s.AutomationSessionsEnabled() {
+		writeSessionAPIError(w, http.StatusServiceUnavailable, "protocol_disabled", "automation sessions protocol is disabled")
+		return
+	}
 	if r.Method == http.MethodPost && r.URL.Path == "/api/v1/sessions" {
 		s.createAutomationSession(w, r)
 		return
@@ -246,8 +252,13 @@ func (s *Server) createAutomationSession(w http.ResponseWriter, r *http.Request)
 	}
 	candidate, selectionErr := selectAutomationNode(candidates, request)
 	if selectionErr != nil {
-		writeSessionAPIError(w, selectionErr.Status, selectionErr.Code, selectionErr.Message)
-		return
+		if selectionErr.Code == "quota_exceeded" && s.refreshFullAutomationNodes(r.Context(), candidates, request) {
+			candidate, selectionErr = selectAutomationNode(candidates, request)
+		}
+		if selectionErr != nil {
+			writeSessionAPIError(w, selectionErr.Status, selectionErr.Code, selectionErr.Message)
+			return
+		}
 	}
 	secretBytes := make([]byte, 32)
 	if _, err := rand.Read(secretBytes); err != nil {
@@ -309,6 +320,96 @@ func (s *Server) createAutomationSession(w http.ResponseWriter, r *http.Request)
 	s.autoSessMu.Unlock()
 	wsURL, viewURL := s.automationSessionURLs(session)
 	writeJSON(w, http.StatusCreated, automationSessionView(session, wsURL, viewURL))
+}
+
+func (s *Server) refreshFullAutomationNodes(ctx context.Context, candidates []automationNodeSnapshot, request automationSessionRequest) bool {
+	available := false
+	for index := range candidates {
+		candidate := candidates[index]
+		if request.NodeID != "" && candidate.NodeID != request.NodeID {
+			continue
+		}
+		_, selectionErr := selectAutomationNode([]automationNodeSnapshot{candidate}, request)
+		if selectionErr == nil || selectionErr.Code != "quota_exceeded" {
+			continue
+		}
+		requestCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		response, err := s.nodeTunnelRequest(requestCtx, candidate.NodeID, http.MethodGet, "/_center/sessions", nil, nil)
+		if err != nil {
+			cancel()
+			continue
+		}
+		var result struct {
+			Sessions []noderuntime.EphemeralSessionSummary `json:"sessions"`
+		}
+		decodeErr := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&result)
+		response.Body.Close()
+		cancel()
+		if response.StatusCode != http.StatusOK || decodeErr != nil || result.Sessions == nil {
+			continue
+		}
+		s.reconcileNodeAutomationSessions(candidate.NodeID, candidate.NodeName, &noderuntime.AutomationCapabilities{
+			ActiveSessions: len(result.Sessions), Sessions: result.Sessions,
+		})
+		caps := *candidate.AutomationCaps
+		caps.ActiveSessions = len(result.Sessions)
+		caps.Sessions = result.Sessions
+		candidates[index].AutomationCaps = &caps
+		candidates[index].TrackedActive = len(result.Sessions)
+		if len(result.Sessions) < candidate.MaxSessions {
+			available = true
+		}
+	}
+	return available
+}
+
+func (s *Server) AutomationSessionsEnabled() bool {
+	value, _ := s.store.GetSetting(automationSessionsEnabledKey)
+	return value != "0"
+}
+
+func (s *Server) SetAutomationSessionsEnabled(enabled bool) (int, error) {
+	value := "0"
+	if enabled {
+		value = "1"
+	}
+	if err := s.store.SetSetting(automationSessionsEnabledKey, value); err != nil {
+		return 0, err
+	}
+	if !enabled {
+		return s.RevokeAllAutomationSessions(), nil
+	}
+	return 0, nil
+}
+
+func (s *Server) RevokeAllAutomationSessions() int {
+	s.autoSessMu.Lock()
+	sessions := make([]centerAutomationSession, 0, len(s.autoSessions))
+	for _, session := range s.autoSessions {
+		sessions = append(sessions, *session)
+	}
+	s.autoSessMu.Unlock()
+	for _, session := range sessions {
+		s.cancelAutomationSessionConnections(session.Summary.SessionID)
+	}
+	terminated := 0
+	for _, session := range sessions {
+		sid := session.Summary.SessionID
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		response, err := s.nodeTunnelRequest(ctx, session.NodeID, http.MethodDelete,
+			"/_center/sessions/"+url.PathEscape(sid), nil, nil)
+		cancel()
+		if err == nil {
+			if response.StatusCode == http.StatusNoContent {
+				terminated++
+			}
+			response.Body.Close()
+		}
+		s.autoSessMu.Lock()
+		delete(s.autoSessions, sid)
+		s.autoSessMu.Unlock()
+	}
+	return terminated
 }
 
 func (s *Server) handleAutomationSessionItem(w http.ResponseWriter, r *http.Request, record sqlstore.CenterMCPTokenRecord, sid string) {

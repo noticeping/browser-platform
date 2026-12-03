@@ -54,6 +54,11 @@ type tokenScope struct {
 	Tags       []string `json:"tags"`
 }
 
+func scopeDeniesManagedBrowsers(scopesJSON string) bool {
+	var scope tokenScope
+	return json.Unmarshal([]byte(scopesJSON), &scope) == nil && scope.Mode == "none"
+}
+
 type nodeCapabilities struct {
 	MCPURL   string `json:"mcp_url"`
 	MCPToken string `json:"mcp_token"`
@@ -102,6 +107,10 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		setMCPAuthenticateHeader(w, s.cfg.PanelOrigin)
 		http.Error(w, "MCP token rejected", http.StatusUnauthorized)
+		return
+	}
+	if scopeDeniesManagedBrowsers(claims.Scopes) {
+		http.Error(w, "token has no managed browser access", http.StatusForbidden)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
