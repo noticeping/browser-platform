@@ -79,6 +79,19 @@ func NewUpdater(cfg UpdaterConfig) *Updater {
 	if cfg.RestartDelay <= 0 {
 		cfg.RestartDelay = 800 * time.Millisecond
 	}
+	executable := cfg.Executable
+	if executable == "" {
+		executable, _ = os.Executable()
+	}
+	if resolved, err := filepath.EvalSymlinks(executable); err == nil {
+		executable = resolved
+	}
+	if executable != "" {
+		backups, _ := filepath.Glob(filepath.Join(filepath.Dir(executable), ".bp-backup-*.tmp"))
+		for _, backup := range backups {
+			_ = os.Remove(backup)
+		}
+	}
 	return &Updater{cfg: cfg}
 }
 
@@ -145,7 +158,7 @@ func (u *Updater) run(req UpgradeRequest, caps Capabilities) {
 		u.mu.Unlock()
 	}
 	u.setStage("installing")
-	staged, err := stageArchive(archivePath, caps.BinDir, u.cfg.Component)
+	staged, err := stageArchive(archivePath, caps.BinDir, u.cfg.Component, caps.GOOS)
 	if err != nil {
 		u.finish(err)
 		return
@@ -247,12 +260,22 @@ func (u *Updater) download(req UpgradeRequest, binDir string) (string, string, e
 	return archivePath, hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
-func stageArchive(archivePath, binDir, component string) ([]stagedFile, error) {
+func stageArchive(archivePath, binDir, component, goos string) ([]stagedFile, error) {
+	if goos != "linux" && goos != "darwin" && goos != "windows" {
+		return nil, fmt.Errorf("unsupported update platform %q", goos)
+	}
 	mainBinary := "bp-center"
-	allowed := map[string]bool{"bp-center": true}
 	if component == "node" {
 		mainBinary = "bp-node"
-		allowed = map[string]bool{"bp-node": true, "bp-display": true, "bp-selkies": true, "install-node.sh": true}
+	}
+	if goos == "windows" {
+		mainBinary += ".exe"
+	}
+	allowed := map[string]bool{mainBinary: true}
+	if goos == "linux" && component == "node" {
+		allowed["bp-display"] = true
+		allowed["bp-selkies"] = true
+		allowed["install-node.sh"] = true
 	}
 	archive, err := os.Open(archivePath)
 	if err != nil {
@@ -305,10 +328,12 @@ func stageArchive(archivePath, binDir, component string) ([]stagedFile, error) {
 		}
 		stagedFile := stagedFile{name: header.Name, path: file.Name()}
 		staged = append(staged, stagedFile)
-		if err := file.Chmod(0o755); err != nil {
-			file.Close()
-			cleanup()
-			return nil, err
+		if goos != "windows" {
+			if err := file.Chmod(0o755); err != nil {
+				file.Close()
+				cleanup()
+				return nil, err
+			}
 		}
 		if _, err := io.CopyN(file, reader, header.Size); err != nil {
 			file.Close()
@@ -324,14 +349,18 @@ func stageArchive(archivePath, binDir, component string) ([]stagedFile, error) {
 			cleanup()
 			return nil, err
 		}
-		if header.Name != "install-node.sh" && runtime.GOOS == "linux" {
+		if header.Name != "install-node.sh" {
 			binary, err := os.Open(stagedFile.path)
 			if err != nil {
 				cleanup()
 				return nil, err
 			}
 			var signature [4]byte
-			_, readErr := io.ReadFull(binary, signature[:])
+			signatureLength := 4
+			if goos == "windows" {
+				signatureLength = 2
+			}
+			_, readErr := io.ReadFull(binary, signature[:signatureLength])
 			closeErr := binary.Close()
 			if readErr != nil {
 				cleanup()
@@ -341,9 +370,21 @@ func stageArchive(archivePath, binDir, component string) ([]stagedFile, error) {
 				cleanup()
 				return nil, closeErr
 			}
-			if signature != [4]byte{0x7f, 'E', 'L', 'F'} {
+			validSignature := false
+			if goos == "linux" {
+				validSignature = signature == [4]byte{0x7f, 'E', 'L', 'F'}
+			}
+			if goos == "darwin" {
+				validSignature = signature == [4]byte{0xcf, 0xfa, 0xed, 0xfe} ||
+					signature == [4]byte{0xfe, 0xed, 0xfa, 0xcf} || signature == [4]byte{0xca, 0xfe, 0xba, 0xbe}
+			}
+			if goos == "windows" {
+				validSignature = signature[0] == 'M' && signature[1] == 'Z'
+			}
+			if !validSignature {
+				format := map[string]string{"linux": "an ELF", "darwin": "a Mach-O", "windows": "a PE"}[goos]
 				cleanup()
-				return nil, fmt.Errorf("archive entry %q is not an ELF binary", header.Name)
+				return nil, fmt.Errorf("archive entry %q is not %s binary", header.Name, format)
 			}
 		}
 	}

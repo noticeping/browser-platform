@@ -116,6 +116,18 @@ func (c *UpstreamChecker) Check(ctx context.Context, goos, goarch string, force 
 			if goos == "linux" && goarch == "arm64" {
 				return name == "chromix-linux-arm64.zip"
 			}
+			if goos == "darwin" && goarch == "arm64" {
+				return name == "chromix-mac-arm64.zip"
+			}
+			if goos == "darwin" && goarch == "amd64" {
+				return name == "chromix-mac-x64.zip"
+			}
+			if goos == "windows" && goarch == "amd64" {
+				return name == "chromix-win-x64.zip"
+			}
+			if goos == "windows" && goarch == "arm64" {
+				return name == "chromix-win-arm64.zip"
+			}
 			return false
 		})
 	}()
@@ -126,6 +138,15 @@ func (c *UpstreamChecker) Check(ctx context.Context, goos, goarch string, force 
 			}
 			if goos == "linux" && goarch == "arm64" {
 				return strings.HasSuffix(name, "-lin.arm64.zip")
+			}
+			if goos == "darwin" && goarch == "arm64" {
+				return strings.HasSuffix(name, "-mac.arm64.zip")
+			}
+			if goos == "darwin" && goarch == "amd64" {
+				return strings.HasSuffix(name, "-mac.x86_64.zip")
+			}
+			if goos == "windows" && goarch == "amd64" {
+				return strings.HasSuffix(name, "-win.x86_64.zip")
 			}
 			return false
 		})

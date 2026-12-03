@@ -49,6 +49,7 @@ type LaunchInput struct {
 	Region          fptemplates.RegionTemplate
 	Display         fptemplates.DisplayTemplate
 	OSPersona       string
+	TargetOS        string
 	ProxyAddr       string
 	UserDataDir     string
 	FrozenConfig    []byte
@@ -107,6 +108,13 @@ type camoufoxFrozenOverrides struct {
 func (ChromixPlugin) Name() string { return "chromix" }
 
 func (ChromixPlugin) BuildLaunchSpec(input LaunchInput) (LaunchSpec, error) {
+	targetOS := input.TargetOS
+	if targetOS == "" {
+		targetOS = "linux"
+	}
+	if targetOS != "linux" && targetOS != "darwin" && targetOS != "windows" {
+		return LaunchSpec{}, fmt.Errorf("unsupported target OS %q", targetOS)
+	}
 	if input.ControlProtocol != "" && input.ControlProtocol != "cdp" {
 		return LaunchSpec{}, fmt.Errorf("unsupported control protocol %q", input.ControlProtocol)
 	}
@@ -145,13 +153,16 @@ func (ChromixPlugin) BuildLaunchSpec(input LaunchInput) (LaunchSpec, error) {
 	if platform == "" {
 		platform = "linux"
 	}
-	args := []string{
-		"--ozone-platform=x11", "--no-sandbox", "--disable-setuid-sandbox",
+	args := make([]string, 0, 40)
+	if targetOS == "linux" {
+		args = append(args, "--ozone-platform=x11", "--no-sandbox", "--disable-setuid-sandbox")
+	}
+	args = append(args,
 		"--no-first-run", "--no-default-browser-check", "--disable-background-networking",
 		"--disable-component-update", "--disable-sync", "--disable-breakpad",
 		"--password-store=basic", "--use-mock-keychain",
-		"--proxy-server=socks5://" + input.ProxyAddr, "--proxy-bypass-list=<-loopback>",
-		"--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE " + proxyHost,
+		"--proxy-server=socks5://"+input.ProxyAddr, "--proxy-bypass-list=<-loopback>",
+		"--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE "+proxyHost,
 		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
 		fmt.Sprintf("--fingerprint=%d", input.Seed),
 		fmt.Sprintf("--fingerprint-audio-seed=%d", persona.AudioSeed),
@@ -161,20 +172,26 @@ func (ChromixPlugin) BuildLaunchSpec(input LaunchInput) (LaunchSpec, error) {
 		fmt.Sprintf("--fingerprint-hardware-concurrency=%d", persona.HWConcurrency),
 		fmt.Sprintf("--fingerprint-device-memory=%d", persona.DeviceMemory),
 		fmt.Sprintf("--fingerprint-storage-quota=%d", persona.StorageQuotaMB),
-		"--fingerprint-platform=" + platform,
-		"--fingerprint-locale=" + input.Region.Languages[0],
-		"--fingerprint-timezone=" + input.Region.Timezone,
+		"--fingerprint-platform="+platform,
+		"--fingerprint-locale="+input.Region.Languages[0],
+		"--fingerprint-timezone="+input.Region.Timezone,
 		fmt.Sprintf("--fingerprint-screen-width=%d", input.Display.Width),
 		fmt.Sprintf("--fingerprint-screen-height=%d", input.Display.Height),
-		"--lang=" + input.Region.Languages[0],
-		"--accept-lang=" + strings.Join(input.Region.Languages, ","),
-		"--uxr-languages=" + strings.Join(input.Region.Languages, ","),
+		"--lang="+input.Region.Languages[0],
+		"--accept-lang="+strings.Join(input.Region.Languages, ","),
+		"--uxr-languages="+strings.Join(input.Region.Languages, ","),
 		"--deny-permission-prompts",
+	)
+	gracefulStop := GracefulStopProcessSignal
+	if targetOS == "linux" {
+		gracefulStop = GracefulStopX11WMDelete
 	}
-	gracefulStop := GracefulStopX11WMDelete
-	if input.Headless {
+	if input.Headless && targetOS == "linux" {
 		args = append([]string{"--headless=new", "--disable-gpu"}, args[1:]...)
 		gracefulStop = GracefulStopProcessSignal
+	}
+	if input.Headless && targetOS != "linux" {
+		args = append([]string{"--headless=new", "--disable-gpu"}, args...)
 	}
 	controlEndpointFile := ""
 	if input.ControlProtocol == "cdp" {
@@ -198,13 +215,20 @@ func (ChromixPlugin) BuildLaunchSpec(input LaunchInput) (LaunchSpec, error) {
 		}
 		args = append(args, input.StartURL)
 	}
-	return LaunchSpec{ExecutableRel: "chromix/chrome", Args: args, Env: map[string]string{"TZ": input.Region.Timezone}, GracefulStop: gracefulStop,
+	return LaunchSpec{ExecutableRel: "chromix/" + EntryBinaryRelForOS("chromix", targetOS), Args: args, Env: map[string]string{"TZ": input.Region.Timezone}, GracefulStop: gracefulStop,
 		ControlProtocol: input.ControlProtocol, ControlEndpointFile: controlEndpointFile}, nil
 }
 
 func (CamoufoxPlugin) Name() string { return "camoufox" }
 
 func (CamoufoxPlugin) BuildLaunchSpec(input LaunchInput) (LaunchSpec, error) {
+	targetOS := input.TargetOS
+	if targetOS == "" {
+		targetOS = "linux"
+	}
+	if targetOS != "linux" && targetOS != "darwin" && targetOS != "windows" {
+		return LaunchSpec{}, fmt.Errorf("unsupported target OS %q", targetOS)
+	}
 	if input.ControlProtocol != "" && input.ControlProtocol != "bidi" {
 		return LaunchSpec{}, fmt.Errorf("unsupported control protocol %q", input.ControlProtocol)
 	}
@@ -304,7 +328,10 @@ func (CamoufoxPlugin) BuildLaunchSpec(input LaunchInput) (LaunchSpec, error) {
 	if err != nil {
 		return LaunchSpec{}, err
 	}
-	env := map[string]string{"GTK_THEME": "Adwaita", "TZ": input.Region.Timezone}
+	env := map[string]string{"TZ": input.Region.Timezone}
+	if targetOS == "linux" {
+		env["GTK_THEME"] = "Adwaita"
+	}
 	setChunkedEnv(env, "CAMOU_CONFIG", configJSON)
 	setChunkedEnv(env, "CAMOU_PREFS", prefsJSON)
 	args := []string{"--no-remote", "--profile", input.UserDataDir}
@@ -323,7 +350,7 @@ func (CamoufoxPlugin) BuildLaunchSpec(input LaunchInput) (LaunchSpec, error) {
 		args = append(args, input.StartURL)
 	}
 	return LaunchSpec{
-		ExecutableRel:       "camoufox/camoufox",
+		ExecutableRel:       "camoufox/" + EntryBinaryRelForOS("camoufox", targetOS),
 		Args:                args,
 		Env:                 env,
 		GracefulStop:        GracefulStopProcessSignal,

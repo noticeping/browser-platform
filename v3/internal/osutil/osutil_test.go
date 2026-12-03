@@ -73,8 +73,18 @@ func TestAtomicReplaceDir(t *testing.T) {
 			}
 		}
 	}
+	staleBackup := filepath.Join(parent, ".bp-backup-orphan")
+	if err := os.Mkdir(staleBackup, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(staleBackup, "stale.txt"), []byte("stale"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := AtomicReplaceDir(staging, target); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := os.Stat(staleBackup); !os.IsNotExist(err) {
+		t.Fatalf("stale backup remains, stat error = %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(target, "old.txt")); !os.IsNotExist(err) {
 		t.Fatalf("old file remains, stat error = %v", err)

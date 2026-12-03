@@ -88,6 +88,43 @@ jobs:
             tar --owner=0 --group=0 -C "${STAGE}" -czf "dist/bp-docker-bins-linux-${ARCH}.tar.gz" bp-relay bp-worker
             rm -rf "${STAGE}"
           done
+          ls -lh dist/
+      - name: Build Darwin and Windows binaries
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          COMMIT: ${{ steps.meta.outputs.commit }}
+        run: |
+          set -euo pipefail
+          LDFLAGS="-s -w -X browser-platform/v3/internal/buildinfo.Version=${TAG} -X browser-platform/v3/internal/buildinfo.Commit=${COMMIT}"
+          for ARCH in amd64 arm64; do
+            STAGE=$(mktemp -d)
+            (
+              cd v3
+              for BIN in bp-center bp-node; do
+                CGO_ENABLED=0 GOOS=darwin GOARCH="${ARCH}" \
+                  go build -trimpath -ldflags="${LDFLAGS}" -o "${STAGE}/${BIN}" "./cmd/${BIN}"
+              done
+            )
+            chmod 755 "${STAGE}"/*
+            tar --owner=0 --group=0 -C "${STAGE}" -czf "dist/bp-node-darwin-${ARCH}.tar.gz" bp-node
+            tar --owner=0 --group=0 -C "${STAGE}" -czf "dist/bp-center-darwin-${ARCH}.tar.gz" bp-center
+            rm -rf "${STAGE}"
+          done
+          STAGE=$(mktemp -d)
+          (
+            cd v3
+            for BIN in bp-center bp-node; do
+              CGO_ENABLED=0 GOOS=windows GOARCH=amd64 \
+                go build -trimpath -ldflags="${LDFLAGS}" -o "${STAGE}/${BIN}.exe" "./cmd/${BIN}"
+            done
+          )
+          chmod 755 "${STAGE}"/*
+          tar --owner=0 --group=0 -C "${STAGE}" -czf dist/bp-node-windows-amd64.tar.gz bp-node.exe
+          tar --owner=0 --group=0 -C "${STAGE}" -czf dist/bp-center-windows-amd64.tar.gz bp-center.exe
+          rm -rf "${STAGE}"
+      - name: Generate release checksums
+        run: |
+          set -euo pipefail
           (cd dist && sha256sum *.tar.gz > SHA256SUMS.txt)
           ls -lh dist/
           cat dist/SHA256SUMS.txt

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -472,12 +473,13 @@ func openArchive(r io.Reader, hdr PublicHeader, encoded, dek []byte, dstProfileD
 			if err := root.MkdirAll(path.Dir(rel), 0o700); err != nil {
 				return OpenResult{}, err
 			}
-			file, err := root.OpenFile(rel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+			fileMode := archiveFileMode(mode, runtime.GOOS)
+			file, err := root.OpenFile(rel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, fileMode)
 			if err != nil {
 				return OpenResult{}, err
 			}
 			_, copyErr := io.CopyN(file, tarReader, header.Size)
-			chmodErr := root.Chmod(rel, mode)
+			chmodErr := root.Chmod(rel, fileMode)
 			closeErr := file.Close()
 			if copyErr != nil {
 				return OpenResult{}, copyErr
@@ -530,6 +532,13 @@ func openArchive(r io.Reader, hdr PublicHeader, encoded, dek []byte, dstProfileD
 		return OpenResult{}, err
 	}
 	return result, nil
+}
+
+func archiveFileMode(mode os.FileMode, goos string) os.FileMode {
+	if goos == "windows" {
+		return mode | 0o200
+	}
+	return mode
 }
 
 func rootPathSessionName(name string) (string, error) {

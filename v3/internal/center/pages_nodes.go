@@ -214,7 +214,7 @@ func (s *Server) nodeSummary(node sqlstore.CenterNodeRecord, browserCount int) N
 		NodeVersion: capabilities.NodeVersion, NodeCommit: capabilities.NodeCommit, DeployMode: capabilities.DeployMode,
 		DeployModeLabel: deployModeLabel, BinDir: capabilities.BinDir, SelfUpdateSupported: capabilities.SelfUpdateSupported,
 		SelfUpdateReason: capabilities.SelfUpdateReason, UpdateAvailable: updateAvailable,
-		ManualUpgradeCmd: buildManualUpgradeCommand("node", capabilities.DeployMode, capabilities.BinDir, capabilities.GOARCH, latest.Tag),
+		ManualUpgradeCmd: buildManualUpgradeCommand("node", capabilities.DeployMode, capabilities.BinDir, capabilities.GOOS, capabilities.GOARCH, latest.Tag),
 		TunnelOnline:     tunnelOnline, CertSerial: node.CertSerial, CertSerialShort: certShort,
 		PendingCertSerial: node.PendingCertSerial, CertStatusText: certStatusText, CertStatusTone: certStatusTone,
 		CertNotAfterText: certNotAfterText, CertWarning: certWarning,

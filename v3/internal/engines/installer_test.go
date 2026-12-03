@@ -26,11 +26,38 @@ func TestCatalogForPlatform(t *testing.T) {
 	if _, found := LookupCatalog("chromix", "linux", "arm64"); !found {
 		t.Fatal("catalog is missing chromix linux/arm64")
 	}
-	if _, found := LookupCatalog("chromix", "windows", "amd64"); found {
-		t.Fatal("unexpected catalog entry for windows/amd64")
+	if _, found := LookupCatalog("chromix", "windows", "amd64"); !found {
+		t.Fatal("catalog is missing chromix windows/amd64")
 	}
-	if EntryBinaryRel("chromix") != "chrome" || EntryBinaryRel("camoufox") != "camoufox" {
+	if EntryBinaryRel("chromix") != "chrome" || EntryBinaryRel("camoufox") != "camoufox" ||
+		EntryBinaryRelForOS("chromix", "darwin") != "Chromium.app/Contents/MacOS/Chromium" ||
+		EntryBinaryRelForOS("camoufox", "darwin") != "Camoufox.app/Contents/MacOS/camoufox" ||
+		EntryBinaryRelForOS("chromix", "windows") != "chrome.exe" ||
+		EntryBinaryRelForOS("camoufox", "windows") != "camoufox.exe" ||
+		EntryBinaryRelForOS("chromix", "") != "chrome" {
 		t.Fatal("unexpected entry binary mapping")
+	}
+}
+
+func TestCrossPlatformCatalogEntries(t *testing.T) {
+	entries := []CatalogEntry{
+		{Engine: "chromix", Version: "157.0.8103.78", GOOS: "darwin", GOARCH: "arm64", URL: "https://github.com/xiaozhou26/Chromix/releases/download/v157.0.8103.78/chromix-mac-arm64.zip", SHA256: "10ba5c73f41b0bed6cdde8f4e0fab8c1515a3b67a18d884b05c78d6f6379d708", ApproxBytes: 215468069, EntryRel: "Chromium.app/Contents/MacOS/Chromium"},
+		{Engine: "chromix", Version: "157.0.8103.78", GOOS: "darwin", GOARCH: "amd64", URL: "https://github.com/xiaozhou26/Chromix/releases/download/v157.0.8103.78/chromix-mac-x64.zip", SHA256: "119413321239914378c673003540df34e05dd58ded38bcc2c4874511ee2671a9", ApproxBytes: 226041478, EntryRel: "Chromium.app/Contents/MacOS/Chromium"},
+		{Engine: "chromix", Version: "157.0.8103.78", GOOS: "windows", GOARCH: "amd64", URL: "https://github.com/xiaozhou26/Chromix/releases/download/v157.0.8103.78/chromix-win-x64.zip", SHA256: "ba5be91a09df9648f665ae9a6b680b512568543b3e46518aff46e0b5cab98557", ApproxBytes: 216671038, EntryRel: "chrome.exe"},
+		{Engine: "chromix", Version: "157.0.8103.78", GOOS: "windows", GOARCH: "arm64", URL: "https://github.com/xiaozhou26/Chromix/releases/download/v157.0.8103.78/chromix-win-arm64.zip", SHA256: "3b8b93a5eae82e863a56ceb5ee9b29a106e520d58d0809fdb63fa167edd64149", ApproxBytes: 211808347, EntryRel: "chrome.exe"},
+		{Engine: "camoufox", Version: "159.0-beta.43", GOOS: "darwin", GOARCH: "arm64", URL: "https://github.com/daijro/camoufox/releases/download/v159.0-beta.43/camoufox-159.0-beta.43-mac.arm64.zip", SHA256: "7a9e73d261912566ba29170fdaf9d8d98be6b15e228727b3f72ad7a69ef89bdc", ApproxBytes: 1303552990, EntryRel: "Camoufox.app/Contents/MacOS/camoufox"},
+		{Engine: "camoufox", Version: "159.0-beta.43", GOOS: "darwin", GOARCH: "amd64", URL: "https://github.com/daijro/camoufox/releases/download/v159.0-beta.43/camoufox-159.0-beta.43-mac.x86_64.zip", SHA256: "388ef3c7c36b53f5ec3fdf1ccc60efd1cea1d8b16656ac1e8025fe421256b695", ApproxBytes: 1311552357, EntryRel: "Camoufox.app/Contents/MacOS/camoufox"},
+		{Engine: "camoufox", Version: "159.0-beta.43", GOOS: "windows", GOARCH: "amd64", URL: "https://github.com/daijro/camoufox/releases/download/v159.0-beta.43/camoufox-159.0-beta.43-win.x86_64.zip", SHA256: "e9bba4a1057dec1ecb84c40d860529b67ecd18a70a3ad47ad4055522f3b092b4", ApproxBytes: 1327924520, EntryRel: "camoufox.exe"},
+	}
+	for _, want := range entries {
+		got, found := LookupCatalog(want.Engine, want.GOOS, want.GOARCH)
+		if !found || got.Version != want.Version || got.URL != want.URL || got.SHA256 != want.SHA256 ||
+			got.ApproxBytes != want.ApproxBytes || got.EntryRel != want.EntryRel {
+			t.Errorf("catalog %s/%s/%s = %#v, found %v", want.Engine, want.GOOS, want.GOARCH, got, found)
+		}
+	}
+	if got := CatalogForPlatform("windows", "arm64"); len(got) != 1 || got[0].Engine != "chromix" {
+		t.Fatalf("windows/arm64 catalog = %#v", got)
 	}
 }
 
@@ -92,6 +119,67 @@ func TestInstallerDownloadsVerifiesExtractsAndReplaces(t *testing.T) {
 		}
 	default:
 		t.Fatal("successful install was not registered")
+	}
+}
+
+func TestExtractArchivePreservesAppBundlesAndWindowsEntryFiles(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		engine     string
+		goos       string
+		entries    []installerZipEntry
+		entryPath  string
+		checkWrite bool
+	}{
+		{
+			name:   "darwin app bundle",
+			engine: "camoufox",
+			goos:   "darwin",
+			entries: []installerZipEntry{
+				{name: "Camoufox.app/", mode: os.ModeDir | 0o755},
+				{name: "Camoufox.app/Contents/MacOS/camoufox", mode: 0o755, body: []byte("browser")},
+			},
+			entryPath: "Camoufox.app/Contents/MacOS/camoufox",
+		},
+		{
+			name:   "windows executable",
+			engine: "chromix",
+			goos:   "windows",
+			entries: []installerZipEntry{
+				{name: "chromix-win-x64/", mode: os.ModeDir | 0o755},
+				{name: "chromix-win-x64/chrome.exe", mode: 0o444, body: []byte("MZbrowser")},
+			},
+			entryPath:  "chrome.exe",
+			checkWrite: true,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			archivePath := filepath.Join(t.TempDir(), "engine.zip")
+			if err := os.WriteFile(archivePath, installerZip(t, test.entries), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			extractDir := filepath.Join(t.TempDir(), "extract")
+			if err := os.Mkdir(extractDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			job := &installJob{request: InstallRequest{GOOS: test.goos}}
+			if err := extractArchive(context.Background(), archivePath, extractDir, test.engine, &Installer{}, job); err != nil {
+				t.Fatal(err)
+			}
+			entryPath := filepath.Join(extractDir, filepath.FromSlash(test.entryPath))
+			info, err := os.Stat(entryPath)
+			if err != nil || !info.Mode().IsRegular() {
+				t.Fatalf("entry %q stat = %v, %v", entryPath, info, err)
+			}
+			if test.checkWrite && info.Mode().Perm()&0o200 == 0 {
+				t.Fatalf("Windows entry mode = %#o, missing owner write permission", info.Mode().Perm())
+			}
+			if test.goos == "darwin" {
+				if _, err := os.Stat(filepath.Join(extractDir, "Contents", "MacOS", "camoufox")); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf(".app bundle was stripped, stat error = %v", err)
+				}
+			}
+		})
 	}
 }
 

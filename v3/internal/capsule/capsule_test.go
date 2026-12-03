@@ -309,6 +309,17 @@ func TestCapsuleRejectsMissingManifest(t *testing.T) {
 	assertOpenRejectsWithoutChangingTarget(t, fixture, modified, Limits{})
 }
 
+func TestArchiveFileModeKeepsWindowsFilesWritable(t *testing.T) {
+	for _, mode := range []os.FileMode{0o400, 0o444, 0o644} {
+		if got, want := archiveFileMode(mode, "windows"), mode|0o200; got != want {
+			t.Errorf("archiveFileMode(%#o, windows) = %#o, want %#o", mode, got, want)
+		}
+		if got := archiveFileMode(mode, "linux"); got != mode {
+			t.Errorf("archiveFileMode(%#o, linux) = %#o, want %#o", mode, got, mode)
+		}
+	}
+}
+
 func TestGenerateVaultKeyRequiresStrongPassphrase(t *testing.T) {
 	for _, passphrase := range []string{"short", "aaaaaaaaaaaa"} {
 		if _, err := GenerateVaultKey("enc-key", passphrase); err == nil {

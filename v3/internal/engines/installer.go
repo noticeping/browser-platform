@@ -408,6 +408,10 @@ func (i *Installer) setStage(job *installJob, stage string) {
 }
 
 func extractArchive(ctx context.Context, archivePath, extractDir, engine string, installer *Installer, job *installJob) error {
+	goos := job.request.GOOS
+	if goos == "" {
+		goos = runtime.GOOS
+	}
 	archive, err := zip.OpenReader(archivePath)
 	if err != nil {
 		return err
@@ -491,6 +495,9 @@ func extractArchive(ctx context.Context, archivePath, extractDir, engine string,
 		if perm == 0 {
 			perm = 0o644
 		}
+		if goos == "windows" || runtime.GOOS == "windows" {
+			perm |= 0o200
+		}
 		output, err := os.OpenFile(destination, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
 		if err != nil {
 			return err
@@ -511,10 +518,13 @@ func extractArchive(ctx context.Context, archivePath, extractDir, engine string,
 		}
 		installer.recordExtracted(job, written)
 	}
-	entryPath := filepath.Join(root, EntryBinaryRel(engine))
+	entryPath := filepath.Join(root, filepath.FromSlash(EntryBinaryRelForOS(engine, goos)))
 	entryInfo, err := os.Stat(entryPath)
 	if err != nil || !entryInfo.Mode().IsRegular() {
 		return errors.New("engine archive is missing its entry binary")
+	}
+	if goos == "windows" {
+		return nil
 	}
 	if entryInfo.Mode().Perm()&0o111 == 0 {
 		if err := os.Chmod(entryPath, 0o755); err != nil {
@@ -571,7 +581,7 @@ func archiveTopLevelPrefix(files []*zip.File) (string, int, int64) {
 			commonRoot = false
 		}
 	}
-	if !commonRoot {
+	if !commonRoot || strings.HasSuffix(strings.ToLower(prefix), ".app") {
 		prefix = ""
 	}
 	return prefix, totalFiles, uncompressedBytes

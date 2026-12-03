@@ -91,6 +91,52 @@ func TestUpstreamCheckerMatchesGitHubReleases(t *testing.T) {
 	}
 }
 
+func TestUpstreamCheckerMatchesDesktopAssets(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "Chromix") {
+			_, _ = fmt.Fprint(w, `[{"tag_name":"v157.0.8103.78","draft":false,"assets":[
+{"name":"chromix-mac-arm64.zip","browser_download_url":"https://example.invalid/chromix-mac-arm64.zip"},
+{"name":"chromix-mac-x64.zip","browser_download_url":"https://example.invalid/chromix-mac-x64.zip"},
+{"name":"chromix-win-x64.zip","browser_download_url":"https://example.invalid/chromix-win-x64.zip"},
+{"name":"chromix-win-arm64.zip","browser_download_url":"https://example.invalid/chromix-win-arm64.zip"}]}]`)
+			return
+		}
+		_, _ = fmt.Fprint(w, `[{"tag_name":"v159.0-beta.43","draft":false,"assets":[
+{"name":"camoufox-159.0-beta.43-mac.arm64.zip","browser_download_url":"https://example.invalid/camoufox-mac-arm64.zip"},
+{"name":"camoufox-159.0-beta.43-mac.x86_64.zip","browser_download_url":"https://example.invalid/camoufox-mac-x64.zip"},
+{"name":"camoufox-159.0-beta.43-win.x86_64.zip","browser_download_url":"https://example.invalid/camoufox-win-x64.zip"}]}]`)
+	}))
+	t.Cleanup(server.Close)
+	checker := NewUpstreamChecker(server.URL, time.Minute)
+	for _, test := range []struct {
+		goos        string
+		goarch      string
+		chromixURL  string
+		camoufoxURL string
+	}{
+		{goos: "darwin", goarch: "arm64", chromixURL: "https://example.invalid/chromix-mac-arm64.zip", camoufoxURL: "https://example.invalid/camoufox-mac-arm64.zip"},
+		{goos: "darwin", goarch: "amd64", chromixURL: "https://example.invalid/chromix-mac-x64.zip", camoufoxURL: "https://example.invalid/camoufox-mac-x64.zip"},
+		{goos: "windows", goarch: "amd64", chromixURL: "https://example.invalid/chromix-win-x64.zip", camoufoxURL: "https://example.invalid/camoufox-win-x64.zip"},
+		{goos: "windows", goarch: "arm64", chromixURL: "https://example.invalid/chromix-win-arm64.zip"},
+	} {
+		releases := checker.Check(context.Background(), test.goos, test.goarch, true)
+		chromix := releases["chromix"]
+		if chromix.Error != "" || chromix.URL != test.chromixURL || chromix.GOOS != test.goos || chromix.GOARCH != test.goarch {
+			t.Errorf("chromix %s/%s release = %#v", test.goos, test.goarch, chromix)
+		}
+		camoufox := releases["camoufox"]
+		if test.camoufoxURL == "" {
+			if camoufox.Error == "" {
+				t.Errorf("camoufox %s/%s unexpectedly found a release asset: %#v", test.goos, test.goarch, camoufox)
+			}
+			continue
+		}
+		if camoufox.Error != "" || camoufox.URL != test.camoufoxURL || camoufox.GOOS != test.goos || camoufox.GOARCH != test.goarch {
+			t.Errorf("camoufox %s/%s release = %#v", test.goos, test.goarch, camoufox)
+		}
+	}
+}
+
 func TestUpstreamCheckerCacheAndForce(t *testing.T) {
 	var mu sync.Mutex
 	requests := make(map[string]int)

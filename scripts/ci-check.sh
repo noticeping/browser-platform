@@ -98,6 +98,7 @@ run_v3_checks() {
   cd "${ROOT_DIR}/v3"
   CGO_ENABLED=0 GOOS=linux GOARCH=amd64 "$go_bin" vet ./...
   CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 "$go_bin" vet ./...
+  CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 "$go_bin" vet ./...
   CGO_ENABLED=0 GOOS=windows GOARCH=amd64 "$go_bin" vet ./...
   CGO_ENABLED=0 "$go_bin" test -count=1 ./...
   if [ "$QUICK" -eq 0 ]; then
@@ -108,8 +109,14 @@ run_v3_checks() {
     CGO_ENABLED=0 GOOS=linux GOARCH=amd64 "$go_bin" build -trimpath -o "${TEMP_BUILD_DIR}/bp-selkies-linux" ./cmd/bp-selkies
     CGO_ENABLED=0 GOOS=linux GOARCH=amd64 "$go_bin" build -trimpath -o "${TEMP_BUILD_DIR}/bp-relay-linux" ./cmd/bp-relay
     CGO_ENABLED=0 GOOS=linux GOARCH=amd64 "$go_bin" build -trimpath -o "${TEMP_BUILD_DIR}/bp-worker-linux" ./cmd/bp-worker
+    CGO_ENABLED=0 GOOS=linux GOARCH=arm64 "$go_bin" build -trimpath -o "${TEMP_BUILD_DIR}/bp-node-linux-arm64" ./cmd/bp-node
+    CGO_ENABLED=0 GOOS=linux GOARCH=arm64 "$go_bin" build -trimpath -o "${TEMP_BUILD_DIR}/bp-center-linux-arm64" ./cmd/bp-center
     CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 "$go_bin" build -trimpath -o "${TEMP_BUILD_DIR}/bp-node-darwin" ./cmd/bp-node
-    CGO_ENABLED=0 GOOS=windows GOARCH=amd64 "$go_bin" build -trimpath -o "${TEMP_BUILD_DIR}/bp-node-windows.exe" ./cmd/bp-node
+    CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 "$go_bin" build -trimpath -o "${TEMP_BUILD_DIR}/bp-center-darwin-arm64" ./cmd/bp-center
+    CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 "$go_bin" build -trimpath -o "${TEMP_BUILD_DIR}/bp-node-darwin-amd64" ./cmd/bp-node
+    CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 "$go_bin" build -trimpath -o "${TEMP_BUILD_DIR}/bp-center-darwin-amd64" ./cmd/bp-center
+    CGO_ENABLED=0 GOOS=windows GOARCH=amd64 "$go_bin" build -trimpath -o "${TEMP_BUILD_DIR}/bp-node-windows-amd64.exe" ./cmd/bp-node
+    CGO_ENABLED=0 GOOS=windows GOARCH=amd64 "$go_bin" build -trimpath -o "${TEMP_BUILD_DIR}/bp-center-windows-amd64.exe" ./cmd/bp-center
   fi
   python3 -c '
 import pathlib, re, sys

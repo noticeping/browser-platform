@@ -65,6 +65,7 @@ func TestProcessTreeMemoryMiBIncludesDescendantAndDeduplicatesRoots(t *testing.T
 trap 'if [ -n "$child" ]; then kill "$child" 2>/dev/null; wait "$child" 2>/dev/null; fi' EXIT TERM INT
 "$2" -c 'import time; data=bytearray(96 * 1024 * 1024); [data.__setitem__(i, 1) for i in range(0, len(data), 4096)]; time.sleep(60)' &
 child=$!
+sleep 1
 printf '%s' "$child" > "$1"
 wait "$child"`
 	cmd := exec.Command("sh", "-c", script, "proc-tree-test", pidFile, python)

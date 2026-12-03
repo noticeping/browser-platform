@@ -57,7 +57,7 @@ func DetectAt(component, backend, exePath, goos, goarch string, containerized bo
 		caps.Reason = "Docker 容器部署请通过拉取最新镜像并重建容器更新"
 		return caps
 	}
-	if goos != "linux" {
+	if goos != "linux" && goos != "darwin" && goos != "windows" {
 		caps.Reason = "当前平台暂不支持在线原地更新"
 		return caps
 	}

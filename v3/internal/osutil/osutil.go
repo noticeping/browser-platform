@@ -2,8 +2,11 @@ package osutil
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 )
 
 type FileLock struct {
@@ -52,6 +55,18 @@ func AtomicReplaceDir(stagingDir, targetDir string) error {
 		}
 		return fmt.Errorf("staging path is not a directory")
 	}
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), ".bp-backup-") {
+			continue
+		}
+		if err := removeBackupDir(filepath.Join(parent, entry.Name())); err != nil {
+			return err
+		}
+	}
 	info, err := os.Lstat(targetDir)
 	if os.IsNotExist(err) {
 		return os.Rename(stagingDir, targetDir)
@@ -78,5 +93,27 @@ func AtomicReplaceDir(stagingDir, targetDir string) error {
 		}
 		return err
 	}
-	return os.RemoveAll(backupDir)
+	return removeBackupDir(backupDir)
+}
+
+func removeBackupDir(path string) error {
+	if runtime.GOOS == "windows" {
+		err := filepath.WalkDir(path, func(name string, entry fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if entry.Type()&os.ModeSymlink != 0 {
+				return nil
+			}
+			mode := os.FileMode(0o600)
+			if entry.IsDir() {
+				mode = 0o700
+			}
+			return os.Chmod(name, mode)
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return os.RemoveAll(path)
 }

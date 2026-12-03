@@ -107,6 +107,38 @@ func TestChromixLaunchSpec(t *testing.T) {
 	}
 }
 
+func TestChromixTargetOSLaunchSpecs(t *testing.T) {
+	region := fptemplates.BuiltinRegions()[0]
+	display := fptemplates.BuiltinDisplays()[1]
+	persona := fptemplates.DeriveRoundPersona("browser-1", "chromix", "round-1", "")
+	for _, test := range []struct {
+		goos  string
+		entry string
+	}{
+		{goos: "darwin", entry: "chromix/Chromium.app/Contents/MacOS/Chromium"},
+		{goos: "windows", entry: "chromix/chrome.exe"},
+	} {
+		spec, err := (ChromixPlugin{}).BuildLaunchSpec(LaunchInput{
+			Seed: persona.FingerprintSeed, Persona: persona, Region: region, Display: display,
+			ProxyAddr: "127.0.0.1:1080", UserDataDir: "/tmp/profile", TargetOS: test.goos,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if spec.ExecutableRel != test.entry || spec.GracefulStop != GracefulStopProcessSignal {
+			t.Fatalf("Chromix %s launch = %+v", test.goos, spec)
+		}
+		for _, unsupported := range []string{"--ozone-platform=x11", "--no-sandbox", "--disable-setuid-sandbox"} {
+			if contains(spec.Args, unsupported) {
+				t.Errorf("Chromix %s launch includes %q", test.goos, unsupported)
+			}
+		}
+	}
+	if _, err := (ChromixPlugin{}).BuildLaunchSpec(LaunchInput{TargetOS: "freebsd"}); err == nil || !strings.Contains(err.Error(), "unsupported target OS") {
+		t.Fatalf("invalid target OS error = %v", err)
+	}
+}
+
 func TestCamoufoxLaunchSpec(t *testing.T) {
 	region := fptemplates.BuiltinRegions()[0]
 	display := fptemplates.BuiltinDisplays()[1]
@@ -185,6 +217,34 @@ func TestCamoufoxLaunchSpec(t *testing.T) {
 	}
 	if fallbackConfig.NavigatorHardwareConcurrency != uint32(fptemplates.DeriveChromixHardware(1).HWConcurrency) || fallbackConfig.NavigatorPlatform != "Linux x86_64" {
 		t.Fatalf("default Camoufox hardware or OS = %+v", fallbackConfig)
+	}
+}
+
+func TestCamoufoxTargetOSLaunchSpecs(t *testing.T) {
+	region := fptemplates.BuiltinRegions()[0]
+	display := fptemplates.BuiltinDisplays()[1]
+	for _, test := range []struct {
+		goos  string
+		entry string
+	}{
+		{goos: "darwin", entry: "camoufox/Camoufox.app/Contents/MacOS/camoufox"},
+		{goos: "windows", entry: "camoufox/camoufox.exe"},
+	} {
+		spec, err := (CamoufoxPlugin{}).BuildLaunchSpec(LaunchInput{
+			Region: region, Display: display, ProxyAddr: "127.0.0.1:1080", UserDataDir: "/tmp/profile", TargetOS: test.goos,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if spec.ExecutableRel != test.entry {
+			t.Fatalf("Camoufox %s executable = %q", test.goos, spec.ExecutableRel)
+		}
+		if _, found := spec.Env["GTK_THEME"]; found {
+			t.Errorf("Camoufox %s environment contains GTK_THEME", test.goos)
+		}
+	}
+	if _, err := (CamoufoxPlugin{}).BuildLaunchSpec(LaunchInput{TargetOS: "freebsd"}); err == nil || !strings.Contains(err.Error(), "unsupported target OS") {
+		t.Fatalf("invalid target OS error = %v", err)
 	}
 }
 

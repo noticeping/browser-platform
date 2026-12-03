@@ -213,15 +213,23 @@ func TestBuildManualUpgradeCommand(t *testing.T) {
 		{"node", "aio", "docker compose -f compose.node-aio.yaml pull && docker compose -f compose.node-aio.yaml up -d"},
 	}
 	for _, test := range tests {
-		if got := buildManualUpgradeCommand(test.component, test.mode, "", "", ""); got != test.want {
+		if got := buildManualUpgradeCommand(test.component, test.mode, "", "", "", ""); got != test.want {
 			t.Errorf("buildManualUpgradeCommand(%q, %q) = %q", test.component, test.mode, got)
 		}
 	}
-	command := buildManualUpgradeCommand("node", "native", "/opt/custom bin", "arm64", "v3.2.0")
+	command := buildManualUpgradeCommand("node", "native", "/opt/custom bin", "linux", "arm64", "v3.2.0")
 	for _, part := range []string{"bp-node-linux-arm64.tar.gz", `sudo tar -xz --no-same-owner -C "/opt/custom bin"`, "sudo systemctl restart bp-node"} {
 		if !strings.Contains(command, part) {
 			t.Errorf("native upgrade command %q is missing %q", command, part)
 		}
+	}
+	darwin := buildManualUpgradeCommand("center", "native", "", "darwin", "arm64", "v3.2.0")
+	if want := `curl -fsSL "https://github.com/noticeping/browser-platform/releases/download/v3.2.0/bp-center-darwin-arm64.tar.gz" | tar -xz -C "/usr/local/bin"`; darwin != want {
+		t.Errorf("Darwin upgrade command = %q, want %q", darwin, want)
+	}
+	windows := buildManualUpgradeCommand("node", "native", "", "windows", "amd64", "v3.2.0")
+	if want := `curl.exe -fsSL 'https://github.com/noticeping/browser-platform/releases/download/v3.2.0/bp-node-windows-amd64.tar.gz' -o "$env:TEMP\bp-upgrade.tar.gz"; tar.exe -xzf "$env:TEMP\bp-upgrade.tar.gz" -C 'C:\bp-v3\bin'`; windows != want {
+		t.Errorf("Windows upgrade command = %q, want %q", windows, want)
 	}
 }
 

@@ -182,7 +182,7 @@ func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, sessionI
 		SystemUpgrade:             s.CenterUpgradeStatus(),
 		LatestRelease:             latestRelease,
 		CenterUpdateAvailable:     buildinfo.IsOutdated(systemCaps.Version, latestRelease.Tag),
-		CenterManualUpgradeCmd:    buildManualUpgradeCommand("center", systemCaps.DeployMode, systemCaps.BinDir, systemCaps.GOARCH, latestRelease.Tag),
+		CenterManualUpgradeCmd:    buildManualUpgradeCommand("center", systemCaps.DeployMode, systemCaps.BinDir, systemCaps.GOOS, systemCaps.GOARCH, latestRelease.Tag),
 		Palette:                   settingOr(s.store, "palette", "ocean"),
 		Theme:                     settingOr(s.store, "theme", "light"),
 		SessionMinutes:            s.LoginSessionMinutes(),

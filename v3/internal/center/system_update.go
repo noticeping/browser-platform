@@ -391,7 +391,7 @@ func (s *Server) allowSystemUpdateOrigin(w http.ResponseWriter, r *http.Request)
 	return false
 }
 
-func buildManualUpgradeCommand(component, deployMode, binDir, goarch, tag string) string {
+func buildManualUpgradeCommand(component, deployMode, binDir, goos, goarch, tag string) string {
 	switch {
 	case deployMode == "docker" && component == "center":
 		return "docker compose -f compose.center.yaml pull && docker compose -f compose.center.yaml up -d"
@@ -402,13 +402,31 @@ func buildManualUpgradeCommand(component, deployMode, binDir, goarch, tag string
 	case component != "center" && component != "node":
 		return ""
 	}
+	if goos == "" {
+		goos = "linux"
+	}
+	if goarch == "" {
+		goarch = "amd64"
+	}
 	releasePath := "latest/download/"
 	if tag != "" {
 		releasePath = "download/" + url.PathEscape(tag) + "/"
 	}
-	asset := "bp-" + component + "-linux-" + cmp.Or(goarch, "amd64") + ".tar.gz"
+	asset := "bp-" + component + "-linux-" + goarch + ".tar.gz"
+	if goos == "darwin" || goos == "windows" {
+		asset = "bp-" + component + "-" + goos + "-" + goarch + ".tar.gz"
+	}
 	archiveURL := "https://github.com/noticeping/browser-platform/releases/" + releasePath + url.PathEscape(asset)
 	escape := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`, "`", "\\`")
+	if goos == "darwin" {
+		return fmt.Sprintf("curl -fsSL \"%s\" | tar -xz -C \"%s\"",
+			escape.Replace(archiveURL), escape.Replace(cmp.Or(binDir, "/usr/local/bin")))
+	}
+	if goos == "windows" {
+		psQuote := func(v string) string { return "'" + strings.ReplaceAll(v, "'", "''") + "'" }
+		return fmt.Sprintf(`curl.exe -fsSL %s -o "$env:TEMP\bp-upgrade.tar.gz"; tar.exe -xzf "$env:TEMP\bp-upgrade.tar.gz" -C %s`,
+			psQuote(archiveURL), psQuote(cmp.Or(binDir, `C:\bp-v3\bin`)))
+	}
 	return fmt.Sprintf("curl -fsSL \"%s\" | sudo tar -xz --no-same-owner -C \"%s\" &&\nsudo systemctl restart bp-%s",
 		escape.Replace(archiveURL), escape.Replace(cmp.Or(binDir, "/opt/bp-v3/bin")), component)
 }

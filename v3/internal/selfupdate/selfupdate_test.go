@@ -50,7 +50,9 @@ func TestDetectAt(t *testing.T) {
 		{name: "node docker backend", component: "node", backend: "docker", mode: "docker"},
 		{name: "node aio", component: "node", containerized: true, mode: "aio"},
 		{name: "native writable", component: "center", goos: "linux", mode: "native", supported: true},
-		{name: "unsupported platform", component: "center", goos: "darwin", mode: "native"},
+		{name: "native Darwin", component: "center", goos: "darwin", mode: "native", supported: true},
+		{name: "native Windows", component: "node", goos: "windows", mode: "native", supported: true},
+		{name: "unsupported platform", component: "center", goos: "freebsd", mode: "native"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			goos := test.goos
@@ -75,6 +77,18 @@ func TestDetectAt(t *testing.T) {
 	}
 	if caps.Reason != "二进制目录不可写（最小权限或只读加固部署），请使用宿主机命令更新" {
 		t.Fatalf("read-only reason = %q", caps.Reason)
+	}
+}
+
+func TestNewUpdaterRemovesStaleBackupFiles(t *testing.T) {
+	dir, executable := makeExecutable(t, "center", elfBinary("old"))
+	backup := filepath.Join(dir, ".bp-backup-bp-center.tmp")
+	if err := os.WriteFile(backup, []byte("stale"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	NewUpdater(UpdaterConfig{Component: "center", Executable: executable})
+	if _, err := os.Stat(backup); !os.IsNotExist(err) {
+		t.Fatalf("stale backup remains after startup cleanup: %v", err)
 	}
 }
 
@@ -277,7 +291,7 @@ func TestStageAndInstallArchiveFiles(t *testing.T) {
 	if err := os.WriteFile(archivePath, archive, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	staged, err := stageArchive(archivePath, dir, "node")
+	staged, err := stageArchive(archivePath, dir, "node", "linux")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,13 +332,57 @@ func TestStageArchiveRejectsUnsafeEntries(t *testing.T) {
 			if err := os.WriteFile(archivePath, makeArchive(t, test.entries), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			_, err := stageArchive(archivePath, dir, "center")
+			_, err := stageArchive(archivePath, dir, "center", "linux")
 			if err == nil || !strings.Contains(err.Error(), test.wantErr) {
 				t.Fatalf("stageArchive error = %v", err)
 			}
 			staged, err := filepath.Glob(filepath.Join(dir, ".bp-upgrade-*"))
 			if err != nil || len(staged) != 0 {
 				t.Fatalf("staged files after rejection = %v, %v", staged, err)
+			}
+		})
+	}
+}
+
+func TestStageArchiveValidatesDarwinAndWindowsHeaders(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		goos    string
+		binary  []byte
+		wantErr string
+	}{
+		{name: "Mach-O little endian", goos: "darwin", binary: []byte{0xcf, 0xfa, 0xed, 0xfe, 'M'}},
+		{name: "Mach-O big endian", goos: "darwin", binary: []byte{0xfe, 0xed, 0xfa, 0xcf, 'M'}},
+		{name: "Mach-O universal", goos: "darwin", binary: []byte{0xca, 0xfe, 0xba, 0xbe, 'M'}},
+		{name: "invalid Mach-O", goos: "darwin", binary: []byte("NOPE"), wantErr: "not a Mach-O binary"},
+		{name: "PE", goos: "windows", binary: []byte{'M', 'Z', 0, 0, 'P'}},
+		{name: "invalid PE", goos: "windows", binary: []byte("NOPE"), wantErr: "not a PE binary"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			name := "bp-center"
+			if test.goos == "windows" {
+				name += ".exe"
+			}
+			archivePath := filepath.Join(t.TempDir(), "release.tar.gz")
+			if err := os.WriteFile(archivePath, makeArchive(t, map[string][]byte{name: test.binary}), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			staged, err := stageArchive(archivePath, dir, "center", test.goos)
+			if test.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+					t.Fatalf("stageArchive error = %v, want containing %q", err, test.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(staged) != 1 || staged[0].name != name {
+				t.Fatalf("staged files = %#v", staged)
+			}
+			for _, file := range staged {
+				os.Remove(file.path)
 			}
 		})
 	}
