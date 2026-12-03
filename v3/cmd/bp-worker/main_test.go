@@ -49,6 +49,21 @@ func TestParseWorkerConfigAndResolvePaths(t *testing.T) {
 	if err != nil || config.DisplayDriver != "headless" || config.ControlProtocol != "cdp" {
 		t.Fatalf("headless worker config = %+v, %v", config, err)
 	}
+	values["BP_CONTROL_PROTOCOL"] = "bidi"
+	values["BP_CONTROL_ENDPOINT_FILE"] = "WebDriverBiDiServer.json"
+	config, err = parseWorkerConfig([]string{"camoufox/camoufox"}, func(key string) string { return values[key] })
+	if err != nil || config.ControlProtocol != "bidi" || config.ControlEndpointFile != "WebDriverBiDiServer.json" {
+		t.Fatalf("headless BiDi worker config = %+v, %v", config, err)
+	}
+	values["BP_CONTROL_PROTOCOL"] = "unsupported"
+	if _, err := parseWorkerConfig([]string{"camoufox/camoufox"}, func(key string) string { return values[key] }); err == nil {
+		t.Fatal("unsupported worker control protocol was accepted")
+	}
+	values["BP_CONTROL_PROTOCOL"] = "bidi"
+	delete(values, "BP_CONTROL_ENDPOINT_FILE")
+	if _, err := parseWorkerConfig([]string{"camoufox/camoufox"}, func(key string) string { return values[key] }); err == nil {
+		t.Fatal("worker control protocol without an endpoint file was accepted")
+	}
 }
 
 func TestHeadlessWorkerControlBridgeRoundTripAndShutdown(t *testing.T) {
@@ -125,6 +140,88 @@ func TestHeadlessWorkerControlBridgeRoundTripAndShutdown(t *testing.T) {
 	}
 	if _, err := os.Stat(config.AutomationSocket); !os.IsNotExist(err) {
 		t.Fatalf("headless worker started the automation server: %v", err)
+	}
+}
+
+func TestHeadlessWorkerBiDiBridgeRecoversFromPartialEndpoint(t *testing.T) {
+	root := shortWorkerTempDir(t)
+	profileDir := filepath.Join(root, "profile")
+	if err := os.MkdirAll(profileDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	echoListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer echoListener.Close()
+	go func() {
+		for {
+			connection, acceptErr := echoListener.Accept()
+			if acceptErr != nil {
+				return
+			}
+			go func() {
+				defer connection.Close()
+				_, _ = io.Copy(connection, connection)
+			}()
+		}
+	}()
+	address := echoListener.Addr().(*net.TCPAddr)
+	t.Setenv("BP_TEST_BIDI_PORT", strconv.Itoa(address.Port))
+	t.Setenv("BP_TEST_DISPLAY_MARKER", filepath.Join(root, "display-marker"))
+	t.Setenv("DISPLAY", ":inherited-host-display")
+	t.Setenv("FONTCONFIG_FILE", "/etc/fonts/fonts.conf")
+	enginePath := filepath.Join(root, "browser.sh")
+	writeExecutable(t, enginePath, "#!/bin/sh\nprintf '%s' \"${DISPLAY+set}\" > \"$BP_TEST_DISPLAY_MARKER\"\nprintf '{\"ws_host\":\"127.0.0.1\"' > \"$BP_PROFILE_DIR/WebDriverBiDiServer.json\"\nsleep 0.2\nprintf '{\"ws_host\":\"127.0.0.1\",\"ws_port\":%s}\\n' \"$BP_TEST_BIDI_PORT\" > \"$BP_PROFILE_DIR/WebDriverBiDiServer.json\"\ntrap 'exit 0' INT TERM\nwhile :; do sleep 0.02; done\n")
+	controlSocket := filepath.Join(root, "display", noderuntime.ControlSocketName)
+	config := workerConfig{
+		EnginePath: enginePath, DisplayDriver: "headless", DisplaySocket: filepath.Join(root, "display", "view.sock"),
+		AutomationSocket: filepath.Join(root, "display", "automation.sock"),
+		ProfileDir:       profileDir, EngineRoot: root, ControlProtocol: "bidi",
+		ControlEndpointFile: "WebDriverBiDiServer.json",
+	}
+	signals := make(chan os.Signal, 1)
+	done := make(chan error, 1)
+	go func() { done <- runWorker(config, signals) }()
+	waitFile(t, controlSocket)
+	marker, err := os.ReadFile(os.Getenv("BP_TEST_DISPLAY_MARKER"))
+	if err != nil || string(marker) != "" {
+		t.Fatalf("headless browser DISPLAY marker = %q, %v", marker, err)
+	}
+	info, err := os.Stat(controlSocket)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("BiDi control socket mode = %v, %v", info, err)
+	}
+	connection, err := net.Dial("unix", controlSocket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	if err := connection.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	message := []byte("bidi-partial-write-round-trip")
+	if _, err := connection.Write(message); err != nil {
+		t.Fatal(err)
+	}
+	response := make([]byte, len(message))
+	if _, err := io.ReadFull(connection, response); err != nil || string(response) != string(message) {
+		t.Fatalf("BiDi control bridge response = %q, %v", response, err)
+	}
+	signals <- os.Interrupt
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("headless BiDi worker did not stop after the signal")
+	}
+	if _, err := os.Stat(controlSocket); !os.IsNotExist(err) {
+		t.Fatalf("BiDi control socket remains after worker shutdown: %v", err)
+	}
+	if _, err := os.Stat(config.AutomationSocket); !os.IsNotExist(err) {
+		t.Fatalf("headless BiDi worker started the automation server: %v", err)
 	}
 }
 

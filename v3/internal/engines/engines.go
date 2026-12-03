@@ -86,16 +86,17 @@ type camoufoxMaskConfig struct {
 }
 
 type camoufoxPrefs struct {
-	ProxyType         int    `json:"network.proxy.type"`
-	ProxySOCKS        string `json:"network.proxy.socks"`
-	ProxySOCKSPort    int    `json:"network.proxy.socks_port"`
-	ProxySOCKSVer     int    `json:"network.proxy.socks_version"`
-	ProxyRemoteDNS    bool   `json:"network.proxy.socks_remote_dns"`
-	TRRMode           int    `json:"network.trr.mode"`
-	LocaleRequested   string `json:"intl.locale.requested"`
-	UseOSLocales      bool   `json:"intl.regional_prefs.use_os_locales"`
-	SystemDarkTheme   int    `json:"ui.systemUsesDarkTheme"`
-	DiskCacheCapacity int    `json:"browser.cache.disk.capacity,omitempty"`
+	ProxyType             int    `json:"network.proxy.type"`
+	ProxySOCKS            string `json:"network.proxy.socks"`
+	ProxySOCKSPort        int    `json:"network.proxy.socks_port"`
+	ProxySOCKSVer         int    `json:"network.proxy.socks_version"`
+	ProxyRemoteDNS        bool   `json:"network.proxy.socks_remote_dns"`
+	TRRMode               int    `json:"network.trr.mode"`
+	LocaleRequested       string `json:"intl.locale.requested"`
+	UseOSLocales          bool   `json:"intl.regional_prefs.use_os_locales"`
+	SystemDarkTheme       int    `json:"ui.systemUsesDarkTheme"`
+	DiskCacheCapacity     int    `json:"browser.cache.disk.capacity,omitempty"`
+	RemoteActiveProtocols int    `json:"remote.active-protocols,omitempty"`
 }
 
 type camoufoxFrozenOverrides struct {
@@ -204,11 +205,8 @@ func (ChromixPlugin) BuildLaunchSpec(input LaunchInput) (LaunchSpec, error) {
 func (CamoufoxPlugin) Name() string { return "camoufox" }
 
 func (CamoufoxPlugin) BuildLaunchSpec(input LaunchInput) (LaunchSpec, error) {
-	if input.Headless {
-		return LaunchSpec{}, errors.New("camoufox does not support headless launch")
-	}
-	if input.ControlProtocol != "" {
-		return LaunchSpec{}, errors.New("camoufox does not support control protocols")
+	if input.ControlProtocol != "" && input.ControlProtocol != "bidi" {
+		return LaunchSpec{}, fmt.Errorf("unsupported control protocol %q", input.ControlProtocol)
 	}
 	if input.UserDataDir == "" {
 		return LaunchSpec{}, errors.New("camoufox requires a user data directory")
@@ -299,6 +297,9 @@ func (CamoufoxPlugin) BuildLaunchSpec(input LaunchInput) (LaunchSpec, error) {
 	if input.CacheLimitMiB > 0 {
 		prefs.DiskCacheCapacity = input.CacheLimitMiB * 1024
 	}
+	if input.ControlProtocol == "bidi" {
+		prefs.RemoteActiveProtocols = 1
+	}
 	prefsJSON, err := json.Marshal(prefs)
 	if err != nil {
 		return LaunchSpec{}, err
@@ -307,6 +308,14 @@ func (CamoufoxPlugin) BuildLaunchSpec(input LaunchInput) (LaunchSpec, error) {
 	setChunkedEnv(env, "CAMOU_CONFIG", configJSON)
 	setChunkedEnv(env, "CAMOU_PREFS", prefsJSON)
 	args := []string{"--no-remote", "--profile", input.UserDataDir}
+	if input.Headless {
+		args = append([]string{"--headless"}, args...)
+	}
+	controlEndpointFile := ""
+	if input.ControlProtocol == "bidi" {
+		args = append(args, "--remote-debugging-port=0")
+		controlEndpointFile = "WebDriverBiDiServer.json"
+	}
 	if input.StartURL != "" {
 		if !validStartURL(input.StartURL) {
 			return LaunchSpec{}, errors.New("invalid start URL")
@@ -314,10 +323,12 @@ func (CamoufoxPlugin) BuildLaunchSpec(input LaunchInput) (LaunchSpec, error) {
 		args = append(args, input.StartURL)
 	}
 	return LaunchSpec{
-		ExecutableRel: "camoufox/camoufox",
-		Args:          args,
-		Env:           env,
-		GracefulStop:  GracefulStopProcessSignal,
+		ExecutableRel:       "camoufox/camoufox",
+		Args:                args,
+		Env:                 env,
+		GracefulStop:        GracefulStopProcessSignal,
+		ControlProtocol:     input.ControlProtocol,
+		ControlEndpointFile: controlEndpointFile,
 	}, nil
 }
 

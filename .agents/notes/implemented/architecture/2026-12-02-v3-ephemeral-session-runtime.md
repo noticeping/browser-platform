@@ -16,9 +16,9 @@ Status: implemented
 系统按「浏览器内核 × 控制协议 × 显示驱动 × 代理/指纹 × 执行形态」五轴解耦实现临时自动化会话，对外接口与协议保持演进中性，内部实现严格保持扁平单路径：
 
 1. **内核与控制通道（`v3/internal/engines` + `v3/internal/noderuntime` + `v3/cmd/bp-worker`）**：
-   - `Chromix` 通过 `LaunchInput.Headless` 支持 `--headless=new --disable-gpu`，通过 `LaunchInput.ControlProtocol="cdp"` 启用 `--remote-debugging-port=0 --remote-debugging-address=127.0.0.1` 并生成 `DevToolsActivePort`；`Camoufox` 在当前版本显式拒绝 `Headless` 与 `ControlProtocol="cdp"`。
-   - `ParseDevToolsActivePort` 严格校验回环端口范围与 `/devtools/browser/<guid>` 路径前缀以防 SSRF。
-   - Docker Tier 1 下 `bp-worker` 经 `BP_CONTROL_SOCKET=/run/bp-display/control.sock` 建立 `0600` 私有 Unix Socket，将流双向桥接至容器内回环 CDP 端口，宿主机零暴露调试 TCP 端口；`bp-node` 仅在宿主机内直连该 Socket（原生模式直连 `127.0.0.1:<port>`）。
+   - `ChromixPlugin` 与 `CamoufoxPlugin` 通过可选 `AutomationPlugin.ControlProtocols()` 声明 `cdp` / `bidi`，`DefaultAutomationPlugins()` 是引擎与协议解析的唯一事实源。`Chromix` 仍以 `--headless=new --disable-gpu` 启动无头模式，并在 CDP 模式生成 `DevToolsActivePort`；`Camoufox` 在无头模式添加 `--headless`，BiDi 模式写入 `remote.active-protocols: 1`、添加 `--remote-debugging-port=0` 并生成 `WebDriverBiDiServer.json`。持久化 Camoufox 的默认参数与环境不包含这些临时自动化设置。
+   - `ParseDevToolsActivePort` 严格校验 CDP 回环端口范围与 `/devtools/browser/<guid>` 路径前缀；`ParseWebDriverBiDiServer` 严格校验 JSON、端口范围，并将主机限定为 `127.0.0.1` 或 `localhost`。控制端点统一通过固定回环 IP 拨号，`localhost` 在 IPv4 失败时直拨 IPv6 回环，升级请求重写路径与 Host 并清除 Origin、凭据和转发头。
+   - Docker Tier 1 下 `bp-worker` 按声明协议解析端点，在 `BP_CONTROL_SOCKET=/run/bp-display/control.sock` 建立 `0600` 私有 Unix Socket，将流双向桥接至容器内回环端口，宿主机零暴露调试 TCP 端口。端点文件缺失或处于半写状态时按 `25ms` 轮询，最长等待 `15s`。Native 与 Docker worker 的 `headless` 浏览器进程均不继承宿主机 `DISPLAY`；`bp-node` 仅在宿主机内直连该 Socket（原生模式直连 `127.0.0.1:<port>`）。
 2. **先杀后删的跨形态隔离与崩溃回收（`noderuntime/{proc_*,native,docker,sessions}.go`）**：
    - 原生模式为临时浏览器与显示进程各自建立 Unix 进程组，原子写入 `runtime/proc.json`（PGID/PID/创建时间），清理与节点启动扫残均执行「先杀进程组（`SIGTERM` → 等待 → `SIGKILL`），再删目录」；非 Unix 平台保持空操作。
    - Docker Tier 1 临时 `worker` / `relay` 容器仅打 `io.bp.v3.ephemeral_session` 标签且绝不携带持久浏览器 `io.bp.v3.browser_id` 标签，`Reattach` 自动跳过；`CleanupEphemeral` 按标签收敛容器并按会话 ID 去重删除内部隔离网络。
@@ -31,7 +31,7 @@ Status: implemented
 
 ## Alternatives considered
 
-- **提前抽象内部协议适配器注册表（`ProtocolAdapter` Registry）**：可以在新增 `bidi` 或其他协议时通过注册表动态分发，降低单点分支数；但当前仅落地 `cdp` 单一协议，提前引入多态注册表与工厂只会增加空壳抽象和阅读跳转成本。我们保留对外 Wire 契约（`/api/v1/sessions`、`protocol` 字段、`ws_url`、`control.sock`、`LaunchInput.ControlProtocol`）的协议中性，待第二个真实协议接入时再抽取内部抽象。
+- **为控制协议再建动态适配器注册表**：注册表可以在继续增加协议时动态分派，并把每种端点解析器封装在独立适配器中；当前引擎能力只有两个静态插件，`AutomationPlugin` 列表已能提供唯一的引擎/协议解析来源，而 L2 的 CDP 与 BiDi 文件格式只需直接分派。再建注册表会增加工厂与间接层，因此保留简单接口和显式协议分支。
 - **直接复用持久化浏览器实例并开放 CDP 开关**：实现路径更短，无需新增 `SessionManager`；但会导致脚本操作与长期养号 Cookie/本地胶囊封存/人机协同状态互相污染，且难以实现毫秒级即用即毁与 `headless` 零显示进程运行。
 - **将临时会话持久化写入 `center.db` / `node.db`**：便于中心重启后继续允许原客户端重新取回 `connect_secret`；但临时会话本质上是短命易失资源，落库会带来中心重启孤儿记录清洗复杂性并污染中心灾备快照。改由节点心跳上报摘要重建观测与强杀索引，既保证可运维又保持数据库零膨胀。
 - **直接暴露浏览器调试 TCP 端口给外部客户端**：可省去中心/节点双段 WebSocket 代理与 Docker `control.sock` 桥接；但会破坏集群「边缘节点零公网端口、统一经反向 mTLS 收敛」的安全拓扑，且增加端口冲突与未授权访问风险。
@@ -44,7 +44,7 @@ Status: implemented
   - 控制台只在存在活跃临时会话时展示 `/` 顶部状态条，空闲零噪音。
 - **代价与边界**：
   - 中心重启后心跳重建的 `恢复追踪` 会话不再持有原内存 `connect_secret`，仅支持管理员观测、裸看屏与强杀（已断连的外部脚本需重新建会话）。
-  - Unix 进程组强杀依赖类 Unix 平台，Windows 仅依赖普通进程终止；`Camoufox` 暂未支持临时 `headless` / `cdp` 会话（需待 BiDi 演进）。
+  - Unix 进程组强杀依赖类 Unix 平台，Windows 仅依赖普通进程终止；Camoufox 的 BiDi 能力已接入 L1/L2 与 Docker worker，临时会话运行时、节点代理与中心调度仍由后续切片接通。
   - 所有临时会话控制流经中心反向 mTLS 隧道转发，高并发吞吐受中心与节点间带宽及节点 `max_ephemeral_sessions` 配额约束。
 - **验证证据**：
   - 三端静态门禁：`GOOS=linux/darwin/windows go vet ./...` 与 `./scripts/ci-check.sh` 全部通过。

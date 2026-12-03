@@ -125,6 +125,9 @@ func (b *NativeBackend) Start(ctx context.Context, spec BackendStartSpec) (Insta
 	}
 	enginePath := filepath.Join(engineRoot, filepath.Clean(spec.Launch.ExecutableRel))
 	launchEnv := mergeEnv(processEnv(), spec.Display.Env, spec.Launch.Env)
+	if spec.DisplayDriver == "headless" {
+		delete(launchEnv, "DISPLAY")
+	}
 	displayEnv := make(map[string]string)
 	var displayCommand *exec.Cmd
 	var displayWait chan error

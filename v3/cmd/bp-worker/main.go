@@ -12,7 +12,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -76,11 +75,11 @@ func parseWorkerConfig(arguments []string, lookup func(string) string) (workerCo
 		DisplayDriver: lookup("BP_DISPLAY_DRIVER"), ControlProtocol: lookup("BP_CONTROL_PROTOCOL"),
 		ControlEndpointFile: lookup("BP_CONTROL_ENDPOINT_FILE"), ControlSocket: controlSocket,
 	}
-	if config.ControlProtocol != "" && config.ControlProtocol != "cdp" {
+	if config.ControlProtocol != "" && !noderuntime.IsSupportedControlProtocol(config.ControlProtocol) {
 		return workerConfig{}, fmt.Errorf("unsupported control protocol %q", config.ControlProtocol)
 	}
-	if config.ControlProtocol == "cdp" && config.ControlEndpointFile == "" {
-		return workerConfig{}, errors.New("BP_CONTROL_ENDPOINT_FILE is required for CDP control")
+	if config.ControlProtocol != "" && config.ControlEndpointFile == "" {
+		return workerConfig{}, errors.New("BP_CONTROL_ENDPOINT_FILE is required for control protocol")
 	}
 	if config.DisplayDriver != "headless" && config.DisplayLaunch == "" {
 		return workerConfig{}, errors.New("BP_DISPLAY_LAUNCHER is required")
@@ -110,7 +109,12 @@ func runWorker(config workerConfig, signals <-chan os.Signal) error {
 		return err
 	}
 	workerEnv := processEnvironment()
-	workerEnv["DISPLAY"] = config.Display
+	if config.DisplayDriver == "headless" {
+		delete(workerEnv, "DISPLAY")
+	}
+	if config.DisplayDriver != "headless" {
+		workerEnv["DISPLAY"] = config.Display
+	}
 	workerEnv["DISPLAY_SOCKET"] = config.DisplaySocket
 	workerEnv["BP_AUTOMATION_SOCKET"] = config.AutomationSocket
 	workerEnv["SELKIES_VIEW_SOCKET"] = config.DisplaySocket
@@ -169,10 +173,10 @@ func runWorker(config workerConfig, signals <-chan os.Signal) error {
 	}
 	var bridgeResults chan bridgeResult
 	var bridgeDone func()
-	if config.ControlProtocol == "cdp" {
+	if config.ControlProtocol != "" {
 		bridgeResults = make(chan bridgeResult, 1)
 		go func() {
-			stop, err := startControlBridge(bridgeContext, config.ProfileDir, config.ControlEndpointFile, config.ControlSocket)
+			stop, err := startControlBridge(bridgeContext, config.ControlProtocol, config.ProfileDir, config.ControlEndpointFile, config.ControlSocket)
 			bridgeResults <- bridgeResult{stop: stop, err: err}
 		}()
 	}
@@ -227,26 +231,34 @@ func runWorker(config workerConfig, signals <-chan os.Signal) error {
 	}
 }
 
-func startControlBridge(ctx context.Context, profileDir, endpointFile, socketPath string) (func(), error) {
+func startControlBridge(ctx context.Context, protocol, profileDir, endpointFile, socketPath string) (func(), error) {
 	activePortPath := filepath.Join(profileDir, endpointFile)
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
+	deadline := time.NewTimer(15 * time.Second)
+	defer deadline.Stop()
 	var endpoint noderuntime.ControlEndpoint
+	var lastErr error
 	for {
 		data, err := os.ReadFile(activePortPath)
-		if err == nil {
-			endpoint, err = noderuntime.ParseDevToolsActivePort(data)
-			if err != nil {
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
 				return nil, err
 			}
-			break
+			lastErr = err
 		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return nil, err
+		if err == nil {
+			endpoint, err = noderuntime.ParseControlEndpoint(protocol, data)
+			if err == nil {
+				break
+			}
+			lastErr = err
 		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		case <-deadline.C:
+			return nil, lastErr
 		case <-ticker.C:
 		}
 	}
@@ -294,15 +306,14 @@ func startControlBridge(ctx context.Context, profileDir, endpointFile, socketPat
 	}, nil
 }
 
-func bridgeControlConnection(ctx context.Context, client net.Conn, endpoint noderuntime.ControlEndpoint) {
+func bridgeControlConnection(dialCtx context.Context, client net.Conn, endpoint noderuntime.ControlEndpoint) {
 	defer client.Close()
-	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(endpoint.Port))
-	server, err := net.Dial("tcp", address)
+	server, err := endpoint.DialLoopback(dialCtx)
 	if err != nil {
 		return
 	}
 	defer server.Close()
-	stopOnCancel := context.AfterFunc(ctx, func() {
+	stopOnCancel := context.AfterFunc(dialCtx, func() {
 		client.Close()
 		server.Close()
 	})

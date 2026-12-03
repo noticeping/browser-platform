@@ -188,19 +188,99 @@ func TestCamoufoxLaunchSpec(t *testing.T) {
 	}
 }
 
-func TestCamoufoxRejectsHeadlessAndControlProtocol(t *testing.T) {
+func TestCamoufoxHeadlessAndBiDiLaunchSpecs(t *testing.T) {
 	input := LaunchInput{
 		Region: fptemplates.BuiltinRegions()[0], Display: fptemplates.BuiltinDisplays()[1],
 		ProxyAddr: "127.0.0.1:1080", UserDataDir: "/tmp/profile",
 	}
+	defaultSpec, err := (CamoufoxPlugin{}).BuildLaunchSpec(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(defaultSpec.Args, []string{"--no-remote", "--profile", "/tmp/profile"}) {
+		t.Fatalf("persistent Camoufox args changed: %v", defaultSpec.Args)
+	}
+	if defaultSpec.Env["CAMOU_PREFS_1"] != `{"network.proxy.type":1,"network.proxy.socks":"127.0.0.1","network.proxy.socks_port":1080,"network.proxy.socks_version":5,"network.proxy.socks_remote_dns":true,"network.trr.mode":5,"intl.locale.requested":"en-US","intl.regional_prefs.use_os_locales":true,"ui.systemUsesDarkTheme":0}` {
+		t.Fatalf("persistent Camoufox preferences changed: %s", defaultSpec.Env["CAMOU_PREFS_1"])
+	}
+	if defaultSpec.ControlProtocol != "" || defaultSpec.ControlEndpointFile != "" {
+		t.Fatalf("persistent Camoufox control endpoint changed: %+v", defaultSpec)
+	}
+
 	input.Headless = true
-	if _, err := (CamoufoxPlugin{}).BuildLaunchSpec(input); err == nil {
-		t.Fatal("Camoufox accepted headless launch")
+	headlessSpec, err := (CamoufoxPlugin{}).BuildLaunchSpec(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(headlessSpec.Args, append([]string{"--headless"}, defaultSpec.Args...)) ||
+		!reflect.DeepEqual(headlessSpec.Env, defaultSpec.Env) || headlessSpec.GracefulStop != GracefulStopProcessSignal {
+		t.Fatalf("headless Camoufox launch changed persistent settings: %+v", headlessSpec)
 	}
 	input.Headless = false
-	input.ControlProtocol = "cdp"
-	if _, err := (CamoufoxPlugin{}).BuildLaunchSpec(input); err == nil {
-		t.Fatal("Camoufox accepted a control protocol")
+	input.ControlProtocol = "bidi"
+	bidiSpec, err := (CamoufoxPlugin{}).BuildLaunchSpec(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bidiSpec.ControlProtocol != "bidi" || bidiSpec.ControlEndpointFile != "WebDriverBiDiServer.json" ||
+		!contains(bidiSpec.Args, "--remote-debugging-port=0") ||
+		!reflect.DeepEqual(bidiSpec.Args[:3], []string{"--no-remote", "--profile", "/tmp/profile"}) {
+		t.Fatalf("BiDi Camoufox launch spec = %+v", bidiSpec)
+	}
+	var bidiPrefs camoufoxPrefs
+	if err := json.Unmarshal([]byte(bidiSpec.Env["CAMOU_PREFS_1"]), &bidiPrefs); err != nil {
+		t.Fatal(err)
+	}
+	if bidiPrefs.RemoteActiveProtocols != 1 {
+		t.Fatalf("BiDi remote.active-protocols = %d", bidiPrefs.RemoteActiveProtocols)
+	}
+	for _, protocol := range []string{"cdp", "unknown"} {
+		input.ControlProtocol = protocol
+		if _, err := (CamoufoxPlugin{}).BuildLaunchSpec(input); err == nil || !strings.Contains(err.Error(), `unsupported control protocol "`+protocol+`"`) {
+			t.Fatalf("Camoufox control protocol %q result = %v", protocol, err)
+		}
+	}
+}
+
+func TestAutomationTargetResolution(t *testing.T) {
+	if plugins := DefaultAutomationPlugins(); len(plugins) != 2 || plugins[0].Name() != "chromix" || plugins[1].Name() != "camoufox" {
+		t.Fatalf("default automation plugins = %#v", plugins)
+	}
+	for _, test := range []struct {
+		engine   string
+		protocol string
+		want     string
+	}{
+		{engine: "", protocol: "", want: "chromix/cdp"},
+		{engine: "chromix", protocol: "", want: "chromix/cdp"},
+		{engine: "camoufox", protocol: "", want: "camoufox/bidi"},
+		{engine: "", protocol: "cdp", want: "chromix/cdp"},
+		{engine: "", protocol: "bidi", want: "camoufox/bidi"},
+		{engine: "chromix", protocol: "cdp", want: "chromix/cdp"},
+		{engine: "camoufox", protocol: "bidi", want: "camoufox/bidi"},
+	} {
+		engine, protocol, err := ResolveAutomationTarget(test.engine, test.protocol)
+		if err != nil || engine+"/"+protocol != test.want {
+			t.Errorf("ResolveAutomationTarget(%q, %q) = %q/%q, %v, want %q", test.engine, test.protocol, engine, protocol, err, test.want)
+		}
+	}
+	for _, test := range []struct {
+		engine   string
+		protocol string
+	}{
+		{engine: "camoufox", protocol: "cdp"},
+		{engine: "chromix", protocol: "bidi"},
+		{engine: "unknown"},
+		{protocol: "unknown"},
+	} {
+		if _, _, err := ResolveAutomationTarget(test.engine, test.protocol); err == nil {
+			t.Errorf("ResolveAutomationTarget(%q, %q) accepted an invalid target", test.engine, test.protocol)
+		}
+	}
+	for protocol, want := range map[string]bool{"cdp": true, "bidi": true, "": false, "unknown": false} {
+		if got := IsSupportedControlProtocol(protocol); got != want {
+			t.Errorf("IsSupportedControlProtocol(%q) = %t, want %t", protocol, got, want)
+		}
 	}
 }
 

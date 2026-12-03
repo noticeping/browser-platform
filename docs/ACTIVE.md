@@ -1,14 +1,17 @@
-# 当前活跃任务：待命（无进行中需求）
+# 当前活跃任务：Camoufox + WebDriver BiDi 临时会话与四层解耦重构（v3 终稿）
 
-- **目标与分支**：暂无进行中需求（当前基线位于 `main`，五轴正交解耦的临时自动化会话 `/api/v1/sessions`、三态正交令牌 `scope_mode="none"` 与 `/mcp` 403 隔离、`/settings` 协议总开关、下游 CDP `Browser.close` 满配额零等待重建、默认 `30m` + `now+2h` 滑动续期 + `24h` 硬顶时限及真实 `Chromix 157 + puppeteer-core` 端到端实测均已落地通过）。
-- **环境安全边界**：所有新任务单测与隔离实测继续使用独立临时目录与回环端口，未经用户明确指令不触碰 `/srv/browser-platform*` 生产目录，保留 `agent-development-workflow-templates/` 原样不动，公开记录零凭据。
+- **目标与分支**：在 `main` 上按确认定稿的 v3 方案实施四层正交分层（L1 引擎能力单一事实源 → L2 协议端点解析/双栈回环拨号/升级改写 → L3 协议无关运行时与 `bp-worker` → L4 中心网关与 `EngineProtocols` 调度），接入 `Camoufox 159 + WebDriver BiDi`（`headless` + `xvnc`，Native + Docker Tier 1），移除旧版 `protocols` 扁平回退与冗余 `cdp_ws_url` 字段。
+- **环境安全边界**：全部单测、真实双内核 E2E 与真实 Docker daemon Tier 1 BiDi 实测仅使用独立临时目录与随机回环端口，绝不触碰 `/srv/browser-platform*` 生产实例，保留 `agent-development-workflow-templates/` 原样不动，公开记录零凭据。
 
 ## 切片进度表
 
 | 切片 | 范围 | 负责人 | 状态 | 验证命令 |
 | :--- | :--- | :--- | :--- | :--- |
-| — | 待确认新需求 | — | `IDLE` | `./scripts/ci-check.sh` |
+| S1 | L1 + L2：`engines/{automation,engines,engines_test}.go`、`noderuntime/{control_endpoint,control_endpoint_test,native}.go`、`cmd/bp-worker/{main,main_test}.go` | Codex + Leader 审查 | `READY_FOR_REVIEW` | 三端 `go vet ./...` + `CGO_ENABLED=0 go test -count=1 ./internal/engines ./internal/noderuntime ./cmd/bp-worker` |
+| S2 | L3 + L4：`noderuntime/sessions{,_test}.go`、`nodeweb/{sessions,sessions_test}.go`、`center/sessions{,_test}.go` | Codex + Leader 审查 | `PENDING` | 三端 `go vet` + `go test -count=1 ./internal/noderuntime ./internal/nodeweb ./internal/center` |
+| S3 | UI 文案对齐 + 真实 Chromix(`cdp`)+Camoufox(`bidi`) 双内核四组合 E2E + 真实 Docker Tier 1 BiDi 实测 + 文档/笔记更新 + 全量 CI | Leader | `PENDING` | 双内核 E2E + Docker BiDi 实测 + `./scripts/ci-check.sh && npm run verify-notes` |
 
 ## 当前检查点与资源处置
 
-- 无未收口任务，无临时测试容器、临时 QA 镜像、临时浏览器实例或构建缓存残留。
+- S1 实现完成，三端 `go vet ./...` 与指定三包单测通过；`gofmt -l`、新增 Go 代码 `else` / `any` 检查与 `git diff --check` 通过。
+- 验证期间使用的临时 `GOPATH`、`GOMODCACHE`、`GOCACHE` 已清理，未创建测试容器或改动生产实例；完成 Leader 审查后收尾 S1。
