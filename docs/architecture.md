@@ -39,8 +39,8 @@
 
 1. **节点主动反向 `mTLS` 连接池（免节点公网端口与域名）**：
    - 已入网节点向中心 `POST /api/v3/nodes/<id>/tunnel` 维持待命 `TLS 1.3` 双向认证连接（空闲 `20s` 单字节 `0x00` 保活，中心发送 `0x01` 即刻认领并触发节点补齐待命连接）；
-   - 认领后的连接交由节点内部仅限隧道访问的 `/_center/*` `http.Server` 处理，原生承载 HTTP/1.1 Keep-Alive 远控指令（新建、启停、在线单写改配、`POST /_center/direct-origin` 直连域名热同步、删除、搬家封存与目标解包）、全局 `/mcp` 转发（`/_center/mcp` 仅验内部 `tunnelToken`）、临时自动化会话控制与 CDP WebSocket 转发（`/_center/sessions/*`）及默认中心转发看屏 WebSocket 流；心跳响应同步携带 `direct_origin` 以确保离线节点重连自动收敛。
-   - **临时自动化会话零落库与五轴解耦模型**：面向外部高并发脚本（`puppeteer-core` / Playwright）的临时会话严格解耦为「内核 × 控制协议 × 显示驱动 × 代理/指纹 × 执行形态」五轴，不写入 `center.db` / `node.db` 且与持久 `.bpbundle` 资产物理目录完全隔离（节点侧仅存 `<dir>/ephemeral/<sid>/`，退出或重启采用先杀 Unix 进程组 / 独立标签容器再删目录策略）。节点按心跳上报 `automation_capabilities` 与活跃会话摘要，中心重启后自动重建只读观测与强杀索引；节点 `max_ephemeral_sessions` 默认 `0`，需管理员在 `/nodes` 显式开启配额后才参与调度。
+   - 认领后的连接交由节点内部仅限隧道访问的 `/_center/*` `http.Server` 处理，原生承载 HTTP/1.1 Keep-Alive 远控指令（新建、启停、在线单写改配、`POST /_center/direct-origin` 直连域名热同步、删除、搬家封存与目标解包）、全局 `/mcp` 转发（`/_center/mcp` 仅验内部 `tunnelToken`）、临时自动化会话控制与控制面 WebSocket（CDP / WebDriver BiDi）转发（`/_center/sessions/*`）及默认中心转发看屏 WebSocket 流；心跳响应同步携带 `direct_origin` 以确保离线节点重连自动收敛。
+   - **临时自动化会话零落库、五轴解耦与四层分层模型**：面向外部高并发脚本（`puppeteer-core` / Playwright）的临时会话严格解耦为「内核 × 控制协议 × 显示驱动 × 代理/指纹 × 执行形态」五轴，并按四层清晰分层（`L1` 引擎能力接口 `AutomationPlugin.ControlProtocols()` 与唯一目标解析源 → `L2` 协议端点解析/零 DNS 双栈回环拨号/升级改写 → `L3` 协议无关 `SessionManager` 与 `bp-worker` 桥接 → `L4` 中心网关与 `engine_protocols` 调度），支持 `Chromix + cdp` 与 `Camoufox + bidi`（`headless` + `xvnc`，Native + Docker Tier 1），不写入 `center.db` / `node.db` 且与持久 `.bpbundle` 资产物理目录完全隔离（节点侧仅存 `<dir>/ephemeral/<sid>/`，退出或重启采用先杀 Unix 进程组 / 独立标签容器再删目录策略）。节点按心跳上报 `automation_capabilities`（`engine_protocols`、`display_modes` 与活跃会话摘要），中心重启后自动重建只读观测与强杀索引；节点 `max_ephemeral_sessions` 默认 `0`，需管理员在 `/nodes` 显式开启配额后才参与调度。
 2. **零竞态秒停封存（消除 Stop→立即 Start 读写冲突）**：
    - 浏览器优雅退出且进程/锁归零瞬间，在 `node.db` 原子预留 `next_state_seq = state_seq + 1` 并进入短暂 `sealing_local`（仅本地 SSD 流式写不可变密文包 `capsules/seq-N.bpbundle`）；
    - 本地密文 `fsync` 落盘并写入 Outbox 后（`ephemeral_cache` 档在此刻清净 `profile/`），状态立即转为 `stopped` 可再次秒开；中心与 S3 上传由后台协程从只读 `capsules/` 密文包异步完成。

@@ -1094,7 +1094,7 @@ func TestAutomationSessionUIAndControls(t *testing.T) {
 				Label: "watch-job", CreatedAt: now - 30, ExpiresAt: now + 1500, ActiveClients: 1, HasView: true,
 			},
 			{
-				SessionID: "sess-headless-2", Engine: "chromix", Protocol: "cdp", DisplayMode: "headless",
+				SessionID: "sess-headless-2", Engine: "camoufox", Protocol: "bidi", DisplayMode: "headless",
 				CreatedAt: now - 10, ExpiresAt: now + 4500, ActiveClients: 0, HasView: false,
 			},
 		},
@@ -1106,6 +1106,7 @@ func TestAutomationSessionUIAndControls(t *testing.T) {
 		"watch-job",
 		"sess-xvnc-1",
 		"sess-headless-2",
+		"camoufox · bidi",
 		"/sessions/sess-xvnc-1/view/",
 		"/sessions/sess-xvnc-1/stop",
 		"/sessions/sess-headless-2/stop",
@@ -1166,7 +1167,7 @@ func TestAutomationSessionUIAndControls(t *testing.T) {
 		t.Fatalf("POST /tokens status = %d", resp.StatusCode)
 	}
 	tokensAfterCreate := getHTML("/tokens")
-	if !strings.Contains(tokensAfterCreate, "临时 CDP 会话") {
+	if !strings.Contains(tokensAfterCreate, `<span class="badge info">临时自动化会话</span>`) {
 		t.Fatalf("/tokens missing automation session badge after create")
 	}
 	records, err := test.server.store.ListMCPTokensRich()
@@ -1187,7 +1188,7 @@ func TestAutomationSessionUIAndControls(t *testing.T) {
 		t.Fatalf("POST /tokens/.../edit status = %d", resp.StatusCode)
 	}
 	tokensAfterEdit := getHTML("/tokens")
-	if strings.Contains(tokensAfterEdit, "临时 CDP 会话") {
+	if strings.Contains(tokensAfterEdit, `<span class="badge info">临时自动化会话</span>`) {
 		t.Fatalf("/tokens still renders automation badge after disabling permission")
 	}
 	if !strings.Contains(tokensAfterEdit, `value="none"`) || !strings.Contains(tokensAfterEdit, `data-scope-panel="none"`) {
@@ -1214,6 +1215,7 @@ func TestAutomationSessionUIAndControls(t *testing.T) {
 	settingsHTML := getHTML("/settings?tab=policies")
 	for _, want := range []string{
 		`action="/settings/automation-sessions"`,
+		"CDP / BiDi",
 		"停用协议并强杀活跃会话",
 		"当前活跃 2",
 	} {

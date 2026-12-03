@@ -2733,7 +2733,7 @@
             {{if or .AllowCredentialFill .AllowAutomationSessions}}
             <div class="inline-chips" style="margin-top:4px">
               {{if .AllowCredentialFill}}<span class="badge warning">允许 AI 填密</span>{{end}}
-              {{if .AllowAutomationSessions}}<span class="badge info">临时 CDP 会话</span>{{end}}
+              {{if .AllowAutomationSessions}}<span class="badge info">临时自动化会话</span>{{end}}
             </div>
             {{end}}
           </td>
@@ -4125,7 +4125,7 @@
 
   <div class="panel-heading" style="border-top:1px solid var(--border-subtle)">
     <div>
-      <h2>临时自动化会话协议（<code>/api/v1/sessions</code> · CDP）总开关</h2>
+      <h2>临时自动化会话协议（<code>/api/v1/sessions</code> · CDP / BiDi）总开关</h2>
       <p>全局一键启停外部脚本临时会话入口；停用时同步强杀全集群全部活跃临时会话并返回 <code>503 protocol_disabled</code>，同时保留各节点配额配置以便随时恢复。</p>
     </div>
     <div class="inline-chips">

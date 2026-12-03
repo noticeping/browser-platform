@@ -40,16 +40,16 @@
 
 ## 四、临时自动化会话 API（`/api/v1/sessions`，Browserbase 风格并发隔离）
 
-面向外部高并发自动化脚本（`puppeteer-core` / Playwright）提供与持久化养号资产彻底解耦的按需浏览器会话池（当前支持 `Chromix + cdp`，对外接口保持协议中性）：
+面向外部高并发自动化脚本（`puppeteer-core` / Playwright）提供与持久化养号资产彻底解耦的按需浏览器会话池（支持 `Chromix + cdp` 与 `Camoufox + bidi`，对外接口保持协议中性）：
 
 1. **鉴权、协议总开关与安全边界**：
    - 仅接受在 `/tokens` 显式开启 `allow_automation_sessions` 的手动 `bpai1.*` Bearer 令牌，**显式拒绝 `bpoa1.*` OAuth 令牌（`403 forbidden`）**；按令牌隔离会话所有权。将令牌作用域设为 `none`（不授权受管浏览器）时，访问 `/mcp` 一律硬拒 `403` 且强制禁用填密权限，实现外部脚本与持久化养号浏览器 100% 权限硬隔离（亦支持 `all`/`single`/`browsers`/`tags` + `allow_automation_sessions` 同时操作两者）。
    - 吊销、删除令牌或关闭其 `allow_automation_sessions` 开关时，中心立即掐断该令牌名下全部活跃 WebSocket 连接并通知节点销毁对应会话；在 `/settings?tab=policies` 点击「停用协议并强杀活跃会话」可全局关闭 `/api/v1/sessions`（返回 `503 protocol_disabled`）并立即强杀全集群活跃临时会话，同时保留各节点配额以便一键恢复。
    - 全部 API 错误返回结构化 JSON `{"code","message"}`（`unauthorized` / `forbidden` / `invalid_request` / `session_not_found` / `no_eligible_node` / `engine_not_installed` / `quota_exceeded` / `protocol_disabled` / `node_unavailable`）。
 2. **协议中性会话生命周期接口**：
-   - `POST /api/v1/sessions`：按需指定或自动调度节点（仅从在线、已安装对应引擎、`max_ephemeral_sessions > 0` 且配额未满的节点中选择活跃数最少、剩余内存最高者；支持 `display_mode`: `xvnc` / `headless`、指纹 `os_persona`/`region_id`/`display_id`、全局代理 `global_proxy_id` + Resin `proxy_account` 或自定义 `proxy_url`、初始 `ttl_seconds` 默认 `1800` 范围 `60..7200` 与 `disconnect_grace_seconds` 默认 `60`），返回 `session_id`、`ws_url`（含 `cdp_ws_url` 兼容字段）及仅在 `xvnc` 模式返回的 `view_url`（`headless` 省略 `view_url`）。
+   - `POST /api/v1/sessions`：支持按 `(engine, protocol)` 自动补全目标组合（均省略默认 `chromix + cdp`，仅传 `engine:"camoufox"` 或 `protocol:"bidi"` 自动补齐 `camoufox + bidi`，跨组合冲突如 `camoufox + cdp` 直接返回 `400 invalid_request`）；按需指定或自动调度节点（基于心跳 `engine_protocols[engine]` 与 `installed_engines` 正交校验，仅从在线、已安装对应引擎、支持目标引擎协议、已开 `max_ephemeral_sessions > 0` 且配额未满的节点中选择活跃数最少、剩余内存最高者；支持 `display_mode`: `xvnc` / `headless`、指纹 `os_persona`/`region_id`/`display_id`、全局代理 `global_proxy_id` + Resin `proxy_account` 或自定义 `proxy_url`、初始 `ttl_seconds` 默认 `1800` 范围 `60..7200` 与 `disconnect_grace_seconds` 默认 `60`），返回 `session_id`、唯一规范连接字段 `ws_url` 及仅在 `xvnc` 模式返回的 `view_url`（`headless` 省略 `view_url`）。
    - `GET /api/v1/sessions` / `GET /api/v1/sessions/<sid>` / `POST /api/v1/sessions/<sid>/extend`（请求体 `{"extend_seconds": ...}`，采用 **`now + 2h` 滑动续期窗口** 与 **自创建起 `24h` 绝对生命周期硬上限**，既支持长任务平滑续租又防止启动囤时与僵尸泄漏） / `DELETE /api/v1/sessions/<sid>`（返回 `204` 并同步释放配额、进程组/容器与临时目录）。
-   - `GET wss://<center>/api/v1/sessions/<sid>/connect?token=<connect_secret>`（亦支持 `Authorization: Bearer bpai1.*`）：双向透传 CDP WebSocket 帧，节点侧剥离 `Origin`/`Cookie`/`Authorization` 并仅转发至实例私有 `control.sock`（Docker Tier 1）或回环 `DevToolsActivePort`（Native）；客户端仅断开 WS（如 `browser.disconnect()`）进入宽限窗口可重连，而通过 CDP 发送 `Browser.close`（如 `await browser.close()`）会触发浏览器退出与节点立即销毁（配合节点等待退场释放与中心满载 mTLS 实时核对，满配额下关闭后可直接零等待发起下一次 `POST /api/v1/sessions`）。
+   - `GET wss://<center>/api/v1/sessions/<sid>/connect?token=<connect_secret>`（亦支持 `Authorization: Bearer bpai1.*`）：双向透传控制协议 WebSocket 帧（CDP 或 WebDriver BiDi），节点侧剥离 `Origin`/`Cookie`/`Authorization` 并按协议改写请求路径与 `Host`（Chromix 为 `DevToolsActivePort` 路径与 `127.0.0.1:<port>`，Camoufox 为 `WebDriverBiDiServer.json` 的 `/session` 与 `<ws_host>:<port>`），仅转发至实例私有 `control.sock`（Docker Tier 1）或回环端口（Native；`localhost` 自动按 `127.0.0.1` → `[::1]` 零 DNS 双栈拨号）；客户端仅断开 WS（如 `browser.disconnect()`）进入宽限窗口可重连，而通过控制协议关闭浏览器（如 CDP `Browser.close` 或 BiDi `browser.close` / `await browser.close()`）会触发浏览器退出与节点立即销毁（配合节点等待退场释放与中心满载 mTLS 实时核对，满配额下关闭后可直接零等待发起下一次 `POST /api/v1/sessions`）。
 3. **裸看屏观察与零落库重启收敛**：
    - 管理员在控制台 `/` 活跃会话状态条点击「看屏」进入 `/sessions/<sid>/view/`（仅 `xvnc` 可用，`headless` 返回 `404`），纯画面直出且**不注入双悬浮窗**；点击「强杀」（`POST /sessions/<sid>/stop`）即刻终止会话。
    - 临时会话不写入 `center.db` / `node.db`；中心重启后通过节点心跳自动重建只读观测与强杀索引（在 `/` 标注 `恢复追踪`）。
