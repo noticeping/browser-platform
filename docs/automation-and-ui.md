@@ -45,12 +45,90 @@
 1. **鉴权、协议总开关与安全边界**：
    - 仅接受在 `/tokens` 显式开启 `allow_automation_sessions` 的手动 `bpai1.*` Bearer 令牌，**显式拒绝 `bpoa1.*` OAuth 令牌（`403 forbidden`）**；按令牌隔离会话所有权。将令牌作用域设为 `none`（不授权受管浏览器）时，访问 `/mcp` 一律硬拒 `403` 且强制禁用填密权限，实现外部脚本与持久化养号浏览器 100% 权限硬隔离（亦支持 `all`/`single`/`browsers`/`tags` + `allow_automation_sessions` 同时操作两者）。
    - 吊销、删除令牌或关闭其 `allow_automation_sessions` 开关时，中心立即掐断该令牌名下全部活跃 WebSocket 连接并通知节点销毁对应会话；支持在 `/tokens` 为单个手动令牌配置全集群最大并发上限（`max_automation_sessions`，`0` 不限、`1–64`，并发创建原子预占防超发，超限返回 `429 token_quota_exceeded`）；在 `/settings?tab=policies` 点击「停用协议并强杀活跃会话」可全局关闭 `/api/v1/sessions`（返回 `503 protocol_disabled`）并立即强杀全集群活跃临时会话，同时保留各节点配额以便一键恢复。
-   - 全部 API 错误返回结构化 JSON `{"code","message"}`（`unauthorized` / `forbidden` / `invalid_request` / `session_not_found` / `no_eligible_node` / `engine_not_installed` / `quota_exceeded` / `token_quota_exceeded` / `protocol_disabled` / `node_unavailable`）。
-2. **协议中性会话生命周期与能力探测接口**：
-   - `GET /api/v1/sessions/capabilities`：返回协议启用状态、默认参数（默认 `chromix+cdp`、`xvnc`、`ttl_seconds=1800`、`max_initial_ttl_seconds=7200`、`max_lifetime_seconds=86400`、`disconnect_grace_seconds=60`）、当前令牌并发占用与剩余额度，以及当前在线且 `max_ephemeral_sessions > 0` 的可调度节点与汇总引擎配额（不暴露内网 IP 与未开启配额的主力养号节点）。
+   - 全部 API 错误返回结构化 JSON `{"code","message"}`（`unauthorized` / `forbidden` / `invalid_request` / `session_not_found` / `no_eligible_node` / `engine_not_installed` / `quota_exceeded` / `token_quota_exceeded` / `insufficient_resources` / `protocol_disabled` / `node_unavailable`）。
+2. **协议中性会话生命周期、资源硬护栏与能力探测接口**：
+   - `GET /api/v1/sessions/capabilities`：返回协议启用状态、默认参数（默认 `chromix+cdp`、`xvnc`、`ttl_seconds=1800`、`max_initial_ttl_seconds=7200`、`max_lifetime_seconds=86400`、`disconnect_grace_seconds=60`）、全局资源护栏阈值 `guardrails`（复用 `/settings?tab=policies` 中的 `min_free_mem_mib` 默认 `512` 与 `min_free_disk_mib` 默认 `2048`，设 `0` 关闭）、当前令牌并发占用与剩余额度，以及当前在线且 `max_ephemeral_sessions > 0` 的可调度节点（含 `free_mem_mib` / `free_disk_mib`；触碰资源底线时其 `available_sessions` 自动归 `0`）与汇总引擎配额（不暴露内网 IP 与未开启配额的主力养号节点）。
+   - **中心 + 节点双层防 OOM 护栏**：中心调度（自动与指定 `node_id`）按心跳内存/磁盘硬过滤低于护栏的节点，节点 `SessionManager.Create` 在拉起浏览器进程/容器前还会再以 `osutil.HostStats` 实时复核当前宿主机剩余内存与磁盘（消除 60s 心跳窗口内突发并发脏读），不足一律返回 **`503 insufficient_resources`** 并写入 `/audit/sessions` 审计。
    - `POST /api/v1/sessions`：支持按 `(engine, protocol)` 自动补全目标组合（均省略默认 `chromix + cdp`，仅传 `engine:"camoufox"` 或 `protocol:"bidi"` 自动补齐 `camoufox + bidi`，跨组合冲突如 `camoufox + cdp` 直接返回 `400 invalid_request`）；按需指定或自动调度节点（基于心跳 `engine_protocols[engine]` 与 `installed_engines` 正交校验，仅从在线、已安装对应引擎、支持目标引擎协议、已开 `max_ephemeral_sessions > 0` 且配额未满的节点中选择活跃数最少、剩余内存最高者；支持 `display_mode`: `xvnc` / `headless`、指纹 `os_persona`/`region_id`/`display_id`、全局代理 `global_proxy_id` + Resin `proxy_account` 或自定义 `proxy_url`、初始 `ttl_seconds` 默认 `1800` 范围 `60..7200` 与 `disconnect_grace_seconds` 默认 `60`），返回 `session_id`、唯一规范连接字段 `ws_url` 及仅在 `xvnc` 模式返回的 `view_url`（`headless` 省略 `view_url`）。
    - `GET /api/v1/sessions` / `GET /api/v1/sessions/<sid>` / `POST /api/v1/sessions/<sid>/extend`（请求体 `{"extend_seconds": ...}`，采用 **`now + 2h` 滑动续期窗口** 与 **自创建起 `24h` 绝对生命周期硬上限**，既支持长任务平滑续租又防止启动囤时与僵尸泄漏） / `DELETE /api/v1/sessions/<sid>`（返回 `204` 并同步释放配额、进程组/容器与临时目录）。
    - `GET wss://<center>/api/v1/sessions/<sid>/connect?token=<connect_secret>`（亦支持 `Authorization: Bearer bpai1.*`）：双向透传控制协议 WebSocket 帧（CDP 或 WebDriver BiDi），节点侧剥离 `Origin`/`Cookie`/`Authorization` 并按协议改写请求路径与 `Host`（Chromix 为 `DevToolsActivePort` 路径与 `127.0.0.1:<port>`，Camoufox 为 `WebDriverBiDiServer.json` 的 `/session` 与 `<ws_host>:<port>`），仅转发至实例私有 `control.sock`（Docker Tier 1）或回环端口（Native；`localhost` 自动按 `127.0.0.1` → `[::1]` 零 DNS 双栈拨号）；客户端仅断开 WS（如 `browser.disconnect()`）进入宽限窗口可重连，而通过控制协议关闭浏览器（如 CDP `Browser.close` 或 BiDi `browser.close` / `await browser.close()`）会触发浏览器退出与节点立即销毁（配合节点等待退场释放与中心满载 mTLS 实时核对，满配额下关闭后可直接零等待发起下一次 `POST /api/v1/sessions`）。
 3. **裸看屏观察与零落库重启收敛**：
    - 管理员在控制台 `/` 活跃会话状态条点击「看屏」进入 `/sessions/<sid>/view/`（仅 `xvnc` 可用，`headless` 返回 `404`），纯画面直出且**不注入双悬浮窗**；点击「强杀」（`POST /sessions/<sid>/stop`）即刻终止会话。
    - 活跃临时会话状态不写入 `center.db` / `node.db`；中心重启后通过节点心跳自动重建只读观测与强杀索引（在 `/` 标注 `恢复追踪`）；中心 `session_audits` 表按「1 会话 1 记录」持久化生命周期审计（支持 `/audit/sessions` 查看 KPI、内核/错误码分布与退出原因，零心跳增重、零凭据落盘并自动保留最近 `10,000` 条）。
+4. **客户端兼容性矩阵与精简接入示例**：
+
+   | 客户端库 | `Chromix (cdp)` | `Camoufox (bidi)` | 注意事项 |
+   | :--- | :--- | :--- | :--- |
+   | **Node.js `puppeteer-core`** | 支持（`protocol: 'cdp'`） | **支持（`protocol: 'webDriverBiDi'`）** | `browser.close()` 会终止远端浏览器并立即可重建；`browser.disconnect()` 进入宽限可重连 |
+   | **Node.js `playwright-core`** | **支持（`chromium.connectOverCDP`）** | 暂不支持（Playwright `firefox.connect` 仅认其私有协议，不接外部标准 BiDi 端点） | `browser.close()` 仅断开 CDP 客户端连接、不会结束远端 Chrome，**务必在 `finally` 中调用 `DELETE /api/v1/sessions/<id>` 释放配额** |
+   | **Python（`playwright` / 标准 WebSocket）** | 支持（`chromium.connect_over_cdp`） | 可通过标准 WebDriver BiDi WebSocket JSON-RPC 直连 `ws_url` | 同上，任务结束显式调用 `DELETE /api/v1/sessions/<id>` |
+
+   **Node.js（`puppeteer-core`，同时适配 `chromix + cdp` 与 `camoufox + bidi`）**：
+   ```js
+   import puppeteer from "puppeteer-core";
+
+   const BASE = "https://<center-domain>";
+   const headers = { Authorization: `Bearer ${process.env.BP_TOKEN}`, "Content-Type": "application/json" };
+
+   // 1. 可选：先探测可用引擎、配额与资源护栏
+   const caps = await fetch(`${BASE}/api/v1/sessions/capabilities`, { headers }).then((r) => r.json());
+
+   // 2. 创建临时会话（engine="camoufox" 自动选 bidi；省略或 "chromix" 自动选 cdp）
+   const sess = await fetch(`${BASE}/api/v1/sessions`, {
+     method: "POST",
+     headers,
+     body: JSON.stringify({ engine: "camoufox", display_mode: "headless", region_id: "region-us-west" }),
+   }).then((r) => r.json());
+
+   try {
+     const browser = await puppeteer.connect({
+       browserWSEndpoint: sess.ws_url,
+       protocol: sess.protocol === "bidi" ? "webDriverBiDi" : "cdp",
+     });
+     const page = await browser.newPage();
+     await page.goto("https://example.com", { waitUntil: "domcontentloaded" });
+     await browser.close();
+   } finally {
+     await fetch(`${BASE}/api/v1/sessions/${sess.session_id}`, { method: "DELETE", headers });
+   }
+   ```
+
+   **Node.js（`playwright-core`，`Chromix + CDP`）**：
+   ```js
+   import { chromium } from "playwright-core";
+
+   const sess = await fetch(`${BASE}/api/v1/sessions`, {
+     method: "POST",
+     headers,
+     body: JSON.stringify({ engine: "chromix", display_mode: "headless" }),
+   }).then((r) => r.json());
+
+   try {
+     const browser = await chromium.connectOverCDP(sess.ws_url);
+     const page = await (browser.contexts()[0] || await browser.newContext()).newPage();
+     await page.goto("https://example.com");
+     await browser.close(); // 仅断开客户端连接，须在 finally 中 DELETE 释放配额
+   } finally {
+     await fetch(`${BASE}/api/v1/sessions/${sess.session_id}`, { method: "DELETE", headers });
+   }
+   ```
+
+   **Python（探测 + 创建 + 清理闭环，可接 `playwright.sync_api` 的 `connect_over_cdp` 或标准 BiDi WebSocket）**：
+   ```python
+   import os, requests
+
+   BASE = "https://<center-domain>"
+   HEADERS = {"Authorization": f"Bearer {os.environ['BP_TOKEN']}"}
+   sess = requests.post(
+       f"{BASE}/api/v1/sessions",
+       headers=HEADERS,
+       json={"engine": "chromix", "display_mode": "headless"},
+       timeout=30,
+   ).json()
+   try:
+       # Chromix(cdp): playwright.chromium.connect_over_cdp(sess["ws_url"])
+       # Camoufox(bidi): 用任意 WebSocket 客户端直连 sess["ws_url"] 发标准 WebDriver BiDi JSON-RPC
+       ws_url = sess["ws_url"]
+   finally:
+       requests.delete(f"{BASE}/api/v1/sessions/{sess['session_id']}", headers=HEADERS, timeout=15)
+   ```
