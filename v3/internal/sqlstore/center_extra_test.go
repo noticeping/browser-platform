@@ -141,3 +141,108 @@ func tokenHash(value string) string {
 	hash := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(hash[:])
 }
+
+func TestCenterTokenMaxAutomationSessions(t *testing.T) {
+	store, err := OpenCenterStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.SaveMCPTokenRich("bpai1.bad-limit", "bad", `{"mode":"none"}`, 0, false, true, 65); err == nil {
+		t.Fatal("max_automation_sessions=65 should be rejected")
+	}
+	if err := store.SaveMCPTokenRich("bpai1.cap-token", "capped", `{"mode":"none"}`, 0, false, true, 3); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := store.GetMCPToken(tokenHash("bpai1.cap-token"))
+	if err != nil || rec.MaxAutomationSessions != 3 || !rec.AllowAutomationSessions {
+		t.Fatalf("saved token = %+v, err = %v", rec, err)
+	}
+	if err := store.UpdateMCPToken(rec.TokenHash, "capped", `{"mode":"all"}`, 0, false, false, 5); err != nil {
+		t.Fatal(err)
+	}
+	rec, err = store.GetMCPToken(rec.TokenHash)
+	if err != nil || rec.MaxAutomationSessions != 0 || rec.AllowAutomationSessions {
+		t.Fatalf("disabling automation must zero max_automation_sessions: %+v, err = %v", rec, err)
+	}
+}
+
+func TestCenterSessionAuditsLifecycleFiltersAndTrim(t *testing.T) {
+	store, err := OpenCenterStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	if err := store.AppendSessionAudit(SessionAuditRecord{
+		SessionID: "sess-1", CreatedAt: 1000, TokenID: "tok-a", TokenLabel: "bot-a",
+		NodeID: "node-1", NodeName: "hostdzire", Engine: "camoufox", Protocol: "bidi",
+		DisplayMode: "headless", Label: "job-1", RemoteIP: "1.2.3.4", OK: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppendSessionAudit(SessionAuditRecord{
+		SessionID: "sess-2", CreatedAt: 1010, TokenID: "tok-a", TokenLabel: "bot-a",
+		NodeID: "node-1", NodeName: "hostdzire", Engine: "chromix", Protocol: "cdp",
+		DisplayMode: "xvnc", Label: "job-2", RemoteIP: "1.2.3.4", OK: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppendSessionAudit(SessionAuditRecord{
+		CreatedAt: 1020, DurationMs: 12, TokenID: "tok-b", TokenLabel: "bot-b",
+		Engine: "camoufox", Protocol: "bidi", DisplayMode: "headless", RemoteIP: "5.6.7.8",
+		OK: false, ErrorCode: "token_quota_exceeded", Summary: "token concurrency limit reached",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.FinishSessionAudit("sess-1", 1045, "client_delete"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.FinishSessionAudit("sess-1", 1099, "admin_stop"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.FinishMissingNodeSessionAudits("node-1", []string{}, 1060, "closed_or_idle"); err != nil {
+		t.Fatal(err)
+	}
+
+	all, err := store.ListSessionAudits(SessionAuditFilter{})
+	if err != nil || len(all) != 3 {
+		t.Fatalf("all session audits = %d, err = %v", len(all), err)
+	}
+	if all[0].OK || all[0].ErrorCode != "token_quota_exceeded" {
+		t.Fatalf("newest audit = %+v", all[0])
+	}
+	if all[1].SessionID != "sess-2" || all[1].EndReason != "closed_or_idle" || all[1].DurationMs != 50000 {
+		t.Fatalf("reconciled audit = %+v", all[1])
+	}
+	if all[2].SessionID != "sess-1" || all[2].EndReason != "client_delete" || all[2].DurationMs != 45000 {
+		t.Fatalf("first finish must be idempotent: %+v", all[2])
+	}
+
+	countErr, err := store.CountSessionAudits(SessionAuditFilter{Result: "err", Engine: "camoufox"})
+	if err != nil || countErr != 1 {
+		t.Fatalf("err count = %d, err = %v", countErr, err)
+	}
+	runningCount, err := store.CountSessionAudits(SessionAuditFilter{Result: "running"})
+	if err != nil || runningCount != 0 {
+		t.Fatalf("running count = %d, err = %v", runningCount, err)
+	}
+
+	prevLimit, prevEvery := sessionAuditRetentionLimit, sessionAuditTrimEvery
+	sessionAuditRetentionLimit, sessionAuditTrimEvery = 5, 2
+	defer func() {
+		sessionAuditRetentionLimit, sessionAuditTrimEvery = prevLimit, prevEvery
+	}()
+	for i := 0; i < 8; i++ {
+		if err := store.AppendSessionAudit(SessionAuditRecord{
+			SessionID: fmt.Sprintf("trim-%d", i), CreatedAt: int64(2000 + i), OK: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remaining, err := store.CountSessionAudits(SessionAuditFilter{})
+	if err != nil || remaining > 6 {
+		t.Fatalf("auto-trim did not cap session audits: remaining = %d, err = %v", remaining, err)
+	}
+}

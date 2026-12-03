@@ -1259,3 +1259,182 @@ func TestFormatSessionRemaining(t *testing.T) {
 		}
 	}
 }
+
+func TestAutomationSessionCapabilitiesTokenQuotaAndAudits(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires Linux process groups and Unix sockets")
+	}
+	t.Setenv("BP_CENTER_TEST_CHILD_BINARY", mustTestExecutable(t))
+	test := newCenterTest(t)
+	disabledNode := test.enroll(t, "main-account-node", "")
+	activeNode := test.enroll(t, "auto-worker-node", "")
+	mtlsServer, _ := startNodeMTLSServer(t, test.server, []enrollResponse{disabledNode, activeNode})
+	_, nodeStore, _, nodeDir := startCenterTunnelNode(t, test.http.URL, mtlsServer.URL, activeNode, true)
+	camoufoxDir := filepath.Join(nodeDir, "engines", "camoufox")
+	if err := os.MkdirAll(camoufoxDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := nodeStore.SaveEngine(sqlstore.EngineRecord{Engine: "camoufox", Version: "159.0-beta.43", GOOS: runtime.GOOS,
+		GOARCH: runtime.GOARCH, InstallDir: camoufoxDir, InstalledAt: time.Now().Unix()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(camoufoxDir, "camoufox"), []byte(automationBiDiEchoBrowser), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(camoufoxDir, "camoufox"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if !waitForNodeTunnels(t, test.server, activeNode.NodeID) {
+		t.Fatal("active node did not connect over mTLS")
+	}
+	capsBytes, err := json.Marshal(struct {
+		InstalledEngines []struct {
+			Engine  string `json:"engine"`
+			Version string `json:"version"`
+		} `json:"installed_engines"`
+		DisplayDrivers []string                           `json:"display_drivers"`
+		MemTotalMiB    uint64                             `json:"mem_total_mib"`
+		MemUsedMiB     uint64                             `json:"mem_used_mib"`
+		Automation     noderuntime.AutomationCapabilities `json:"automation_capabilities"`
+	}{
+		InstalledEngines: []struct {
+			Engine  string `json:"engine"`
+			Version string `json:"version"`
+		}{{Engine: "chromix", Version: "157"}, {Engine: "camoufox", Version: "159.0-beta.43"}},
+		DisplayDrivers: []string{"xvnc"},
+		MemTotalMiB:    8192,
+		Automation: noderuntime.AutomationCapabilities{
+			EngineProtocols: map[string][]string{"chromix": {"cdp"}, "camoufox": {"bidi"}},
+			DisplayModes:    []string{"headless", "xvnc"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := test.server.store.RecordNodeHeartbeat(disabledNode.NodeID, test.now.Unix(), string(capsBytes)); err != nil {
+		t.Fatal(err)
+	}
+	if err := test.server.store.RecordNodeHeartbeat(activeNode.NodeID, test.now.Unix(), string(capsBytes)); err != nil {
+		t.Fatal(err)
+	}
+	if err := test.server.SaveNodeAutomationLimit(disabledNode.NodeID, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := test.server.SaveNodeAutomationLimit(activeNode.NodeID, 4); err != nil {
+		t.Fatal(err)
+	}
+
+	cappedToken := "bpai1.capped-token-1"
+	unlimitedToken := "bpai1.unlimited-token"
+	if err := test.server.store.SaveMCPTokenRich(cappedToken, "capped bot", `{"mode":"none"}`, 0, false, true, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := test.server.store.SaveMCPTokenRich(unlimitedToken, "unlimited bot", `{"mode":"none"}`, 0, false, true, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	getCaps := func(tok string) (automationCapabilitiesResponse, string) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, test.http.URL+"/api/v1/sessions/capabilities", nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := test.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /api/v1/sessions/capabilities = %d %s", resp.StatusCode, raw)
+		}
+		var out automationCapabilitiesResponse
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out, string(raw)
+	}
+
+	capsUnlimited, rawUnlimited := getCaps(unlimitedToken)
+	if !capsUnlimited.Enabled || len(capsUnlimited.Nodes) != 1 || capsUnlimited.Nodes[0].NodeName != "auto-worker-node" ||
+		strings.Contains(rawUnlimited, "main-account-node") || capsUnlimited.Token.RemainingSessions != nil ||
+		len(capsUnlimited.Engines) != 2 || capsUnlimited.Defaults.MaxLifetimeSeconds != 86400 {
+		t.Fatalf("unexpected unlimited capabilities: %+v (%s)", capsUnlimited, rawUnlimited)
+	}
+
+	capsCapped, _ := getCaps(cappedToken)
+	if capsCapped.Token.MaxSessions != 1 || capsCapped.Token.RemainingSessions == nil || *capsCapped.Token.RemainingSessions != 1 {
+		t.Fatalf("unexpected capped token capabilities: %+v", capsCapped.Token)
+	}
+
+	// Create 1st session with capped token -> 201
+	req1, _ := http.NewRequest(http.MethodPost, test.http.URL+"/api/v1/sessions", strings.NewReader(`{"engine":"camoufox","display_mode":"headless","label":"cap-1"}`))
+	req1.Header.Set("Authorization", "Bearer "+cappedToken)
+	req1.Header.Set("Content-Type", "application/json")
+	resp1, err := test.client.Do(req1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body1, _ := io.ReadAll(resp1.Body)
+	resp1.Body.Close()
+	if resp1.StatusCode != http.StatusCreated {
+		t.Fatalf("first capped session = %d %s", resp1.StatusCode, body1)
+	}
+	var created1 automationSessionResponse
+	if err := json.Unmarshal(body1, &created1); err != nil {
+		t.Fatal(err)
+	}
+
+	capsBusy, _ := getCaps(cappedToken)
+	if capsBusy.Token.ActiveSessions != 1 || capsBusy.Token.RemainingSessions == nil || *capsBusy.Token.RemainingSessions != 0 ||
+		capsBusy.Nodes[0].AvailableSessions != 3 {
+		t.Fatalf("capabilities while busy = %+v", capsBusy)
+	}
+
+	// Create 2nd session with capped token -> 429 token_quota_exceeded
+	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/sessions", strings.NewReader(`{"engine":"camoufox","display_mode":"headless","label":"cap-2"}`))
+	req2.Header.Set("Authorization", "Bearer "+cappedToken)
+	resp2 := httptest.NewRecorder()
+	test.server.ServeHTTP(resp2, req2)
+	assertSessionError(t, resp2, http.StatusTooManyRequests, "token_quota_exceeded")
+
+	// DELETE 1st session -> finishes audit with client_delete
+	delReq, _ := http.NewRequest(http.MethodDelete, test.http.URL+"/api/v1/sessions/"+created1.SessionID, nil)
+	delReq.Header.Set("Authorization", "Bearer "+cappedToken)
+	delResp, err := test.client.Do(delReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delResp.Body.Close()
+	if delResp.StatusCode != http.StatusNoContent {
+		t.Fatalf("DELETE capped session = %d", delResp.StatusCode)
+	}
+
+	audits, err := test.server.store.ListSessionAudits(sqlstore.SessionAuditFilter{})
+	if err != nil || len(audits) != 2 {
+		t.Fatalf("session audits = %+v, err = %v", audits, err)
+	}
+	if audits[0].OK || audits[0].ErrorCode != "token_quota_exceeded" || audits[0].Label != "cap-2" {
+		t.Fatalf("failed audit = %+v", audits[0])
+	}
+	if !audits[1].OK || audits[1].SessionID != created1.SessionID || audits[1].EndReason != "client_delete" ||
+		audits[1].EndedAt == 0 || audits[1].Engine != "camoufox" || audits[1].Protocol != "bidi" {
+		t.Fatalf("succeeded audit = %+v", audits[1])
+	}
+
+	// Reconcile expired session updates audit end_reason=ttl_expired
+	if err := test.server.store.AppendSessionAudit(sqlstore.SessionAuditRecord{
+		SessionID: "sess-ttl-gone", CreatedAt: test.now.Unix() - 120, NodeID: activeNode.NodeID, OK: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	test.server.autoSessMu.Lock()
+	test.server.autoSessions["sess-ttl-gone"] = &centerAutomationSession{
+		NodeID: activeNode.NodeID, NodeName: "auto-worker-node",
+		Summary: noderuntime.EphemeralSessionSummary{SessionID: "sess-ttl-gone", ExpiresAt: test.now.Unix() - 1},
+	}
+	test.server.autoSessMu.Unlock()
+	test.server.reconcileNodeAutomationSessions(activeNode.NodeID, "auto-worker-node", &noderuntime.AutomationCapabilities{})
+	ttlAudits, err := test.server.store.ListSessionAudits(sqlstore.SessionAuditFilter{Query: "sess-ttl-gone"})
+	if err != nil || len(ttlAudits) != 1 || ttlAudits[0].EndReason != "ttl_expired" {
+		t.Fatalf("ttl_expired audit = %+v, err = %v", ttlAudits, err)
+	}
+}

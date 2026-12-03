@@ -101,6 +101,7 @@ type Server struct {
 	autoSessMu        sync.Mutex
 	autoSessions      map[string]*centerAutomationSession
 	autoSessCancels   map[string]map[string]context.CancelFunc
+	autoTokenInflight map[string]int
 	oauthMu           sync.Mutex
 	oauthCodes        map[string]oauthAuthorizationCode
 	oauthSigningKey   [32]byte
@@ -161,6 +162,7 @@ func New(cfg Config) (*Server, error) {
 		mcpSessions: make(map[string]*centerMcpSession), tunnelPools: make(map[string]*nodeTunnelPool),
 		tunnelClients: make(map[string]*http.Client), centerViews: make(map[string]map[string]context.CancelFunc),
 		autoSessions: make(map[string]*centerAutomationSession), autoSessCancels: make(map[string]map[string]context.CancelFunc),
+		autoTokenInflight: make(map[string]int),
 		pendingTOTPSetups: make(map[string]pendingTOTPSetup),
 		pendingLogins:     make(map[string]pendingLogin), loginFailures: make(map[string][]time.Time),
 		stopBg:          make(chan struct{}),
@@ -312,6 +314,7 @@ func (s *Server) Close() error {
 	}
 	s.autoSessCancels = make(map[string]map[string]context.CancelFunc)
 	s.autoSessions = make(map[string]*centerAutomationSession)
+	s.autoTokenInflight = make(map[string]int)
 	s.autoSessMu.Unlock()
 	for _, cancel := range automationCancels {
 		cancel()

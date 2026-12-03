@@ -105,6 +105,12 @@ type automationSelectionError struct {
 
 func (s *Server) handleAutomationSessionsAPI(w http.ResponseWriter, r *http.Request) {
 	if !s.AutomationSessionsEnabled() {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/sessions" {
+			_ = s.store.AppendSessionAudit(sqlstore.SessionAuditRecord{
+				CreatedAt: s.now().Unix(), RemoteIP: clientIP(r), OK: false,
+				ErrorCode: "protocol_disabled", Summary: "automation sessions protocol is disabled",
+			})
+		}
 		writeSessionAPIError(w, http.StatusServiceUnavailable, "protocol_disabled", "automation sessions protocol is disabled")
 		return
 	}
@@ -119,6 +125,10 @@ func (s *Server) handleAutomationSessionsAPI(w http.ResponseWriter, r *http.Requ
 	}
 	record, ok := s.authenticateAutomationBearer(w, r)
 	if !ok {
+		return
+	}
+	if r.URL.Path == "/api/v1/sessions/capabilities" && r.Method == http.MethodGet {
+		s.handleAutomationSessionCapabilities(w, record)
 		return
 	}
 	if r.URL.Path == "/api/v1/sessions" && r.Method == http.MethodGet {
@@ -161,6 +171,12 @@ func (s *Server) authenticateAutomationBearer(w http.ResponseWriter, r *http.Req
 	}
 	token := fields[1]
 	if strings.HasPrefix(token, "bpoa1.") {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/sessions" {
+			_ = s.store.AppendSessionAudit(sqlstore.SessionAuditRecord{
+				CreatedAt: s.now().Unix(), RemoteIP: clientIP(r), OK: false,
+				ErrorCode: "forbidden", Summary: "OAuth tokens are not permitted for automation sessions",
+			})
+		}
 		writeSessionAPIError(w, http.StatusForbidden, "forbidden", "OAuth tokens are not permitted for automation sessions")
 		return sqlstore.CenterMCPTokenRecord{}, false
 	}
@@ -179,6 +195,13 @@ func (s *Server) authenticateAutomationBearer(w http.ResponseWriter, r *http.Req
 		return sqlstore.CenterMCPTokenRecord{}, false
 	}
 	if !record.AllowAutomationSessions {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/sessions" {
+			_ = s.store.AppendSessionAudit(sqlstore.SessionAuditRecord{
+				CreatedAt: s.now().Unix(), TokenID: record.TokenHash, TokenLabel: record.Label,
+				RemoteIP: clientIP(r), OK: false, ErrorCode: "forbidden",
+				Summary: "token is not authorized for automation sessions",
+			})
+		}
 		writeSessionAPIError(w, http.StatusForbidden, "forbidden", "token is not authorized for automation sessions")
 		return sqlstore.CenterMCPTokenRecord{}, false
 	}
@@ -187,18 +210,31 @@ func (s *Server) authenticateAutomationBearer(w http.ResponseWriter, r *http.Req
 }
 
 func (s *Server) createAutomationSession(w http.ResponseWriter, r *http.Request) {
+	startedAt := time.Now()
 	record, ok := s.authenticateAutomationBearer(w, r)
 	if !ok {
 		return
 	}
+	remoteIP := clientIP(r)
 	var request automationSessionRequest
+	selectedNodeID, selectedNodeName := "", ""
+	failCreate := func(status int, code, message string) {
+		_ = s.store.AppendSessionAudit(sqlstore.SessionAuditRecord{
+			CreatedAt: s.now().Unix(), DurationMs: time.Since(startedAt).Milliseconds(),
+			TokenID: record.TokenHash, TokenLabel: record.Label,
+			NodeID: selectedNodeID, NodeName: selectedNodeName,
+			Engine: request.Engine, Protocol: request.Protocol, DisplayMode: request.DisplayMode,
+			Label: request.Label, RemoteIP: remoteIP, OK: false, ErrorCode: code, Summary: message,
+		})
+		writeSessionAPIError(w, status, code, message)
+	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&request); err != nil {
-		writeSessionAPIError(w, http.StatusBadRequest, "invalid_request", "invalid session request")
+		failCreate(http.StatusBadRequest, "invalid_request", "invalid session request")
 		return
 	}
 	engine, protocol, err := engines.ResolveAutomationTarget(strings.TrimSpace(request.Engine), strings.TrimSpace(request.Protocol))
 	if err != nil {
-		writeSessionAPIError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		failCreate(http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
 	request.Engine = engine
@@ -212,41 +248,52 @@ func (s *Server) createAutomationSession(w http.ResponseWriter, r *http.Request)
 		(request.TTLSeconds != 0 && (request.TTLSeconds < 60 || request.TTLSeconds > 7200)) ||
 		request.DisconnectGraceSeconds < 0 || utf8.RuneCountInString(request.Label) > 120 ||
 		(request.GlobalProxyID != "" && strings.TrimSpace(request.ProxyURL) != "") {
-		writeSessionAPIError(w, http.StatusBadRequest, "invalid_request", "invalid session options")
+		failCreate(http.StatusBadRequest, "invalid_request", "invalid session options")
 		return
 	}
 	region, err := s.resolveRegionTemplate(request.RegionID, request.Region)
 	if err != nil {
-		writeSessionAPIError(w, http.StatusBadRequest, "invalid_request", "invalid region")
+		failCreate(http.StatusBadRequest, "invalid_request", "invalid region")
 		return
 	}
 	display, err := s.resolveDisplayTemplate(request.DisplayID, request.Display)
 	if err != nil {
-		writeSessionAPIError(w, http.StatusBadRequest, "invalid_request", "invalid display")
+		failCreate(http.StatusBadRequest, "invalid_request", "invalid display")
 		return
 	}
 	proxyURL, suffixMode, caPEM := request.ProxyURL, "", ""
 	if request.GlobalProxyID != "" {
 		proxy, password, proxyErr := s.store.GetGlobalProxy(request.GlobalProxyID)
 		if proxyErr != nil {
-			writeSessionAPIError(w, http.StatusBadRequest, "invalid_request", "invalid global proxy")
+			failCreate(http.StatusBadRequest, "invalid_request", "invalid global proxy")
 			return
 		}
 		proxyURL, err = globalProxyURL(proxy.Server, proxy.Username, password)
 		if err != nil {
-			writeSessionAPIError(w, http.StatusBadRequest, "invalid_request", "invalid global proxy")
+			failCreate(http.StatusBadRequest, "invalid_request", "invalid global proxy")
 			return
 		}
 		metadata, metadataErr := s.proxyMetadata(request.GlobalProxyID)
 		if metadataErr != nil {
-			writeSessionAPIError(w, http.StatusBadRequest, "invalid_request", "invalid global proxy")
+			failCreate(http.StatusBadRequest, "invalid_request", "invalid global proxy")
 			return
 		}
 		suffixMode, caPEM = metadata.UsernameSuffixMode, metadata.CAPEM
 	}
+	releaseTokenSlot, reserved := s.reserveTokenAutomationSlot(r.Context(), record)
+	if !reserved {
+		failCreate(http.StatusTooManyRequests, "token_quota_exceeded", "token automation session concurrency limit reached")
+		return
+	}
+	slotReleased := false
+	defer func() {
+		if !slotReleased {
+			releaseTokenSlot()
+		}
+	}()
 	candidates, err := s.automationNodeSnapshots()
 	if err != nil {
-		writeSessionAPIError(w, http.StatusServiceUnavailable, "node_unavailable", "node directory unavailable")
+		failCreate(http.StatusServiceUnavailable, "node_unavailable", "node directory unavailable")
 		return
 	}
 	candidate, selectionErr := selectAutomationNode(candidates, request)
@@ -255,13 +302,14 @@ func (s *Server) createAutomationSession(w http.ResponseWriter, r *http.Request)
 			candidate, selectionErr = selectAutomationNode(candidates, request)
 		}
 		if selectionErr != nil {
-			writeSessionAPIError(w, selectionErr.Status, selectionErr.Code, selectionErr.Message)
+			failCreate(selectionErr.Status, selectionErr.Code, selectionErr.Message)
 			return
 		}
 	}
+	selectedNodeID, selectedNodeName = candidate.NodeID, candidate.NodeName
 	secretBytes := make([]byte, 32)
 	if _, err := rand.Read(secretBytes); err != nil {
-		writeSessionAPIError(w, http.StatusInternalServerError, "session_start_failed", "session secret generation failed")
+		failCreate(http.StatusInternalServerError, "session_start_failed", "session secret generation failed")
 		return
 	}
 	connectSecret := hex.EncodeToString(secretBytes)
@@ -284,41 +332,314 @@ func (s *Server) createAutomationSession(w http.ResponseWriter, r *http.Request)
 		proxyURL, suffixMode, request.ProxyAccount, caPEM, request.TTLSeconds, request.DisconnectGraceSeconds,
 		candidate.MaxSessions})
 	if err != nil {
-		writeSessionAPIError(w, http.StatusInternalServerError, "session_start_failed", "session request encoding failed")
+		failCreate(http.StatusInternalServerError, "session_start_failed", "session request encoding failed")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	response, err := s.nodeTunnelRequest(ctx, candidate.NodeID, http.MethodPost, "/_center/sessions", bytes.NewReader(requestBody), jsonHeader())
 	if err != nil {
-		writeSessionAPIError(w, http.StatusBadGateway, "node_unavailable", "selected node is unavailable")
+		failCreate(http.StatusBadGateway, "node_unavailable", "selected node is unavailable")
 		return
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusTooManyRequests {
-		writeSessionAPIError(w, http.StatusTooManyRequests, "quota_exceeded", "node automation session quota is full")
+		failCreate(http.StatusTooManyRequests, "quota_exceeded", "node automation session quota is full")
 		return
 	}
 	if response.StatusCode == http.StatusBadRequest {
-		writeSessionAPIError(w, http.StatusBadRequest, "invalid_request", "node rejected the session request")
+		failCreate(http.StatusBadRequest, "invalid_request", "node rejected the session request")
 		return
 	}
 	if response.StatusCode != http.StatusCreated {
-		writeSessionAPIError(w, http.StatusBadGateway, "session_start_failed", "node could not start the session")
+		failCreate(http.StatusBadGateway, "session_start_failed", "node could not start the session")
 		return
 	}
 	var summary noderuntime.EphemeralSessionSummary
 	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&summary); err != nil || summary.SessionID == "" {
-		writeSessionAPIError(w, http.StatusBadGateway, "session_start_failed", "node returned an invalid session")
+		failCreate(http.StatusBadGateway, "session_start_failed", "node returned an invalid session")
 		return
 	}
 	session := &centerAutomationSession{NodeID: candidate.NodeID, NodeName: candidate.NodeName, TokenHash: record.TokenHash,
 		TokenLabel: record.Label, ConnectSecret: connectSecret, Summary: summary}
 	s.autoSessMu.Lock()
 	s.autoSessions[summary.SessionID] = session
+	if record.MaxAutomationSessions > 0 && s.autoTokenInflight[record.TokenHash] > 0 {
+		s.autoTokenInflight[record.TokenHash]--
+		if s.autoTokenInflight[record.TokenHash] == 0 {
+			delete(s.autoTokenInflight, record.TokenHash)
+		}
+	}
+	slotReleased = true
 	s.autoSessMu.Unlock()
+	createdAt := summary.CreatedAt
+	if createdAt <= 0 {
+		createdAt = s.now().Unix()
+	}
+	_ = s.store.AppendSessionAudit(sqlstore.SessionAuditRecord{
+		SessionID: summary.SessionID, CreatedAt: createdAt,
+		TokenID: record.TokenHash, TokenLabel: record.Label,
+		NodeID: candidate.NodeID, NodeName: candidate.NodeName,
+		Engine: summary.Engine, Protocol: summary.Protocol, DisplayMode: summary.DisplayMode,
+		Label: summary.Label, RemoteIP: remoteIP, OK: true,
+	})
 	wsURL, viewURL := s.automationSessionURLs(session)
 	writeJSON(w, http.StatusCreated, automationSessionView(session, wsURL, viewURL))
+}
+
+func (s *Server) reserveTokenAutomationSlot(ctx context.Context, record sqlstore.CenterMCPTokenRecord) (func(), bool) {
+	if record.MaxAutomationSessions <= 0 {
+		return func() {}, true
+	}
+	tryReserve := func() (bool, map[string]string) {
+		s.autoSessMu.Lock()
+		defer s.autoSessMu.Unlock()
+		active := 0
+		idleNodes := make(map[string]string)
+		for _, session := range s.autoSessions {
+			if session.TokenHash != record.TokenHash {
+				continue
+			}
+			active++
+			if session.Summary.ActiveClients == 0 {
+				idleNodes[session.NodeID] = session.NodeName
+			}
+		}
+		if active+s.autoTokenInflight[record.TokenHash] < record.MaxAutomationSessions {
+			s.autoTokenInflight[record.TokenHash]++
+			return true, nil
+		}
+		return false, idleNodes
+	}
+	ok, idleNodes := tryReserve()
+	if ok {
+		return func() { s.releaseTokenInflight(record.TokenHash) }, true
+	}
+	if len(idleNodes) == 0 {
+		return nil, false
+	}
+	const maxAttempts = 12
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		for nodeID, nodeName := range idleNodes {
+			s.refreshNodeAutomationSessionsOnce(ctx, nodeID, nodeName)
+		}
+		ok, idleNodes = tryReserve()
+		if ok {
+			return func() { s.releaseTokenInflight(record.TokenHash) }, true
+		}
+		if len(idleNodes) == 0 || attempt == maxAttempts-1 {
+			return nil, false
+		}
+		timer := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, false
+		case <-timer.C:
+		}
+	}
+	return nil, false
+}
+
+func (s *Server) releaseTokenInflight(tokenHash string) {
+	s.autoSessMu.Lock()
+	defer s.autoSessMu.Unlock()
+	if s.autoTokenInflight[tokenHash] <= 1 {
+		delete(s.autoTokenInflight, tokenHash)
+		return
+	}
+	s.autoTokenInflight[tokenHash]--
+}
+
+func (s *Server) refreshNodeAutomationSessionsOnce(ctx context.Context, nodeID, nodeName string) {
+	requestCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	response, err := s.nodeTunnelRequest(requestCtx, nodeID, http.MethodGet, "/_center/sessions", nil, nil)
+	if err != nil {
+		return
+	}
+	var result struct {
+		Sessions []noderuntime.EphemeralSessionSummary `json:"sessions"`
+	}
+	decodeErr := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&result)
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK || decodeErr != nil || result.Sessions == nil {
+		return
+	}
+	s.reconcileNodeAutomationSessions(nodeID, nodeName, &noderuntime.AutomationCapabilities{
+		ActiveSessions: len(result.Sessions), Sessions: result.Sessions,
+	})
+}
+
+type automationCapabilitiesResponse struct {
+	Enabled  bool                             `json:"enabled"`
+	Defaults automationCapabilityDefaults     `json:"defaults"`
+	Token    automationCapabilityToken        `json:"token"`
+	Engines  []automationCapabilityEngineInfo `json:"engines"`
+	Nodes    []automationCapabilityNodeInfo   `json:"nodes"`
+}
+
+type automationCapabilityDefaults struct {
+	Engine                 string `json:"engine"`
+	Protocol               string `json:"protocol"`
+	DisplayMode            string `json:"display_mode"`
+	TTLSeconds             int    `json:"ttl_seconds"`
+	MaxInitialTTLSeconds   int    `json:"max_initial_ttl_seconds"`
+	MaxLifetimeSeconds     int    `json:"max_lifetime_seconds"`
+	DisconnectGraceSeconds int    `json:"disconnect_grace_seconds"`
+}
+
+type automationCapabilityToken struct {
+	ActiveSessions    int  `json:"active_sessions"`
+	MaxSessions       int  `json:"max_sessions"`
+	RemainingSessions *int `json:"remaining_sessions,omitempty"`
+}
+
+type automationCapabilityEngineInfo struct {
+	Engine         string   `json:"engine"`
+	Protocols      []string `json:"protocols"`
+	DisplayModes   []string `json:"display_modes"`
+	EligibleNodes  int      `json:"eligible_nodes"`
+	TotalQuota     int      `json:"total_quota"`
+	AvailableQuota int      `json:"available_quota"`
+}
+
+type automationCapabilityNodeInfo struct {
+	NodeID            string              `json:"node_id"`
+	NodeName          string              `json:"node_name"`
+	Engines           map[string][]string `json:"engines"`
+	DisplayModes      []string            `json:"display_modes"`
+	MaxSessions       int                 `json:"max_sessions"`
+	ActiveSessions    int                 `json:"active_sessions"`
+	AvailableSessions int                 `json:"available_sessions"`
+}
+
+func (s *Server) handleAutomationSessionCapabilities(w http.ResponseWriter, record sqlstore.CenterMCPTokenRecord) {
+	candidates, err := s.automationNodeSnapshots()
+	if err != nil {
+		writeSessionAPIError(w, http.StatusServiceUnavailable, "node_unavailable", "node directory unavailable")
+		return
+	}
+	tokenActive := len(s.automationSessionsForToken(record.TokenHash))
+	tokenInfo := automationCapabilityToken{
+		ActiveSessions: tokenActive,
+		MaxSessions:    record.MaxAutomationSessions,
+	}
+	if record.MaxAutomationSessions > 0 {
+		remaining := record.MaxAutomationSessions - tokenActive
+		if remaining < 0 {
+			remaining = 0
+		}
+		tokenInfo.RemainingSessions = &remaining
+	}
+	type engineAgg struct {
+		protocols      map[string]struct{}
+		displayModes   map[string]struct{}
+		eligibleNodes  int
+		totalQuota     int
+		availableQuota int
+	}
+	engineMap := make(map[string]*engineAgg)
+	nodeInfos := make([]automationCapabilityNodeInfo, 0, len(candidates))
+	for _, candidate := range candidates {
+		if !candidate.Online || candidate.MaxSessions <= 0 || candidate.AutomationCaps == nil {
+			continue
+		}
+		nodeEngines := make(map[string][]string)
+		for _, installed := range candidate.InstalledEngines {
+			protocols := candidate.AutomationCaps.EngineProtocols[installed]
+			if len(protocols) == 0 {
+				continue
+			}
+			copied := append([]string(nil), protocols...)
+			sort.Strings(copied)
+			nodeEngines[installed] = copied
+		}
+		if len(nodeEngines) == 0 {
+			continue
+		}
+		active := candidate.TrackedActive
+		if candidate.AutomationCaps.ActiveSessions > active {
+			active = candidate.AutomationCaps.ActiveSessions
+		}
+		available := candidate.MaxSessions - active
+		if available < 0 {
+			available = 0
+		}
+		modes := append([]string(nil), candidate.AutomationCaps.DisplayModes...)
+		sort.Strings(modes)
+		nodeInfos = append(nodeInfos, automationCapabilityNodeInfo{
+			NodeID:            candidate.NodeID,
+			NodeName:          candidate.NodeName,
+			Engines:           nodeEngines,
+			DisplayModes:      modes,
+			MaxSessions:       candidate.MaxSessions,
+			ActiveSessions:    active,
+			AvailableSessions: available,
+		})
+		for engineName, protocols := range nodeEngines {
+			agg := engineMap[engineName]
+			if agg == nil {
+				agg = &engineAgg{
+					protocols:    make(map[string]struct{}),
+					displayModes: make(map[string]struct{}),
+				}
+				engineMap[engineName] = agg
+			}
+			agg.eligibleNodes++
+			agg.totalQuota += candidate.MaxSessions
+			agg.availableQuota += available
+			for _, proto := range protocols {
+				agg.protocols[proto] = struct{}{}
+			}
+			for _, mode := range modes {
+				agg.displayModes[mode] = struct{}{}
+			}
+		}
+	}
+	sort.Slice(nodeInfos, func(i, j int) bool {
+		if nodeInfos[i].NodeName != nodeInfos[j].NodeName {
+			return nodeInfos[i].NodeName < nodeInfos[j].NodeName
+		}
+		return nodeInfos[i].NodeID < nodeInfos[j].NodeID
+	})
+	engineInfos := make([]automationCapabilityEngineInfo, 0, len(engineMap))
+	for engineName, agg := range engineMap {
+		protocols := make([]string, 0, len(agg.protocols))
+		for proto := range agg.protocols {
+			protocols = append(protocols, proto)
+		}
+		sort.Strings(protocols)
+		modes := make([]string, 0, len(agg.displayModes))
+		for mode := range agg.displayModes {
+			modes = append(modes, mode)
+		}
+		sort.Strings(modes)
+		engineInfos = append(engineInfos, automationCapabilityEngineInfo{
+			Engine:         engineName,
+			Protocols:      protocols,
+			DisplayModes:   modes,
+			EligibleNodes:  agg.eligibleNodes,
+			TotalQuota:     agg.totalQuota,
+			AvailableQuota: agg.availableQuota,
+		})
+	}
+	sort.Slice(engineInfos, func(i, j int) bool { return engineInfos[i].Engine < engineInfos[j].Engine })
+	writeJSON(w, http.StatusOK, automationCapabilitiesResponse{
+		Enabled: true,
+		Defaults: automationCapabilityDefaults{
+			Engine:                 "chromix",
+			Protocol:               "cdp",
+			DisplayMode:            "xvnc",
+			TTLSeconds:             1800,
+			MaxInitialTTLSeconds:   7200,
+			MaxLifetimeSeconds:     86400,
+			DisconnectGraceSeconds: 60,
+		},
+		Token:   tokenInfo,
+		Engines: engineInfos,
+		Nodes:   nodeInfos,
+	})
 }
 
 func (s *Server) refreshFullAutomationNodes(ctx context.Context, candidates []automationNodeSnapshot, request automationSessionRequest) bool {
@@ -433,6 +754,7 @@ func (s *Server) RevokeAllAutomationSessions() int {
 		s.autoSessMu.Lock()
 		delete(s.autoSessions, sid)
 		s.autoSessMu.Unlock()
+		_ = s.store.FinishSessionAudit(sid, s.now().Unix(), "protocol_disabled")
 	}
 	return terminated
 }
@@ -448,7 +770,7 @@ func (s *Server) handleAutomationSessionItem(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if r.Method == http.MethodDelete {
-		if err := s.deleteAutomationSession(r.Context(), sid, session); err != nil {
+		if err := s.deleteAutomationSession(r.Context(), sid, session, "client_delete"); err != nil {
 			writeSessionAPIError(w, http.StatusBadGateway, "node_unavailable", "session node is unavailable")
 			return
 		}
@@ -779,10 +1101,18 @@ func (s *Server) reconcileNodeAutomationSessions(nodeID, nodeName string, capabi
 	if capabilities == nil {
 		return
 	}
+	nowUnix := s.now().Unix()
 	reported := make(map[string]noderuntime.EphemeralSessionSummary, len(capabilities.Sessions))
+	activeIDs := make([]string, 0, len(capabilities.Sessions))
 	for _, summary := range capabilities.Sessions {
 		reported[summary.SessionID] = summary
+		activeIDs = append(activeIDs, summary.SessionID)
 	}
+	type finishedSession struct {
+		sid    string
+		reason string
+	}
+	var finished []finishedSession
 	var cancels []context.CancelFunc
 	s.autoSessMu.Lock()
 	for sid, session := range s.autoSessions {
@@ -793,6 +1123,11 @@ func (s *Server) reconcileNodeAutomationSessions(nodeID, nodeName string, capabi
 				}
 				delete(s.autoSessCancels, sid)
 				delete(s.autoSessions, sid)
+				reason := "closed_or_idle"
+				if session.Summary.ExpiresAt > 0 && nowUnix >= session.Summary.ExpiresAt {
+					reason = "ttl_expired"
+				}
+				finished = append(finished, finishedSession{sid: sid, reason: reason})
 				continue
 			}
 			session.Summary.ExpiresAt = reported[sid].ExpiresAt
@@ -808,6 +1143,10 @@ func (s *Server) reconcileNodeAutomationSessions(nodeID, nodeName string, capabi
 	for _, cancel := range cancels {
 		cancel()
 	}
+	for _, item := range finished {
+		_ = s.store.FinishSessionAudit(item.sid, nowUnix, item.reason)
+	}
+	_ = s.store.FinishMissingNodeSessionAudits(nodeID, activeIDs, nowUnix, "closed_or_idle")
 }
 
 func (s *Server) cancelAutomationSessionConnections(sid string) {
@@ -820,7 +1159,7 @@ func (s *Server) cancelAutomationSessionConnections(sid string) {
 	}
 }
 
-func (s *Server) deleteAutomationSession(ctx context.Context, sid string, session *centerAutomationSession) error {
+func (s *Server) deleteAutomationSession(ctx context.Context, sid string, session *centerAutomationSession, endReason string) error {
 	s.cancelAutomationSessionConnections(sid)
 	requestCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -836,24 +1175,28 @@ func (s *Server) deleteAutomationSession(ctx context.Context, sid string, sessio
 	s.autoSessMu.Lock()
 	delete(s.autoSessions, sid)
 	s.autoSessMu.Unlock()
+	_ = s.store.FinishSessionAudit(sid, s.now().Unix(), endReason)
 	return nil
 }
 
 func (s *Server) RevokeAutomationSessionsForToken(tokenHash string) {
+	nowUnix := s.now().Unix()
 	for _, session := range s.automationSessionsForToken(tokenHash) {
-		s.cancelAutomationSessionConnections(session.Summary.SessionID)
+		sid := session.Summary.SessionID
+		s.cancelAutomationSessionConnections(sid)
 		if s.HasNodeTunnel(session.NodeID) {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			response, err := s.nodeTunnelRequest(ctx, session.NodeID, http.MethodDelete,
-				"/_center/sessions/"+url.PathEscape(session.Summary.SessionID), nil, nil)
+				"/_center/sessions/"+url.PathEscape(sid), nil, nil)
 			cancel()
 			if err == nil {
 				response.Body.Close()
 			}
 		}
 		s.autoSessMu.Lock()
-		delete(s.autoSessions, session.Summary.SessionID)
+		delete(s.autoSessions, sid)
 		s.autoSessMu.Unlock()
+		_ = s.store.FinishSessionAudit(sid, nowUnix, "token_revoked")
 	}
 }
 
@@ -962,7 +1305,7 @@ func (s *Server) handleAdminSessionRoute(w http.ResponseWriter, r *http.Request)
 			http.Redirect(w, r, "/", http.StatusSeeOther)
 			return
 		}
-		if err := s.deleteAutomationSession(r.Context(), parts[0], session); err != nil {
+		if err := s.deleteAutomationSession(r.Context(), parts[0], session, "admin_stop"); err != nil {
 			s.setFlash(sessionID, "停止临时会话失败：节点不可用", "danger")
 			http.Redirect(w, r, "/", http.StatusSeeOther)
 			return

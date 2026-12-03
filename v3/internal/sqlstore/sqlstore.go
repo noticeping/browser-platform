@@ -86,7 +86,8 @@ func OpenCenterStore(dir string) (*CenterStore, error) {
 	if err := ensureColumns(store.db, "mcp_tokens", map[string]string{
 		"label": "TEXT DEFAULT ''", "secret_cipher": "BLOB", "expires_at": "INTEGER DEFAULT 0",
 		"last_used_at": "INTEGER DEFAULT 0", "allow_credential_fill": "INTEGER DEFAULT 0",
-		"allow_automation_sessions": "INTEGER DEFAULT 0", "created_at": "INTEGER DEFAULT 0",
+		"allow_automation_sessions": "INTEGER DEFAULT 0", "max_automation_sessions": "INTEGER DEFAULT 0",
+		"created_at": "INTEGER DEFAULT 0",
 	}); err != nil {
 		store.Close()
 		return nil, err
@@ -336,7 +337,8 @@ CREATE TABLE IF NOT EXISTS global_proxies (
 );
 CREATE TABLE IF NOT EXISTS mcp_tokens (token_hash TEXT PRIMARY KEY, scopes_json TEXT, revoked_at INTEGER,
 	label TEXT DEFAULT '', secret_cipher BLOB, expires_at INTEGER DEFAULT 0, last_used_at INTEGER DEFAULT 0,
-	allow_credential_fill INTEGER DEFAULT 0, created_at INTEGER DEFAULT 0);
+	allow_credential_fill INTEGER DEFAULT 0, allow_automation_sessions INTEGER DEFAULT 0,
+	max_automation_sessions INTEGER DEFAULT 0, created_at INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS cred_tickets (
 	ticket_id TEXT PRIMARY KEY, session_id TEXT, browser_id TEXT, origin_domain TEXT, expires_at INTEGER, consumed INTEGER DEFAULT 0
 );
@@ -356,6 +358,15 @@ CREATE TABLE IF NOT EXISTS mcp_audits (
 	id INTEGER PRIMARY KEY AUTOINCREMENT, created_at INTEGER, session_id TEXT, token_id TEXT, token_label TEXT,
 	browser_id TEXT, tool TEXT, args_summary TEXT, duration_ms INTEGER, remote_ip TEXT, ok INTEGER, error_code TEXT, summary TEXT
 );
+CREATE TABLE IF NOT EXISTS session_audits (
+	id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT DEFAULT '', created_at INTEGER NOT NULL,
+	ended_at INTEGER DEFAULT 0, duration_ms INTEGER DEFAULT 0, token_id TEXT DEFAULT '', token_label TEXT DEFAULT '',
+	node_id TEXT DEFAULT '', node_name TEXT DEFAULT '', engine TEXT DEFAULT '', protocol TEXT DEFAULT '',
+	display_mode TEXT DEFAULT '', label TEXT DEFAULT '', remote_ip TEXT DEFAULT '',
+	ok INTEGER NOT NULL DEFAULT 1, error_code TEXT DEFAULT '', end_reason TEXT DEFAULT '', summary TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_session_audits_created ON session_audits(created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_session_audits_sid ON session_audits(session_id);
 CREATE TABLE IF NOT EXISTS oauth_clients (
 	client_id TEXT PRIMARY KEY, client_name TEXT, redirect_uris_json TEXT, auth_method TEXT, secret_cipher BLOB, created_at INTEGER
 );
