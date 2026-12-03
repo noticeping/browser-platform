@@ -395,15 +395,17 @@ func (s *Server) RevokeAllAutomationSessions() int {
 	terminated := 0
 	for _, session := range sessions {
 		sid := session.Summary.SessionID
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		response, err := s.nodeTunnelRequest(ctx, session.NodeID, http.MethodDelete,
-			"/_center/sessions/"+url.PathEscape(sid), nil, nil)
-		cancel()
-		if err == nil {
-			if response.StatusCode == http.StatusNoContent {
-				terminated++
+		if s.HasNodeTunnel(session.NodeID) {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			response, err := s.nodeTunnelRequest(ctx, session.NodeID, http.MethodDelete,
+				"/_center/sessions/"+url.PathEscape(sid), nil, nil)
+			cancel()
+			if err == nil {
+				if response.StatusCode == http.StatusNoContent {
+					terminated++
+				}
+				response.Body.Close()
 			}
-			response.Body.Close()
 		}
 		s.autoSessMu.Lock()
 		delete(s.autoSessions, sid)
@@ -817,12 +819,14 @@ func (s *Server) deleteAutomationSession(ctx context.Context, sid string, sessio
 func (s *Server) RevokeAutomationSessionsForToken(tokenHash string) {
 	for _, session := range s.automationSessionsForToken(tokenHash) {
 		s.cancelAutomationSessionConnections(session.Summary.SessionID)
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		response, err := s.nodeTunnelRequest(ctx, session.NodeID, http.MethodDelete,
-			"/_center/sessions/"+url.PathEscape(session.Summary.SessionID), nil, nil)
-		cancel()
-		if err == nil {
-			response.Body.Close()
+		if s.HasNodeTunnel(session.NodeID) {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			response, err := s.nodeTunnelRequest(ctx, session.NodeID, http.MethodDelete,
+				"/_center/sessions/"+url.PathEscape(session.Summary.SessionID), nil, nil)
+			cancel()
+			if err == nil {
+				response.Body.Close()
+			}
 		}
 		s.autoSessMu.Lock()
 		delete(s.autoSessions, session.Summary.SessionID)

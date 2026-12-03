@@ -956,6 +956,52 @@ func TestAutomationSessionUIAndControls(t *testing.T) {
 	if strings.Contains(tokensAfterEdit, "临时 CDP 会话") {
 		t.Fatalf("/tokens still renders automation badge after disabling permission")
 	}
+	if !strings.Contains(tokensAfterEdit, `value="none"`) || !strings.Contains(tokensAfterEdit, `data-scope-panel="none"`) {
+		t.Fatalf("/tokens missing none scope option or panel")
+	}
+	resp, err = client.PostForm(test.http.URL+"/tokens", url.Values{
+		"csrf":                      {csrf},
+		"label":                     {"ephemeral-only-ui"},
+		"scope_mode":                {"none"},
+		"expiry_mode":               {"permanent"},
+		"allow_automation_sessions": {"1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("POST /tokens none status = %d", resp.StatusCode)
+	}
+	if !strings.Contains(getHTML("/tokens"), "仅临时会话（不授权受管浏览器）") {
+		t.Fatalf("/tokens missing none scope summary")
+	}
+
+	settingsHTML := getHTML("/settings?tab=policies")
+	for _, want := range []string{
+		`action="/settings/automation-sessions"`,
+		"停用协议并强杀活跃会话",
+		"当前活跃 2",
+	} {
+		if !strings.Contains(settingsHTML, want) {
+			t.Fatalf("/settings?tab=policies missing %q", want)
+		}
+	}
+	resp, err = client.PostForm(test.http.URL+"/settings/automation-sessions", url.Values{
+		"csrf":    {csrf},
+		"enabled": {"0"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("POST /settings/automation-sessions disable status = %d", resp.StatusCode)
+	}
+	settingsDisabledHTML := getHTML("/settings?tab=policies")
+	if !strings.Contains(settingsDisabledHTML, "重新启用协议") || !strings.Contains(settingsDisabledHTML, "已停用") {
+		t.Fatalf("/settings?tab=policies missing disabled protocol switch state")
+	}
 }
 
 func TestFormatSessionRemaining(t *testing.T) {

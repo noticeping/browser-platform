@@ -2795,8 +2795,12 @@
                       <option value="single" {{if eq .ScopeMode "single"}}selected{{end}}>单个浏览器</option>
                       <option value="browsers" {{if eq .ScopeMode "browsers"}}selected{{end}}>指定多个浏览器</option>
                       <option value="tags" {{if eq .ScopeMode "tags"}}selected{{end}}>按标签动态匹配</option>
+                      <option value="none" {{if eq .ScopeMode "none"}}selected{{end}}>不授权受管浏览器（仅临时会话专用）</option>
                     </select>
                   </label>
+                  <div data-scope-panel="none">
+                    <p class="notice info" style="margin:0">此模式下令牌仅限调用 <code>/api/v1/sessions</code>，访问 <code>/mcp</code> 一律返回 <code>403</code>，与持久化养号浏览器完全硬隔离。</p>
+                  </div>
                   <div data-scope-panel="single">
                     <label>选择单个浏览器
                       <select name="scope_browser_id">
@@ -2910,8 +2914,12 @@
           <option value="single">单个浏览器</option>
           <option value="browsers">指定多个浏览器</option>
           <option value="tags">按标签动态匹配</option>
+          <option value="none">不授权受管浏览器（仅临时会话专用）</option>
         </select>
       </label>
+      <div data-scope-panel="none">
+        <p class="notice info" style="margin:0">此模式下令牌仅限调用 <code>/api/v1/sessions</code>，访问 <code>/mcp</code> 一律返回 <code>403</code>，与持久化养号浏览器完全硬隔离。</p>
+      </div>
       <div data-scope-panel="single">
         <label>选择单个浏览器
           <select name="scope_browser_id">
@@ -4114,6 +4122,35 @@
       <button type="submit" class="btn-primary">保存并同步全局策略</button>
     </div>
   </form>
+
+  <div class="panel-heading" style="border-top:1px solid var(--border-subtle)">
+    <div>
+      <h2>临时自动化会话协议（<code>/api/v1/sessions</code> · CDP）总开关</h2>
+      <p>全局一键启停外部脚本临时会话入口；停用时同步强杀全集群全部活跃临时会话并返回 <code>503 protocol_disabled</code>，同时保留各节点配额配置以便随时恢复。</p>
+    </div>
+    <div class="inline-chips">
+      {{if .AutomationSessionsEnabled}}
+      <span class="badge success"><span class="badge-dot"></span>已启用</span>
+      {{else}}
+      <span class="badge danger"><span class="badge-dot"></span>已停用</span>
+      {{end}}
+      <span class="badge info tabular">当前活跃 {{.ActiveAutomationSessions}}</span>
+    </div>
+  </div>
+  <div class="panel-body">
+    <form class="dr-action-bar" method="post" action="/settings/automation-sessions" style="justify-content:space-between">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      {{if .AutomationSessionsEnabled}}
+      <input type="hidden" name="enabled" value="0">
+      <span class="field-help" style="margin:0">当前遵循各节点「临时自动化会话并发上限」（默认 0），单会话默认 30 分钟、支持滑动续期至最多 24 小时。</span>
+      <button type="submit" class="btn-danger">{{icon "stop"}}停用协议并强杀活跃会话</button>
+      {{else}}
+      <input type="hidden" name="enabled" value="1">
+      <span class="field-help" style="margin:0">协议已全局停用，全部 <code>/api/v1/sessions</code> 请求均被拒绝；点击右侧可按原有节点配额立即恢复。</span>
+      <button type="submit" class="btn-primary">{{icon "play"}}重新启用协议</button>
+      {{end}}
+    </form>
+  </div>
 </section>
 
 <section class="panel tab-pane" data-tab-pane="admin-settings" data-pane-name="credentials" hidden>

@@ -965,12 +965,22 @@
   document.querySelectorAll('[data-scope-picker]').forEach(picker => {
     const modeSel = picker.querySelector('[data-scope-mode]');
     const panels = [...picker.querySelectorAll('[data-scope-panel]')];
-    const syncScope = () => {
+    const credChk = picker.querySelector('input[name="allow_credential_fill"]');
+    const autoChk = picker.querySelector('input[name="allow_automation_sessions"]');
+    const syncScope = (fromChange) => {
       const mode = modeSel?.value || 'all';
       panels.forEach(panel => { panel.hidden = panel.dataset.scopePanel !== mode; });
+      const noManaged = mode === 'none';
+      if (credChk) {
+        if (noManaged) credChk.checked = false;
+        credChk.disabled = noManaged;
+      }
+      if (fromChange && noManaged && autoChk) {
+        autoChk.checked = true;
+      }
     };
-    modeSel?.addEventListener('change', syncScope);
-    syncScope();
+    modeSel?.addEventListener('change', () => syncScope(true));
+    syncScope(false);
     const tagInput = picker.querySelector('[data-scope-tags-input]');
     picker.querySelectorAll('[data-add-tag]').forEach(btn => {
       btn.addEventListener('click', () => {
