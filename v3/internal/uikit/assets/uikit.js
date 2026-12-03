@@ -967,6 +967,14 @@
     const panels = [...picker.querySelectorAll('[data-scope-panel]')];
     const credChk = picker.querySelector('input[name="allow_credential_fill"]');
     const autoChk = picker.querySelector('input[name="allow_automation_sessions"]');
+    const capWrap = picker.querySelector('[data-automation-cap-wrap]');
+    const capInput = picker.querySelector('input[name="max_automation_sessions"]');
+    const syncAutoCap = () => {
+      if (!capWrap || !autoChk) return;
+      const enabled = autoChk.checked;
+      capWrap.hidden = !enabled;
+      if (capInput) capInput.disabled = !enabled;
+    };
     const syncScope = (fromChange) => {
       const mode = modeSel?.value || 'all';
       panels.forEach(panel => { panel.hidden = panel.dataset.scopePanel !== mode; });
@@ -978,8 +986,10 @@
       if (fromChange && noManaged && autoChk) {
         autoChk.checked = true;
       }
+      syncAutoCap();
     };
     modeSel?.addEventListener('change', () => syncScope(true));
+    autoChk?.addEventListener('change', syncAutoCap);
     syncScope(false);
     const tagInput = picker.querySelector('[data-scope-tags-input]');
     picker.querySelectorAll('[data-add-tag]').forEach(btn => {

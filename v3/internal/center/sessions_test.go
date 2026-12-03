@@ -1200,6 +1200,7 @@ func TestAutomationSessionUIAndControls(t *testing.T) {
 		"scope_mode":                {"none"},
 		"expiry_mode":               {"permanent"},
 		"allow_automation_sessions": {"1"},
+		"max_automation_sessions":   {"3"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1208,8 +1209,46 @@ func TestAutomationSessionUIAndControls(t *testing.T) {
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("POST /tokens none status = %d", resp.StatusCode)
 	}
-	if !strings.Contains(getHTML("/tokens"), "仅临时会话（不授权受管浏览器）") {
-		t.Fatalf("/tokens missing none scope summary")
+	tokensNoneHTML := getHTML("/tokens")
+	if !strings.Contains(tokensNoneHTML, "仅临时会话（不授权受管浏览器）") ||
+		!strings.Contains(tokensNoneHTML, `<span class="badge info">临时自动化会话 · 上限 3</span>`) ||
+		!strings.Contains(tokensNoneHTML, `href="/audit/sessions"`) {
+		t.Fatalf("/tokens missing none scope summary, per-token cap badge or audit link")
+	}
+
+	if err := test.server.store.AppendSessionAudit(sqlstore.SessionAuditRecord{
+		SessionID: "sess-ui-1", CreatedAt: now - 90, EndedAt: now - 30, DurationMs: 60000,
+		TokenID: "tok-ui", TokenLabel: "ephemeral-only-ui", NodeID: enrollment.NodeID, NodeName: "ui-auto-node",
+		Engine: "camoufox", Protocol: "bidi", DisplayMode: "headless", Label: "scrape-1", RemoteIP: "127.0.0.1",
+		OK: true, EndReason: "client_delete",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := test.server.store.AppendSessionAudit(sqlstore.SessionAuditRecord{
+		CreatedAt: now - 10, DurationMs: 5, TokenID: "tok-ui", TokenLabel: "ephemeral-only-ui",
+		Engine: "camoufox", Protocol: "bidi", DisplayMode: "headless", Label: "scrape-2", RemoteIP: "127.0.0.1",
+		OK: false, ErrorCode: "token_quota_exceeded", Summary: "token automation session concurrency limit reached",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	auditHTML := getHTML("/audit/sessions")
+	for _, want := range []string{
+		"临时会话审计",
+		"sess-ui-1",
+		"scrape-1",
+		"scrape-2",
+		"camoufox · bidi",
+		"客户端删除",
+		"失败 token_quota_exceeded",
+		"50.0%",
+	} {
+		if !strings.Contains(auditHTML, want) {
+			t.Fatalf("/audit/sessions missing %q", want)
+		}
+	}
+	auditErrHTML := getHTML("/audit/sessions?result=err&engine=camoufox")
+	if !strings.Contains(auditErrHTML, "scrape-2") || strings.Contains(auditErrHTML, "sess-ui-1") {
+		t.Fatalf("/audit/sessions error filter mismatch")
 	}
 
 	settingsHTML := getHTML("/settings?tab=policies")

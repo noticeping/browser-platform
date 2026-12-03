@@ -9,7 +9,10 @@
       <strong>活跃临时自动化会话</strong>
       <span class="badge info tabular">{{len .ActiveSessions}}</span>
     </div>
-    <span class="ephemeral-sessions-hint">与受管持久化浏览器完全隔离，到期或令牌吊销后自动清理</span>
+    <div class="inline-chips">
+      <span class="ephemeral-sessions-hint">与受管持久化浏览器完全隔离，到期或令牌吊销后自动清理</span>
+      <a class="button btn-quiet btn-xs" href="/audit/sessions">审计记录</a>
+    </div>
   </div>
   <div class="ephemeral-session-list">
     {{range .ActiveSessions}}
@@ -2688,6 +2691,7 @@
     </div>
     <div class="panel-heading-actions">
       <a class="button btn-quiet" href="/audit/mcp">{{icon "eye"}}MCP 调用审计</a>
+      <a class="button btn-quiet" href="/audit/sessions">{{icon "command"}}临时会话审计</a>
       <button type="button" class="btn-primary" data-modal-open="create-mcp-token">{{icon "plus"}}新建 MCP 令牌</button>
     </div>
   </div>
@@ -2733,7 +2737,7 @@
             {{if or .AllowCredentialFill .AllowAutomationSessions}}
             <div class="inline-chips" style="margin-top:4px">
               {{if .AllowCredentialFill}}<span class="badge warning">允许 AI 填密</span>{{end}}
-              {{if .AllowAutomationSessions}}<span class="badge info">临时自动化会话</span>{{end}}
+              {{if .AllowAutomationSessions}}<span class="badge info">临时自动化会话{{if gt .MaxAutomationSessions 0}} · 上限 {{.MaxAutomationSessions}}{{end}}</span>{{end}}
             </div>
             {{end}}
           </td>
@@ -2846,6 +2850,9 @@
                   <label class="check-label">
                     <input type="checkbox" name="allow_automation_sessions" value="1" {{if .AllowAutomationSessions}}checked{{end}}>
                     <span>允许此令牌通过 <code>/api/v1/sessions</code> 创建与连接临时自动化会话（关闭后立即终止该令牌名下活跃会话）</span>
+                  </label>
+                  <label data-automation-cap-wrap>单令牌最大并发临时会话数（0 = 不限，1–64）
+                    <input type="number" name="max_automation_sessions" min="0" max="64" value="{{.MaxAutomationSessions}}" placeholder="0">
                   </label>
                 </div>
                 <div class="modal-footer">
@@ -2965,6 +2972,9 @@
         <input type="checkbox" name="allow_automation_sessions" value="1">
         <span>允许此令牌通过 <code>/api/v1/sessions</code> 创建与连接临时自动化会话（默认关闭）</span>
       </label>
+      <label data-automation-cap-wrap>单令牌最大并发临时会话数（0 = 不限，1–64）
+        <input type="number" name="max_automation_sessions" min="0" max="64" value="0" placeholder="0">
+      </label>
     </div>
     <div class="modal-footer">
       <button type="button" class="btn-quiet" data-modal-close>取消</button>
@@ -3076,6 +3086,119 @@
   <div class="empty-state">
     <strong>暂无符合条件的 MCP 调用审计记录</strong>
     <p>AI 客户端通过 <code>/mcp</code> 发起工具调用后，每次调用的耗时、令牌归属与结果会自动记录在此。</p>
+  </div>
+  {{end}}
+</section>
+{{end}}
+
+{{define "session-audit-header"}}{{end}}
+
+{{define "session-audit-body"}}
+<div class="stats-grid">
+  <div class="stat-card">
+    <div><p>筛选请求总数</p><strong class="tabular">{{.Summary.Total}}</strong><small>成功 {{.Summary.Succeeded}} / 失败 {{.Summary.Failed}}</small></div>
+    <span class="stat-icon">{{icon "command"}}</span>
+  </div>
+  <div class="stat-card">
+    <div><p>创建成功率</p><strong class="tabular">{{.SuccessRateText}}</strong><small>按当前筛选范围统计</small></div>
+    <span class="stat-icon green">{{icon "shield"}}</span>
+  </div>
+  <div class="stat-card">
+    <div><p>运行中 / 已结束</p><strong class="tabular">{{.Summary.Running}} / {{.Summary.Finished}}</strong><small>生命周期自动闭环追踪</small></div>
+    <span class="stat-icon">{{icon "cpu"}}</span>
+  </div>
+  <div class="stat-card">
+    <div><p>平均运行时长</p><strong class="tabular">{{.Summary.AvgDuration}}</strong><small>仅统计已结束会话（保留近 1 万条）</small></div>
+    <span class="stat-icon amber">{{icon "refresh"}}</span>
+  </div>
+</div>
+
+<section class="panel">
+  <form class="table-toolbar" method="get" action="/audit/sessions">
+    <select class="filter-select" name="token_id" aria-label="按令牌筛选">
+      <option value="">全部令牌</option>
+      {{$curT := .Filter.TokenID}}
+      {{range .Tokens}}<option value="{{.ID}}" {{if eq $curT .ID}}selected{{end}}>{{.Name}}</option>{{end}}
+    </select>
+    <select class="filter-select" name="node_id" aria-label="按节点筛选">
+      <option value="">全部节点</option>
+      {{$curN := .Filter.NodeID}}
+      {{range .Nodes}}<option value="{{.ID}}" {{if eq $curN .ID}}selected{{end}}>{{.Name}}</option>{{end}}
+    </select>
+    <select class="filter-select" name="engine" aria-label="按引擎筛选">
+      <option value="" {{if eq .Filter.Engine ""}}selected{{end}}>全部内核</option>
+      <option value="chromix" {{if eq .Filter.Engine "chromix"}}selected{{end}}>Chromix (CDP)</option>
+      <option value="camoufox" {{if eq .Filter.Engine "camoufox"}}selected{{end}}>Camoufox (BiDi)</option>
+    </select>
+    <select class="filter-select" name="result" aria-label="按结果筛选">
+      <option value="" {{if eq .Filter.Result ""}}selected{{end}}>全部状态</option>
+      <option value="running" {{if eq .Filter.Result "running"}}selected{{end}}>运行中</option>
+      <option value="ok" {{if eq .Filter.Result "ok"}}selected{{end}}>创建成功</option>
+      <option value="err" {{if eq .Filter.Result "err"}}selected{{end}}>创建失败</option>
+    </select>
+    <input type="search" class="search-input" name="q" value="{{.Filter.Query}}" placeholder="搜索 Session ID、标签、错误码或节点…">
+    <select class="filter-select" name="limit" aria-label="每页条数">
+      <option value="20" {{if eq .Filter.Limit 20}}selected{{end}}>20 条 / 页</option>
+      <option value="50" {{if eq .Filter.Limit 50}}selected{{end}}>50 条 / 页</option>
+      <option value="100" {{if eq .Filter.Limit 100}}selected{{end}}>100 条 / 页</option>
+      <option value="200" {{if eq .Filter.Limit 200}}selected{{end}}>200 条 / 页</option>
+    </select>
+    <button type="submit" class="btn-primary btn-sm">{{icon "search"}}筛选</button>
+    <a class="button btn-quiet btn-sm" href="/audit/sessions">重置</a>
+  </form>
+  {{if or .Summary.TopEngines .Summary.TopErrors}}
+  <div class="facet-bar">
+    {{if .Summary.TopEngines}}
+    <span class="facet-label">内核分布：</span>
+    {{range .Summary.TopEngines}}<span class="tag-pill">{{.Name}} ({{.Count}})</span>{{end}}
+    {{end}}
+    {{if .Summary.TopErrors}}
+    <span class="facet-label" style="margin-left:8px">主要错误码：</span>
+    {{range .Summary.TopErrors}}<a class="tag-pill" href="/audit/sessions?result=err&amp;q={{.Name}}">{{.Name}} ({{.Count}})</a>{{end}}
+    {{end}}
+  </div>
+  {{end}}
+  {{if .Rows}}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>创建时间 (UTC)</th><th>调用令牌</th><th>调度节点</th><th>内核与模式</th><th>会话 / 标签</th><th>时长</th><th>来源 IP</th><th>状态 / 退出原因</th></tr></thead>
+      <tbody>
+        {{range .Rows}}
+        <tr>
+          <td class="mono tabular">{{.TimeText}}</td>
+          <td><span class="cell-primary">{{.TokenLabel}}</span></td>
+          <td>{{if .NodeName}}<span class="cell-primary">{{.NodeName}}</span>{{else}}<span class="cell-sub">—</span>{{end}}</td>
+          <td>
+            {{if .Engine}}<span class="badge">{{.Engine}}{{if .Protocol}} · {{.Protocol}}{{end}}</span>{{else}}<span class="cell-sub">—</span>{{end}}
+            {{if .DisplayMode}}<span class="cell-sub">{{.DisplayMode}}</span>{{end}}
+          </td>
+          <td>
+            {{if .Label}}<span class="cell-primary">{{.Label}}</span>{{end}}
+            {{if .SessionID}}<span class="cell-sub mono">{{.SessionID}}</span>{{else if not .Label}}<span class="cell-sub">—</span>{{end}}
+          </td>
+          <td class="mono tabular">{{.DurationText}}</td>
+          <td class="mono">{{if .RemoteIP}}{{.RemoteIP}}{{else}}—{{end}}</td>
+          <td>
+            <span class="badge {{.StatusTone}}"{{if .Summary}} title="{{.Summary}}"{{end}}>{{.StatusText}}</span>
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{if gt .TotalPages 1}}
+  <nav class="pagination" aria-label="临时会话审计分页">
+    {{if .FirstURL}}<a class="button btn-quiet btn-sm" href="{{.FirstURL}}">首页</a>{{end}}
+    {{if .PrevURL}}<a class="button btn-quiet btn-sm" href="{{.PrevURL}}">← 上一页</a>{{end}}
+    <span class="tabular" style="font-size:12px;color:var(--text-muted);margin:0 4px">第 {{.Page}} / {{.TotalPages}} 页（共 {{.Total}} 条）</span>
+    {{if .NextURL}}<a class="button btn-quiet btn-sm" href="{{.NextURL}}">下一页 →</a>{{end}}
+    {{if .LastURL}}<a class="button btn-quiet btn-sm" href="{{.LastURL}}">末页</a>{{end}}
+  </nav>
+  {{end}}
+  {{else}}
+  <div class="empty-state">
+    <strong>暂无符合条件的临时会话审计记录</strong>
+    <p>外部脚本通过 <code>/api/v1/sessions</code> 创建临时自动化会话后，生命周期、退出原因与错误码会自动记录在此。</p>
   </div>
   {{end}}
 </section>

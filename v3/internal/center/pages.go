@@ -81,6 +81,8 @@ func (s *Server) handlePageGet(w http.ResponseWriter, r *http.Request, sessionID
 		s.renderTokens(w, csrf, flash)
 	case "/audit/mcp":
 		s.renderMCPAudit(w, r, csrf, flash)
+	case "/audit/sessions":
+		s.renderSessionAudit(w, r, csrf, flash)
 	case "/migrations":
 		s.renderMigrations(w, csrf, flash)
 	case "/commands":

@@ -372,12 +372,8 @@ func (s *Server) createAutomationSession(w http.ResponseWriter, r *http.Request)
 	}
 	slotReleased = true
 	s.autoSessMu.Unlock()
-	createdAt := summary.CreatedAt
-	if createdAt <= 0 {
-		createdAt = s.now().Unix()
-	}
 	_ = s.store.AppendSessionAudit(sqlstore.SessionAuditRecord{
-		SessionID: summary.SessionID, CreatedAt: createdAt,
+		SessionID: summary.SessionID, CreatedAt: s.now().Unix(),
 		TokenID: record.TokenHash, TokenLabel: record.Label,
 		NodeID: candidate.NodeID, NodeName: candidate.NodeName,
 		Engine: summary.Engine, Protocol: summary.Protocol, DisplayMode: summary.DisplayMode,

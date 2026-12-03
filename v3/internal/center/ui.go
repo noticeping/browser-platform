@@ -439,6 +439,7 @@ type TokenSummaryRow struct {
 	ScopeChips              []string
 	AllowCredentialFill     bool
 	AllowAutomationSessions bool
+	MaxAutomationSessions   int
 	ExpiresDate             string
 	ExpiresText             string
 	LastUsedText            string
@@ -491,6 +492,57 @@ type MCPAuditPageView struct {
 	Browsers        []PresetChoice
 	Tokens          []PresetChoice
 	Rows            []MCPAuditRowView
+}
+
+type SessionAuditSummary struct {
+	Total       int
+	Succeeded   int
+	Failed      int
+	Running     int
+	Finished    int
+	SuccessRate float64
+	AvgDuration string
+	TopEngines  []MCPAuditCount
+	TopErrors   []MCPAuditCount
+}
+
+type SessionAuditRowView struct {
+	ID           int64
+	SessionID    string
+	TimeText     string
+	TokenID      string
+	TokenLabel   string
+	NodeID       string
+	NodeName     string
+	Engine       string
+	Protocol     string
+	DisplayMode  string
+	Label        string
+	DurationText string
+	RemoteIP     string
+	OK           bool
+	Running      bool
+	StatusText   string
+	StatusTone   string
+	ErrorCode    string
+	Summary      string
+}
+
+type SessionAuditPageView struct {
+	CSRF            string
+	Summary         SessionAuditSummary
+	SuccessRateText string
+	Filter          sqlstore.SessionAuditFilter
+	Total           int
+	Page            int
+	TotalPages      int
+	FirstURL        string
+	PrevURL         string
+	NextURL         string
+	LastURL         string
+	Nodes           []PresetChoice
+	Tokens          []PresetChoice
+	Rows            []SessionAuditRowView
 }
 
 type OAuthAuthorizePageView struct {
@@ -625,6 +677,7 @@ func CenterNavGroups(conflictBadge string) []uikit.NavGroup {
 				{Key: "proxies", Label: "网络代理", Href: "/proxies", Icon: "proxy"},
 				{Key: "tokens", Label: "令牌管理", Href: "/tokens", Icon: "token"},
 				{Key: "audit_mcp", Label: "MCP 调用审计", Href: "/audit/mcp", Icon: "eye"},
+				{Key: "audit_sessions", Label: "临时会话审计", Href: "/audit/sessions", Icon: "command"},
 			},
 		},
 		{
@@ -766,6 +819,18 @@ func RenderMCPAuditPage(w http.ResponseWriter, status int, meta PageMeta, view M
 	return renderCenterShell(w, status, meta, header, body)
 }
 
+func RenderSessionAuditPage(w http.ResponseWriter, status int, meta PageMeta, view SessionAuditPageView) error {
+	header, err := renderCenterFragment("session-audit-header", view)
+	if err != nil {
+		return err
+	}
+	body, err := renderCenterFragment("session-audit-body", view)
+	if err != nil {
+		return err
+	}
+	return renderCenterShell(w, status, meta, header, body)
+}
+
 func RenderOAuthAuthorizePage(w http.ResponseWriter, status int, meta PageMeta, view OAuthAuthorizePageView) error {
 	body, err := renderCenterFragment("oauth-authorize-body", view)
 	if err != nil {
@@ -815,7 +880,7 @@ func renderCenterShell(w http.ResponseWriter, status int, meta PageMeta, header,
 	})
 }
 
-func renderCenterFragment[T DirectoryView | CenterBrowserDetailView | NodesPageView | NodeEnginesPageView | NodeEnrollView | FingerprintsPageView | FingerprintHealthPageView | ProxiesPageView | TokensPageView | MCPAuditPageView | OAuthAuthorizePageView | MigrationsPageView | CommandsPageView | CenterSettingsView](name string, data T) (template.HTML, error) {
+func renderCenterFragment[T DirectoryView | CenterBrowserDetailView | NodesPageView | NodeEnginesPageView | NodeEnrollView | FingerprintsPageView | FingerprintHealthPageView | ProxiesPageView | TokensPageView | MCPAuditPageView | SessionAuditPageView | OAuthAuthorizePageView | MigrationsPageView | CommandsPageView | CenterSettingsView](name string, data T) (template.HTML, error) {
 	var buf bytes.Buffer
 	if err := centerTemplates.ExecuteTemplate(&buf, name, data); err != nil {
 		return "", err
