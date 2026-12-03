@@ -24,6 +24,7 @@ Status: implemented
    - Docker Tier 1 下 `bp-worker` 协议无关地解析控制端点（缺失或半写 JSON 按 `25ms` 轮询最长 `15s`），在 `BP_CONTROL_SOCKET=/run/bp-display/control.sock` 建立 `0600` 私有 Unix Socket 双向桥接至容器内回环端口，宿主机零暴露调试 TCP 端口；Native 与 Docker worker 的 `headless` 浏览器进程均显式移除继承的 `DISPLAY`。
 3. **L3 先杀后删的协议无关运行时与崩溃回收（`noderuntime/{proc_*,native,docker,sessions}.go` + `nodeweb/sessions.go`）**：
    - 原生模式为临时浏览器与显示进程各自建立 Unix 进程组，原子写入 `runtime/proc.json`，清理与节点启动扫残均执行「先杀进程组（`SIGTERM` → 等待 → `SIGKILL`），再删目录」；Docker Tier 1 临时 `worker`/`relay` 容器仅打 `io.bp.v3.ephemeral_session` 标签且不携带 `io.bp.v3.browser_id`，`Reattach` 自动跳过，`CleanupEphemeral` 按标签清理容器与内部隔离网络。
+   - 受管浏览器的回环自动化统一由无状态 `ProtocolTarget` 提供。每个动作建立短 WebSocket 并在动作结束后关闭；CDP 先附加优先选出的顶层页面，BiDi 每次短连接执行 `session.new`、选择顶层 browsing context 并在结束前发送 `session.end`。客户端帧使用随机掩码，处理扩展长度、分片及 Ping/Pong。FP5 通过 CDP `Target.createTarget` 或 BiDi 后台 `browsingContext.create` 建立隐藏标签，在原协议会话内关闭该标签，保持前台 URL 与焦点不变。管理器优先发协议关闭并等待进程退出，控制端点不可用或协议关闭失败时回退到进程句柄；直接桌面与临时浏览器进程设置有限 `Cmd.WaitDelay`，避免退出时继承日志管道的子进程阻塞进程组回收。
    - `SessionManager` 纯内存管理临时会话（不落 `node.db`），从 `engines.DefaultAutomationPlugins()` 初始化插件表，`Capabilities()` 通过 `AutomationPlugin` 接口动态生成 `engine_protocols`（与已安装引擎列表 `installed_engines` 正交）和 `display_modes`；并发配额在满额遇 `sessionStopping` 退场会话时最多等待 `3s` 释放，时限采用默认 `30m`、初始最长 `2h`、`/extend` 滑动续期窗口 `now + 2h` 且绝对生命周期硬顶 `24h`（配合 `60s` 断线宽限重连）。
 4. **L4 中心零落库网关、`engine_protocols` 调度与全链路安全（`v3/internal/sqlstore` + `v3/internal/center/sessions.go`）**：
    - 节点 `max_ephemeral_sessions` 默认 `0`（显式保护主力养号节点，管理员在 `/nodes` 开启 `1..64`）；`/settings?tab=policies` 提供 `automation_sessions_enabled` 协议总开关（停用即全量强杀活跃会话并返回 `503 protocol_disabled`，保留节点配额便于一键恢复）。
@@ -35,6 +36,7 @@ Status: implemented
 
 - **保留旧版扁平 `protocols` 心跳字段与 `cdp_ws_url` 响应兼容层**：在滚动灰度升级期间保留双字段可容忍旧版节点与旧客户端过渡；但系统处于开发测试期且无线上旧外部客户端依赖，保留扁平回退会引入 `engine_protocols` 缺失分支和双字段响应噪音，反而违背简洁架构约束，因此直接移除旧字段，统一收敛到 `engine_protocols` 与单一 `ws_url`。
 - **为控制协议再建动态适配器注册表**：注册表可以在继续增加协议时动态分派并把端点解析器封装在独立工厂中；但当前只有两个静态内核插件，`AutomationPlugin` 接口已提供唯一的引擎/协议解析事实源，L2 的 CDP 与 BiDi 解析直接分派最扁平清晰，避免提前过度抽象。
+- **为每个浏览器维持常驻协议连接与重连状态机**：常驻连接可减少高频连续动作的握手开销；但 MCP 动作相互独立，且 BiDi 连接有显式会话生命周期，短连接能让每个操作自行收尾并避免增加并发连接与重连状态，因此按动作连接并关闭。
 - **直接复用持久化浏览器实例并开放远程调试开关**：实现路径更短，无需新增 `SessionManager`；但会导致脚本操作与长期养号 Cookie/本地胶囊封存/人机协同状态互相污染，且难以实现毫秒级即用即毁与 `headless` 零显示进程运行。
 - **将临时会话持久化写入 `center.db` / `node.db`**：便于中心重启后继续允许原客户端重新取回 `connect_secret`；但临时会话本质上是短命易失资源，落库会带来中心重启孤儿记录清洗复杂性并污染中心灾备快照。
 
@@ -47,10 +49,12 @@ Status: implemented
 - **代价与边界**：
   - 中心与节点需同步更新至支持 `engine_protocols` 与单字段 `ws_url` 的版本（无旧 `protocols` / `cdp_ws_url` 向下兼容）。
   - 中心重启后心跳重建的 `恢复追踪` 会话不再持有原内存 `connect_secret`，仅支持管理员观测、裸看屏与强杀。
+  - MCP 协议动作会重复执行 WebSocket 握手；BiDi 操作依赖内核允许会话访问系统页面脚本能力。静默 FP5 标签只在探针期间存在，协议关闭失败仍由受管进程回收兜底。
   - Unix 进程组强杀依赖类 Unix 平台，Windows 仅依赖普通进程终止；高并发控制流吞吐受中心与节点间 mTLS 带宽及节点 `max_ephemeral_sessions` 配额约束。
 - **验证证据**：
   - 三端静态门禁：`GOOS=linux/darwin/windows go vet ./...`、`./scripts/ci-check.sh` 与 `npm run verify-notes` 全部通过。
   - 单元测试：覆盖 `engines`（`AutomationPlugin`、`ResolveAutomationTarget`、Camoufox headless/BiDi 与持久化字节不变）、`noderuntime`（`ParseControlEndpoint`、`DialLoopback`、`RewriteUpgrade`、PGID 清理、Docker 标签隔离、Chromix/Camoufox 完整生命周期）、`cmd/bp-worker`（BiDi 桥接与半写 JSON 重试）、`nodeweb`、`sqlstore` 与 `center`（`EngineProtocols` 调度、`400`/`422`/`429`/`503` 错误码、mTLS 隧道 BiDi WS 代理、令牌联动、心跳恢复、UI 渲染）。
+  - `ProtocolTarget` 单测覆盖大帧、协议请求映射、URL 边界、协议停机回退与静默探针分派；在预装内核存在的 Linux 环境中，真实 `Chromix 157` 与 `Camoufox 159` 门禁逐项验证 webdriver、DOM 输入、截图、FP5 隐藏标签回收和浏览器进程退出。
   - 隔离真实双内核 Native 端到端实测：使用真实编译的 `bp-center`、`bp-node`、`bp-display`（`Xvnc` + `Openbox`）、真实 `Chromix 157.0.8103.78` 与 `Camoufox 159.0-beta.43` 及 `puppeteer-core`（同时使用 `protocol: 'cdp'` 与 `protocol: 'webDriverBiDi'`），四并发运行 `chromix+headless`、`chromix+xvnc`、`camoufox+headless`、`camoufox+xvnc`，实测通过 `scope_mode=none` `/mcp` 403 隔离、`camoufox+cdp` 400 校验、响应仅含 `ws_url` 无 `cdp_ws_url`、四路并行 DOM 读写/点击/PNG 截图、双 Camoufox 会话 `navigator.webdriver === false` 与 `America/Los_Angeles` 时区伪装、管理台 `/` 状态条与裸看屏 200/404、Camoufox 断线宽限重连（`pages=2`）、配额为 `1` 时 `await camoufoxBrowser.close()` 后零等待立即重建（`848ms` 完成退出+重建+BiDi 连接校验）以及销毁后零残留目录与零孤儿进程。
   - 隔离真实 Docker Tier 1 `bp-worker` BiDi 桥接与生产容器实测：在真实 Docker Engine 下验证非 Root 容器 `headless` 移除 `DISPLAY`、半写 `WebDriverBiDiServer.json` 重试与跨命名空间 `control.sock` 桥接；并在 `hostdzire` 节点使用生产镜像 `ghcr.io/noticeping/bp-worker:v3-xvnc` + 真实 `Camoufox 159.0-beta.43` 实测通过 `headless`（`2592ms` / `408.7 MiB` / `webdriver=False`）与 `xvnc`（`3557ms` / `502.6 MiB` / `view.sock 200` / `webdriver=False`）双模式及 `browser.close` 零残留退出。
   - 隔离治理与可观测性真实 E2E：真实 `bp-center` + `bp-node` + `Camoufox 159` + `puppeteer-core` 实测通过 `GET /api/v1/sessions/capabilities`、单令牌上限 `=1` 双并发请求原子竞争（精确 `201 + 429 token_quota_exceeded`）、`await browser.close()` 后 `671ms` 零等待重建以及 `/audit/sessions` 完整三态审计与 KPI 渲染。

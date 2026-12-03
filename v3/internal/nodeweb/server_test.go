@@ -3,6 +3,7 @@ package nodeweb
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -343,6 +344,91 @@ func TestDirectBrowserIsExemptFromDisconnectedIdleStop(t *testing.T) {
 	if err := node.manager.Stop(ctx, "direct-idle"); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestMCPDispatchesDirectBrowserToProtocolTarget(t *testing.T) {
+	root := t.TempDir()
+	node, err := New(Config{Dir: root, PanelOrigin: "http://127.0.0.1", RecoveryPassphrase: "test-node-recovery-passphrase",
+		Backend: "native", EngineRoot: filepath.Join(root, "engines"), RuntimeBackend: &protocolTargetTestBackend{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := node.Close(); err != nil {
+			t.Errorf("close node: %v", err)
+		}
+	})
+	if err := node.store.CreateBrowser("direct-protocol", 1); err != nil {
+		t.Fatal(err)
+	}
+	fingerprint, err := json.Marshal(noderuntime.FingerprintConfig{
+		Seed: 9, Persona: fptemplates.DeriveRoundPersona("direct-protocol", "chromix", "round", ""),
+		Region: fptemplates.BuiltinRegions()[0], Display: fptemplates.BuiltinDisplays()[0], OSPersona: "linux",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := node.store.UpdateBrowserConfig("direct-protocol", func(config *sqlstore.BrowserConfig) error {
+		config.Engine = "chromix"
+		config.DisplayDriver = "direct"
+		config.FingerprintJSON = string(fingerprint)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := node.manager.Start(context.Background(), "direct-protocol", noderuntime.UnlockMaterial{}); err != nil {
+		t.Fatal(err)
+	}
+	target, err := (mcpTargets{server: node}).Target("direct-protocol")
+	if err != nil {
+		t.Fatal(err)
+	}
+	protocolTarget, ok := target.(*noderuntime.ProtocolTarget)
+	if !ok {
+		t.Fatalf("direct MCP target type = %T", target)
+	}
+	if capabilities := protocolTarget.Capabilities(); !capabilities.VisualInput || !capabilities.Lifecycle {
+		t.Fatalf("direct MCP target capabilities = %+v", capabilities)
+	}
+}
+
+type protocolTargetTestBackend struct{}
+
+func (*protocolTargetTestBackend) Name() string       { return "native" }
+func (*protocolTargetTestBackend) IsolationTier() int { return 2 }
+func (*protocolTargetTestBackend) Reattach(context.Context) ([]noderuntime.InstanceHandle, error) {
+	return nil, nil
+}
+func (*protocolTargetTestBackend) Start(_ context.Context, spec noderuntime.BackendStartSpec) (noderuntime.InstanceHandle, error) {
+	endpointPath := filepath.Join(spec.ProfileDir, "engine-data", spec.Launch.ControlEndpointFile)
+	if err := os.MkdirAll(filepath.Dir(endpointPath), 0o700); err != nil {
+		return nil, err
+	}
+	if spec.Launch.ControlProtocol != "cdp" {
+		return nil, errors.New("test browser did not launch with CDP")
+	}
+	if err := os.WriteFile(endpointPath, []byte("1\n/devtools/browser/mock\n"), 0o600); err != nil {
+		return nil, err
+	}
+	return &protocolTargetTestHandle{id: spec.BrowserID, exited: make(chan noderuntime.ExitEvent, 1)}, nil
+}
+
+type protocolTargetTestHandle struct {
+	id       string
+	exited   chan noderuntime.ExitEvent
+	stopOnce sync.Once
+}
+
+func (handle *protocolTargetTestHandle) ID() string                             { return handle.id }
+func (*protocolTargetTestHandle) DisplaySocketPath() string                     { return "" }
+func (*protocolTargetTestHandle) DisplayEnv() string                            { return "" }
+func (*protocolTargetTestHandle) AutomationSocketPath() string                  { return "" }
+func (handle *protocolTargetTestHandle) WaitExit() <-chan noderuntime.ExitEvent { return handle.exited }
+func (handle *protocolTargetTestHandle) RequestGracefulStop(context.Context) error {
+	handle.stopOnce.Do(func() {
+		handle.exited <- noderuntime.ExitEvent{BrowserID: handle.id, ExitedAt: time.Now()}
+	})
+	return nil
 }
 
 func TestDockerDisplayDriverImagesReportAvailableDrivers(t *testing.T) {

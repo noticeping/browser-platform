@@ -497,6 +497,70 @@ func (m *Manager) ControlEndpoint(ctx context.Context, browserID string) (Contro
 	}
 }
 
+func (m *Manager) ProtocolTarget(ctx context.Context, browserID string) (*ProtocolTarget, error) {
+	m.mu.Lock()
+	entry := m.running[browserID]
+	m.mu.Unlock()
+	if entry == nil {
+		return nil, sql.ErrNoRows
+	}
+	if entry.controlProtocol == "" {
+		return nil, errors.New("browser has no control protocol")
+	}
+	endpoint, err := m.ControlEndpoint(ctx, browserID)
+	if err != nil {
+		return nil, err
+	}
+	return NewProtocolTarget(entry.controlProtocol, endpoint), nil
+}
+
+func (m *Manager) peekProtocolTarget(browserID string, entry *runningInstance) (*ProtocolTarget, bool) {
+	if entry.controlProtocol == "" {
+		return nil, false
+	}
+	m.mu.Lock()
+	if entry.controlEndpoint != nil {
+		endpoint := *entry.controlEndpoint
+		m.mu.Unlock()
+		return NewProtocolTarget(entry.controlProtocol, endpoint), true
+	}
+	m.mu.Unlock()
+	if entry.controlEndpointFile == "" {
+		return nil, false
+	}
+	encoded, err := os.ReadFile(filepath.Join(entry.userDataDir, entry.controlEndpointFile))
+	if err != nil {
+		return nil, false
+	}
+	endpoint, err := ParseControlEndpoint(entry.controlProtocol, encoded)
+	if err != nil {
+		return nil, false
+	}
+	m.mu.Lock()
+	if m.running[browserID] == entry {
+		entry.controlEndpoint = &endpoint
+	}
+	m.mu.Unlock()
+	return NewProtocolTarget(entry.controlProtocol, endpoint), true
+}
+
+func (m *Manager) gracefulStopEntry(ctx context.Context, browserID string, entry *runningInstance) error {
+	if target, ok := m.peekProtocolTarget(browserID, entry); ok {
+		closeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		err := target.CloseBrowser(closeCtx)
+		if err == nil {
+			select {
+			case <-entry.exited:
+				cancel()
+				return nil
+			case <-closeCtx.Done():
+			}
+		}
+		cancel()
+	}
+	return entry.handle.RequestGracefulStop(ctx)
+}
+
 func (m *Manager) Stop(ctx context.Context, browserID string) error {
 	m.mu.Lock()
 	entry := m.running[browserID]
@@ -504,7 +568,7 @@ func (m *Manager) Stop(ctx context.Context, browserID string) error {
 	if entry == nil {
 		return sql.ErrNoRows
 	}
-	return entry.handle.RequestGracefulStop(ctx)
+	return m.gracefulStopEntry(ctx, browserID, entry)
 }
 
 func (m *Manager) RunningPID(browserID string) int {
@@ -689,7 +753,7 @@ func (m *Manager) CloseAccountRound(ctx context.Context, browserID string) (Roun
 		if err := writeControlState(entry.controlDir, browser.Config.ResinJSON, time.Time{}); err != nil {
 			return RoundStatus{}, err
 		}
-		if err := entry.handle.RequestGracefulStop(ctx); err != nil {
+		if err := m.gracefulStopEntry(ctx, browserID, entry); err != nil {
 			return RoundStatus{}, err
 		}
 		select {
@@ -756,7 +820,7 @@ func (m *Manager) stopAndWait(ctx context.Context, browserID string) error {
 	if entry == nil {
 		return nil
 	}
-	if err := entry.handle.RequestGracefulStop(ctx); err != nil {
+	if err := m.gracefulStopEntry(ctx, browserID, entry); err != nil {
 		return err
 	}
 	select {
@@ -1217,7 +1281,7 @@ func (m *Manager) ObserveEpoch(browserID string, epoch uint64, isOwner bool) err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return entry.handle.RequestGracefulStop(ctx)
+	return m.gracefulStopEntry(ctx, browserID, entry)
 }
 
 func (m *Manager) InspectLatestCapsuleHeader(browserID string) (capsule.PublicHeader, error) {
@@ -1543,7 +1607,7 @@ func (m *Manager) expireInstance(browserID string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = entry.handle.RequestGracefulStop(ctx)
+	_ = m.gracefulStopEntry(ctx, browserID, entry)
 }
 
 func parseFingerprint(encoded string) (FingerprintConfig, error) {
@@ -1678,7 +1742,7 @@ func (m *Manager) Close() {
 		if len(entries) > 0 {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			for _, entry := range entries {
-				_ = entry.handle.RequestGracefulStop(ctx)
+				_ = m.gracefulStopEntry(ctx, entry.handle.ID(), entry)
 			}
 			cancel()
 			deadline := time.NewTimer(6 * time.Second)

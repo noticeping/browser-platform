@@ -1,10 +1,14 @@
 package nodeweb
 
 import (
+	"bufio"
 	"context"
+	"crypto/sha1"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -287,6 +291,183 @@ func TestRunFingerprintProbeFallsBackToObserveHeaders(t *testing.T) {
 	if observed.HTTPAcceptLanguage != "fr-FR,fr;q=0.9" {
 		t.Fatalf("Accept-Language fallback = %q", observed.HTTPAcceptLanguage)
 	}
+}
+
+func TestRunProtocolFingerprintProbeUsesBackgroundTargetWithoutTabKeys(t *testing.T) {
+	commands := make(chan string, 8)
+	server := startProtocolProbeControlServer(t, commands)
+	target := noderuntime.NewProtocolTarget("cdp", noderuntime.ControlEndpoint{Host: "127.0.0.1", Port: protocolProbePort(t, server.URL), Path: "/devtools/browser/probe"})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	observed, err := runFingerprintProbe(ctx, target, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if observed.UserAgent != "protocol-probe" || observed.HTTPUserAgent != "protocol-probe" || observed.HTTPAcceptLanguage != "en-US,en;q=0.9" {
+		t.Fatalf("protocol probe observation = %+v", observed)
+	}
+	methods := make(map[string]int)
+	for len(commands) > 0 {
+		methods[<-commands]++
+	}
+	if methods["Target.createTarget"] != 1 || methods["Target.attachToTarget"] != 1 || methods["Target.closeTarget"] != 1 {
+		t.Fatalf("background target methods = %v", methods)
+	}
+	for method := range methods {
+		if strings.HasPrefix(method, "Input.") {
+			t.Fatalf("protocol FP5 probe sent interactive input method %q", method)
+		}
+	}
+}
+
+func startProtocolProbeControlServer(t *testing.T, commands chan<- string) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hijacker, ok := w.(http.Hijacker)
+		if !ok {
+			http.Error(w, "websocket upgrade unavailable", http.StatusInternalServerError)
+			return
+		}
+		connection, buffered, err := hijacker.Hijack()
+		if err != nil {
+			return
+		}
+		defer connection.Close()
+		accept := sha1.Sum([]byte(r.Header.Get("Sec-WebSocket-Key") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+		_, _ = fmt.Fprintf(buffered, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n", base64.StdEncoding.EncodeToString(accept[:]))
+		if buffered.Flush() != nil {
+			return
+		}
+		for {
+			frame, err := readProtocolProbeFrame(buffered.Reader)
+			if err != nil {
+				return
+			}
+			var request struct {
+				ID     uint64          `json:"id"`
+				Method string          `json:"method"`
+				Params json.RawMessage `json:"params"`
+			}
+			if err := json.Unmarshal(frame, &request); err != nil {
+				return
+			}
+			commands <- request.Method
+			var result json.RawMessage
+			switch request.Method {
+			case "Target.createTarget":
+				var params struct {
+					URL        string `json:"url"`
+					Background bool   `json:"background"`
+				}
+				if json.Unmarshal(request.Params, &params) != nil || !params.Background {
+					return
+				}
+				probeURL, err := url.Parse(params.URL)
+				if err != nil {
+					return
+				}
+				observeURL := *probeURL
+				observeURL.Path = "/observe"
+				payload, _ := json.Marshal(noderuntime.FP5Observed{UserAgent: "protocol-probe", Platform: "Linux x86_64", Language: "en-US", HTTPUserAgent: "protocol-probe", HTTPAcceptLanguage: "en-US,en;q=0.9"})
+				observeRequest, _ := http.NewRequest(http.MethodPost, observeURL.String(), strings.NewReader(string(payload)))
+				observeRequest.Header.Set("Content-Type", "application/json")
+				observeRequest.Header.Set("User-Agent", "protocol-probe")
+				observeRequest.Header.Set("Accept-Language", "en-US,en;q=0.9")
+				response, err := http.DefaultClient.Do(observeRequest)
+				if err != nil {
+					return
+				}
+				response.Body.Close()
+				result = json.RawMessage(`{"targetId":"background-probe"}`)
+			case "Target.attachToTarget":
+				result = json.RawMessage(`{"sessionId":"probe-session"}`)
+			default:
+				result = json.RawMessage(`{}`)
+			}
+			reply, _ := json.Marshal(struct {
+				ID     uint64          `json:"id"`
+				Result json.RawMessage `json:"result"`
+			}{ID: request.ID, Result: result})
+			if err := writeProtocolProbeFrame(connection, reply); err != nil {
+				return
+			}
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func protocolProbePort(t *testing.T, rawURL string) int {
+	t.Helper()
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, portText, err := net.SplitHostPort(parsed.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return port
+}
+
+func readProtocolProbeFrame(reader *bufio.Reader) ([]byte, error) {
+	var header [2]byte
+	if _, err := io.ReadFull(reader, header[:]); err != nil {
+		return nil, err
+	}
+	length := uint64(header[1] & 0x7f)
+	if length == 126 {
+		var extended [2]byte
+		if _, err := io.ReadFull(reader, extended[:]); err != nil {
+			return nil, err
+		}
+		length = uint64(binary.BigEndian.Uint16(extended[:]))
+	}
+	if length == 127 {
+		var extended [8]byte
+		if _, err := io.ReadFull(reader, extended[:]); err != nil {
+			return nil, err
+		}
+		length = binary.BigEndian.Uint64(extended[:])
+	}
+	if header[1]&0x80 == 0 || length > 64<<20 {
+		return nil, errors.New("invalid client websocket frame")
+	}
+	var mask [4]byte
+	if _, err := io.ReadFull(reader, mask[:]); err != nil {
+		return nil, err
+	}
+	payload := make([]byte, int(length))
+	if _, err := io.ReadFull(reader, payload); err != nil {
+		return nil, err
+	}
+	for index := range payload {
+		payload[index] ^= mask[index&3]
+	}
+	return payload, nil
+}
+
+func writeProtocolProbeFrame(writer io.Writer, payload []byte) error {
+	header := []byte{0x81}
+	switch {
+	case len(payload) < 126:
+		header = append(header, byte(len(payload)))
+	case len(payload) <= 65535:
+		header = append(header, 126, 0, 0)
+		binary.BigEndian.PutUint16(header[len(header)-2:], uint16(len(payload)))
+	default:
+		header = append(header, 127, 0, 0, 0, 0, 0, 0, 0, 0)
+		binary.BigEndian.PutUint64(header[len(header)-8:], uint64(len(payload)))
+	}
+	if _, err := writer.Write(header); err != nil {
+		return err
+	}
+	_, err := writer.Write(payload)
+	return err
 }
 
 func TestFingerprintCheckEndpointCachesDeterministicReport(t *testing.T) {

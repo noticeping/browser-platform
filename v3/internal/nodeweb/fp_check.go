@@ -178,6 +178,16 @@ func newFingerprintProbeServer() (*http.Server, chan *noderuntime.FP5Observed) {
 }
 
 func driveFingerprintProbe(ctx context.Context, target mcpserver.AutomationTarget, probeURL string, observations <-chan *noderuntime.FP5Observed) (*noderuntime.FP5Observed, error) {
+	if protocolTarget, ok := target.(*noderuntime.ProtocolTarget); ok {
+		return protocolTarget.ProbeURLInBackground(ctx, probeURL, func(waitCtx context.Context) (*noderuntime.FP5Observed, error) {
+			select {
+			case observed := <-observations:
+				return observed, nil
+			case <-waitCtx.Done():
+				return nil, waitCtx.Err()
+			}
+		})
+	}
 	if err := target.PressKey(ctx, "ctrl+t"); err != nil {
 		return nil, err
 	}

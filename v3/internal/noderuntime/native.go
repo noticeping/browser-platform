@@ -247,6 +247,9 @@ func (b *NativeBackend) Start(ctx context.Context, spec BackendStartSpec) (Insta
 	browserCommand.Env = envSlice(launchEnv)
 	browserCommand.Stderr = browserLog
 	managedProcess := spec.Ephemeral || spec.DisplayDriver == "direct"
+	if managedProcess {
+		browserCommand.WaitDelay = 500 * time.Millisecond
+	}
 	configureManagedProcess(browserCommand, managedProcess)
 	if err := browserCommand.Start(); err != nil {
 		_ = browserLog.Close()

@@ -1097,6 +1097,9 @@ func (targets mcpTargets) Target(browserID string) (mcpserver.AutomationTarget, 
 			return noderuntime.NewSocketTarget(socketPath), nil
 		}
 	}
+	if target, err := targets.server.manager.ProtocolTarget(context.Background(), browserID); err == nil {
+		return target, nil
+	}
 	return unavailableTarget{}, nil
 }
 
