@@ -641,7 +641,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleViewer(w http.ResponseWriter, r *http.Request) {
 	parts := strings.SplitN(strings.TrimPrefix(r.URL.Path, "/view/"), "/", 2)
-	if len(parts) == 0 || parts[0] == "" || parts[0] == "handoff" {
+	if len(parts) == 0 || parts[0] == "" || parts[0] == "handoff" || parts[0] == "." || parts[0] == ".." {
 		http.NotFound(w, r)
 		return
 	}
@@ -667,6 +667,13 @@ func (s *Server) handleViewer(w http.ResponseWriter, r *http.Request) {
 	}
 	sessionID, ok := s.display.ValidateSession(r, browserID)
 	if !ok {
+		if r.Method == http.MethodGet && acceptsHTML(r.Header.Get("Accept")) {
+			if centerOrigin := s.centerPanelOrigin(); centerOrigin != "" {
+				w.Header().Set("Cache-Control", "no-store")
+				http.Redirect(w, r, centerOrigin+"/view/"+url.PathEscape(browserID)+"/?direct=1", http.StatusSeeOther)
+				return
+			}
+		}
 		proxy.ServeHTTP(w, r)
 		return
 	}
@@ -709,20 +716,60 @@ func (s *Server) directWidgetConfig(browserID, sessionID string) viewwidget.Inje
 	return cfg
 }
 
+func (s *Server) centerPanelOrigin() string {
+	if origin, err := s.store.GetSetting("center_origin"); err == nil {
+		if clean := normalizeHTTPOrigin(origin); clean != "" {
+			return clean
+		}
+	}
+	encoded, err := s.store.GetSetting("enrollment_json")
+	if err != nil {
+		return ""
+	}
+	var enrollment centerEnrollment
+	if json.Unmarshal([]byte(encoded), &enrollment) != nil {
+		return ""
+	}
+	return normalizeHTTPOrigin(enrollment.CenterURL)
+}
+
+func normalizeHTTPOrigin(raw string) string {
+	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
+	if raw == "" {
+		return ""
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || (!strings.EqualFold(parsed.Scheme, "http") && !strings.EqualFold(parsed.Scheme, "https")) ||
+		parsed.Host == "" || parsed.Hostname() == "" || parsed.User != nil || parsed.Opaque != "" ||
+		parsed.Path != "" || parsed.RawPath != "" || parsed.RawQuery != "" || parsed.ForceQuery ||
+		parsed.Fragment != "" || strings.Contains(raw, "#") {
+		return ""
+	}
+	return raw
+}
+
+func acceptsHTML(accept string) bool {
+	return strings.Contains(strings.ToLower(accept), "text/html")
+}
+
 func (s *Server) handleDirectViewerWidgetAPI(w http.ResponseWriter, r *http.Request, browserID, endpoint string) {
-	if _, ok := s.display.ValidateSession(r, browserID); !ok {
+	if r.Method == http.MethodPost {
+		origins := r.Header.Values("Origin")
+		if len(origins) > 0 && (len(origins) != 1 || origins[0] != s.display.AllowedOrigin()) {
+			if _, ok := s.display.ValidateSession(r, browserID); !ok {
+				http.Error(w, "viewer session required", http.StatusUnauthorized)
+				return
+			}
+			http.Error(w, "origin forbidden", http.StatusForbidden)
+			return
+		}
+	}
+	if _, ok := s.display.TouchSession(w, r, browserID); !ok {
 		http.Error(w, "viewer session required", http.StatusUnauthorized)
 		return
 	}
 	if viewwidget.ServeJS(w, endpoint) {
 		return
-	}
-	if r.Method == http.MethodPost {
-		origins := r.Header.Values("Origin")
-		if len(origins) > 0 && (len(origins) != 1 || origins[0] != s.display.AllowedOrigin()) {
-			http.Error(w, "origin forbidden", http.StatusForbidden)
-			return
-		}
 	}
 	switch endpoint {
 	case "collab":

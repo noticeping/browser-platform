@@ -534,3 +534,78 @@ func TestNodeCenterControlEndpoints(t *testing.T) {
 		t.Fatalf("tunneled MCP initialize = %d %s", mcp.Code, mcp.Body.String())
 	}
 }
+
+func TestDirectViewerExpiredRedirectAndGuards(t *testing.T) {
+	node := startTestNode(t)
+	enrollment, err := json.Marshal(centerEnrollment{
+		CenterURL: "https://internal-center.example",
+		NodeID:    "node-redirect",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := node.store.SetSetting("enrollment_json", string(enrollment)); err != nil {
+		t.Fatal(err)
+	}
+	if got := node.centerPanelOrigin(); got != "https://internal-center.example" {
+		t.Fatalf("fallback centerPanelOrigin = %q", got)
+	}
+	if err := node.store.SetSetting("center_origin", "https://panel.example/"); err != nil {
+		t.Fatal(err)
+	}
+	if got := node.centerPanelOrigin(); got != "https://panel.example" {
+		t.Fatalf("preferred centerPanelOrigin = %q", got)
+	}
+
+	// Browser HTML navigation without cookie redirects to center re-handoff.
+	htmlReq := httptest.NewRequest(http.MethodGet, "/view/br-main-2/", nil)
+	htmlReq.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+	htmlRec := httptest.NewRecorder()
+	node.ServeHTTP(htmlRec, htmlReq)
+	if htmlRec.Code != http.StatusSeeOther ||
+		htmlRec.Header().Get("Location") != "https://panel.example/view/br-main-2/?direct=1" ||
+		htmlRec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("html redirect = %d loc=%q cache=%q", htmlRec.Code, htmlRec.Header().Get("Location"), htmlRec.Header().Get("Cache-Control"))
+	}
+
+	// Stale/expired cookie on HTML navigation also redirects seamlessly.
+	staleReq := httptest.NewRequest(http.MethodGet, "/view/br-main-2/index.html", nil)
+	staleReq.Header.Set("Accept", "text/html")
+	staleReq.AddCookie(&http.Cookie{Name: "bp_viewer", Value: "expired-session"})
+	staleRec := httptest.NewRecorder()
+	node.ServeHTTP(staleRec, staleReq)
+	if staleRec.Code != http.StatusSeeOther || staleRec.Header().Get("Location") != "https://panel.example/view/br-main-2/?direct=1" {
+		t.Fatalf("stale cookie html redirect = %d loc=%q", staleRec.Code, staleRec.Header().Get("Location"))
+	}
+
+	// Non-HTML, subresource, widget API, WebSocket, and POST requests keep returning 401.
+	nonRedirectCases := []struct {
+		name   string
+		method string
+		path   string
+		accept string
+		ws     bool
+	}{
+		{name: "api_root", method: http.MethodGet, path: "/view/br-main-2/", accept: "application/json"},
+		{name: "no_accept", method: http.MethodGet, path: "/view/br-main-2/", accept: ""},
+		{name: "subresource", method: http.MethodGet, path: "/view/br-main-2/app.js", accept: "text/html"},
+		{name: "widget_api", method: http.MethodGet, path: "/view/br-main-2/_bp/collab", accept: "text/html"},
+		{name: "websocket", method: http.MethodGet, path: "/view/br-main-2/", accept: "text/html", ws: true},
+		{name: "post_root", method: http.MethodPost, path: "/view/br-main-2/", accept: "text/html"},
+	}
+	for _, tc := range nonRedirectCases {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		if tc.accept != "" {
+			req.Header.Set("Accept", tc.accept)
+		}
+		if tc.ws {
+			req.Header.Set("Connection", "Upgrade")
+			req.Header.Set("Upgrade", "websocket")
+		}
+		rec := httptest.NewRecorder()
+		node.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("%s returned %d, want 401", tc.name, rec.Code)
+		}
+	}
+}

@@ -101,6 +101,11 @@ func (s *Server) handleCenterHandoff(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "handoff exchange failed", http.StatusUnauthorized)
 		return
 	}
+	if origin := normalizeHTTPOrigin(ticket.CenterOrigin); origin != "" {
+		if current, err := s.store.GetSetting("center_origin"); err != nil || current != origin {
+			_ = s.store.SetSetting("center_origin", origin)
+		}
+	}
 	if ticket.CredToken != "" && ticket.CenterOrigin != "" {
 		s.directTicketMu.Lock()
 		now := time.Now().Unix()
@@ -112,7 +117,7 @@ func (s *Server) handleCenterHandoff(w http.ResponseWriter, r *http.Request) {
 		s.directCredMeta[handoff.SessionID] = directViewerCred{
 			CenterOrigin: ticket.CenterOrigin,
 			CredToken:    ticket.CredToken,
-			ExpiresAt:    time.Now().Add(30 * time.Minute).Unix(),
+			ExpiresAt:    time.Now().Add(12 * time.Hour).Unix(),
 		}
 		s.directTicketMu.Unlock()
 	}

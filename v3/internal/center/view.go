@@ -28,7 +28,11 @@ func (s *Server) handleCenterView(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(parts) == 1 {
-		http.Redirect(w, r, "/view/"+parts[0]+"/", http.StatusTemporaryRedirect)
+		target := "/view/" + parts[0] + "/"
+		if r.URL.RawQuery != "" {
+			target += "?" + r.URL.RawQuery
+		}
+		http.Redirect(w, r, target, http.StatusTemporaryRedirect)
 		return
 	}
 	browserID := parts[0]
@@ -61,6 +65,16 @@ func (s *Server) handleCenterView(w http.ResponseWriter, r *http.Request) {
 		}
 		s.renderDirectBrowserView(w, r, sessionID, sessionState.CSRF, browser, snapshot)
 		return
+	}
+	if r.Method == http.MethodGet && !isCenterWebSocket(r) && (subpath == "" || subpath == "index.html") && r.URL.Query().Get("direct") == "1" {
+		isRunning := snapshot.RunState == "running" || (snapshot.RunState == "" && browser.LeaseDeadlineUnix > s.now().Unix())
+		if !isRunning {
+			http.Redirect(w, r, "/browsers/"+browserID, http.StatusSeeOther)
+			return
+		}
+		if s.renderDirectViewHandoff(w, browser, snapshot) {
+			return
+		}
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	viewID, release, err := s.registerCenterView(sessionID, browserID, cancel)

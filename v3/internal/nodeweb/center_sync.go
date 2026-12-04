@@ -86,6 +86,7 @@ type centerHeartbeatResponse struct {
 	PendingBrowsers          []dispatchedBrowser       `json:"pending_browsers"`
 	PendingCert              *centerPendingCertificate `json:"pending_cert"`
 	CenterVaultPub           string                    `json:"center_vault_pub_hex"`
+	CenterOrigin             string                    `json:"center_origin,omitempty"`
 	DirectOrigin             *string                   `json:"direct_origin,omitempty"`
 	ManagedTLS               *ManagedTLSConfig         `json:"managed_tls,omitempty"`
 	HeartbeatIntervalSeconds int                       `json:"heartbeat_interval_seconds,omitempty"`
@@ -349,6 +350,20 @@ func (s *Server) syncCenterOnce() (syncErr error) {
 	response.Body.Close()
 	if err != nil {
 		return err
+	}
+	if origin := normalizeHTTPOrigin(heartbeat.CenterOrigin); origin != "" {
+		currentCenterOrigin, settingErr := s.store.GetSetting("center_origin")
+		if errors.Is(settingErr, sql.ErrNoRows) {
+			currentCenterOrigin = ""
+		}
+		if settingErr != nil && !errors.Is(settingErr, sql.ErrNoRows) {
+			return settingErr
+		}
+		if origin != currentCenterOrigin {
+			if err := s.store.SetSetting("center_origin", origin); err != nil {
+				return err
+			}
+		}
 	}
 	if heartbeat.DirectOrigin != nil {
 		currentOrigin, settingErr := s.store.GetSetting("direct_origin")

@@ -736,27 +736,36 @@ func (s *Server) launchBrowserView(w http.ResponseWriter, r *http.Request, sessi
 	if mode == "" && directCfg.DirectOrigin != "" && directCfg.PreferDirect {
 		mode = "direct"
 	}
-	if mode == "direct" && directCfg.DirectOrigin != "" {
-		ticket, err := s.IssueDirectViewTicket(browser.OwnerNodeID, browserID, 45*time.Second)
-		if err != nil {
-			http.Error(w, "direct ticket issue failed", http.StatusInternalServerError)
-			return
-		}
-		node, _ := s.store.GetNode(browser.OwnerNodeID)
-		label := snapshot.Name
-		if label == "" {
-			label = browserID
-		}
-		actionURL := strings.TrimRight(directCfg.DirectOrigin, "/") + "/view/center-handoff?ticket=" + url.QueryEscape(ticket)
-		_ = uikit.RenderHandoff(w, http.StatusOK, uikit.HandoffView{
-			Title: "正在建立节点直连会话", Subtitle: "正在验证一次性短期票据并连接节点直连看屏通道…",
-			ButtonLabel: "立即进入远程画面", Label: label, BrowserID: browserID, NodeLabel: node.Name, ModeBadge: "节点直连",
-			SessionMode: snapshot.SessionMode, ActionURL: actionURL,
-			Palette: settingOr(s.store, "palette", "ocean"), Theme: settingOr(s.store, "theme", "light"),
-		})
+	if mode == "direct" && s.renderDirectViewHandoff(w, browser, snapshot) {
 		return
 	}
 	http.Redirect(w, r, "/view/"+browserID+"/", http.StatusSeeOther)
+}
+
+func (s *Server) renderDirectViewHandoff(w http.ResponseWriter, browser sqlstore.CenterBrowserRecord, snapshot browserSnapshot) bool {
+	directCfg, _ := s.NodeDirectConfig(browser.OwnerNodeID)
+	if directCfg.DirectOrigin == "" {
+		return false
+	}
+	ticket, err := s.IssueDirectViewTicket(browser.OwnerNodeID, browser.ID, 45*time.Second)
+	if err != nil {
+		http.Error(w, "direct ticket issue failed", http.StatusInternalServerError)
+		return true
+	}
+	node, _ := s.store.GetNode(browser.OwnerNodeID)
+	label := snapshot.Name
+	if label == "" {
+		label = browser.ID
+	}
+	actionURL := strings.TrimRight(directCfg.DirectOrigin, "/") + "/view/center-handoff"
+	_ = uikit.RenderHandoff(w, http.StatusOK, uikit.HandoffView{
+		Title: "正在建立节点直连会话", Subtitle: "正在验证一次性短期票据并连接节点直连看屏通道…",
+		ButtonLabel: "立即进入远程画面", Label: label, BrowserID: browser.ID, NodeLabel: node.Name, ModeBadge: "节点直连",
+		SessionMode: snapshot.SessionMode, ActionURL: actionURL,
+		HiddenFields: map[string]string{"ticket": ticket},
+		Palette:      settingOr(s.store, "palette", "ocean"), Theme: settingOr(s.store, "theme", "light"),
+	})
+	return true
 }
 
 func (s *Server) startBrowserAction(w http.ResponseWriter, r *http.Request, sessionID, browserID string) {

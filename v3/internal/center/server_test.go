@@ -2230,3 +2230,208 @@ func TestActivateFailoverTargetRejectsMissingEngineBeforeOwnershipChange(t *test
 		t.Fatalf("failed preflight changed browser ownership: before %#v, after %#v, %v", before, after, err)
 	}
 }
+
+func TestDirectViewReauthRoundTripAndStoppedGuard(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BP_CENTER_TEST_CHILD_BINARY", executable)
+	t.Setenv("BP_WAIT_DISPLAY_SOCKET", "1")
+	panel := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	service, err := New(Config{Dir: filepath.Join(t.TempDir(), "center"), PanelOrigin: panel.URL,
+		AdminPassword: "center-test-password", RecoveryPassphrase: "center direct reauth passphrase"})
+	if err != nil {
+		panel.Close()
+		t.Fatal(err)
+	}
+	panel.Config.Handler = service
+	tlsConfig, err := service.NodeTLSConfig()
+	if err != nil {
+		service.Close()
+		panel.Close()
+		t.Fatal(err)
+	}
+	mtls := httptest.NewUnstartedServer(service)
+	mtls.TLS = tlsConfig
+	mtls.StartTLS()
+	t.Cleanup(func() {
+		mtls.Close()
+		panel.Close()
+		if err := service.Close(); err != nil {
+			t.Errorf("close center: %v", err)
+		}
+	})
+	test := &centerTest{server: service, http: panel, client: panel.Client(), now: time.Now()}
+	enrollment := test.enroll(t, "node-direct", "")
+	node, nodeStore, _, _ := startCenterTunnelNode(t, panel.URL, mtls.URL, enrollment, true)
+	if !waitForNodeTunnels(t, service, "node-direct") {
+		t.Fatal("node did not establish mTLS tunnel")
+	}
+
+	// Verify heartbeat synced center_origin onto node store.
+	deadline := time.Now().Add(5 * time.Second)
+	syncedOrigin := ""
+	for time.Now().Before(deadline) {
+		if got, getErr := nodeStore.GetSetting("center_origin"); getErr == nil && got != "" {
+			syncedOrigin = got
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if syncedOrigin != panel.URL {
+		t.Fatalf("node synced center_origin = %q, want %q", syncedOrigin, panel.URL)
+	}
+
+	directHTTPS := httptest.NewTLSServer(node)
+	defer directHTTPS.Close()
+	if err := service.SaveNodeSettings("node-direct", directHTTPS.URL, true, 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"browser-one", "browser-two"} {
+		if _, err := service.CreateManagedBrowser(ManagedBrowserConfig{
+			BrowserID: id, OwnerNodeID: "node-direct", Name: id, Engine: "chromix",
+			DisplayDriver: "selkies", RegionID: "region-us", DisplayID: "auto",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := service.StartManagedBrowser(id, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Unauthenticated /view/<id>/?direct=1 redirects to /login.
+	unauthClient := panel.Client()
+	unauthClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	unauthResp, err := unauthClient.Get(panel.URL + "/view/browser-one/?direct=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusSeeOther || unauthResp.Header.Get("Location") != "/login" {
+		t.Fatalf("unauthenticated direct reauth = %d %q", unauthResp.StatusCode, unauthResp.Header.Get("Location"))
+	}
+
+	// Authenticated center client + direct TLS client sharing a real cookie jar.
+	adminClient, _ := test.login(t)
+	adminClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	directJar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	directClient := directHTTPS.Client()
+	directClient.Jar = directJar
+	directClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+	extractTicket := func(htmlBody string) string {
+		marker := `name="ticket" value="`
+		start := strings.Index(htmlBody, marker)
+		if start < 0 {
+			t.Fatalf("handoff HTML missing hidden ticket input: %s", htmlBody)
+		}
+		rest := htmlBody[start+len(marker):]
+		end := strings.IndexByte(rest, '"')
+		if end <= 0 {
+			t.Fatalf("handoff HTML malformed hidden ticket input: %s", htmlBody)
+		}
+		return rest[:end]
+	}
+
+	// Round-trip re-auth for BOTH browsers on the same direct node using ONE cookie jar.
+	for _, id := range []string{"browser-one", "browser-two"} {
+		expiredReq, err := http.NewRequest(http.MethodGet, directHTTPS.URL+"/view/"+id+"/", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		expiredReq.Header.Set("Accept", "text/html,application/xhtml+xml")
+		expiredResp, err := directClient.Do(expiredReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		expiredResp.Body.Close()
+		wantCenter := panel.URL + "/view/" + id + "/?direct=1"
+		if expiredResp.StatusCode != http.StatusSeeOther || expiredResp.Header.Get("Location") != wantCenter {
+			t.Fatalf("expired direct view for %s = %d %q, want %q", id, expiredResp.StatusCode, expiredResp.Header.Get("Location"), wantCenter)
+		}
+
+		reauthResp, err := adminClient.Get(wantCenter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reauthBody, err := io.ReadAll(reauthResp.Body)
+		reauthResp.Body.Close()
+		if err != nil || reauthResp.StatusCode != http.StatusOK {
+			t.Fatalf("center direct reauth for %s = %d, %v", id, reauthResp.StatusCode, err)
+		}
+		html := string(reauthBody)
+		wantAction := `action="` + directHTTPS.URL + `/view/center-handoff"`
+		if !strings.Contains(html, wantAction) || strings.Contains(html, "center-handoff?ticket=") {
+			t.Fatalf("center direct handoff form should POST ticket in body, got: %s", html)
+		}
+		ticket := extractTicket(html)
+		handoffResp, err := directClient.PostForm(directHTTPS.URL+"/view/center-handoff", url.Values{"ticket": {ticket}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cookies := handoffResp.Cookies()
+		handoffResp.Body.Close()
+		if handoffResp.StatusCode != http.StatusSeeOther || handoffResp.Header.Get("Location") != "/view/"+id+"/" {
+			t.Fatalf("direct handoff for %s = %d %q", id, handoffResp.StatusCode, handoffResp.Header.Get("Location"))
+		}
+		if len(cookies) != 1 || cookies[0].Path != "/view/"+id+"/" || !cookies[0].Secure || cookies[0].MaxAge != int((12*time.Hour)/time.Second) {
+			t.Fatalf("direct viewer cookie for %s = %#v", id, cookies)
+		}
+	}
+
+	// Both browsers remain accessible simultaneously in the SAME cookie jar without clobbering each other.
+	for _, id := range []string{"browser-one", "browser-two"} {
+		viewResp, err := directClient.Get(directHTTPS.URL + "/view/" + id + "/asset")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(viewResp.Body)
+		viewResp.Body.Close()
+		if err != nil || viewResp.StatusCode != http.StatusOK || string(body) != "view:/asset" {
+			t.Fatalf("concurrent direct view for %s = %d %q, %v", id, viewResp.StatusCode, body, err)
+		}
+	}
+
+	// Clearing node direct_origin falls through to center-proxied view on ?direct=1.
+	if err := service.SaveNodeSettings("node-direct", "", false, 0); err != nil {
+		t.Fatal(err)
+	}
+	fallbackResp, err := adminClient.Get(panel.URL + "/view/browser-one/?direct=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fallbackBody, err := io.ReadAll(fallbackResp.Body)
+	fallbackResp.Body.Close()
+	if err != nil || fallbackResp.StatusCode != http.StatusOK || !strings.Contains(string(fallbackBody), "./_bp/collab.js") {
+		t.Fatalf("direct_origin fallback view = %d %q, %v", fallbackResp.StatusCode, fallbackBody, err)
+	}
+
+	// Stopped browser redirects to /browsers/<id> without starting on GET ?direct=1.
+	if err := service.SaveNodeSettings("node-direct", directHTTPS.URL, true, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.StopManagedBrowser("browser-one"); err != nil {
+		t.Fatal(err)
+	}
+	stoppedResp, err := adminClient.Get(panel.URL + "/view/browser-one/?direct=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stoppedResp.Body.Close()
+	if stoppedResp.StatusCode != http.StatusSeeOther || stoppedResp.Header.Get("Location") != "/browsers/browser-one" {
+		t.Fatalf("stopped browser direct reauth = %d %q", stoppedResp.StatusCode, stoppedResp.Header.Get("Location"))
+	}
+	stoppedRecord, err := service.store.GetBrowser("browser-one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stoppedSnap browserSnapshot
+	_ = json.Unmarshal([]byte(stoppedRecord.SnapshotJSON), &stoppedSnap)
+	if stoppedSnap.RunState == "running" {
+		t.Fatalf("GET /view/<id>/?direct=1 unexpectedly started stopped browser: %+v", stoppedSnap)
+	}
+}

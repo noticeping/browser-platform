@@ -1122,7 +1122,7 @@ func (s *Server) IssueDirectViewTicket(nodeID, browserID string, ttl time.Durati
 	if err != nil {
 		return "", err
 	}
-	credToken, _ := s.IssueCredToken(browserID, 30*time.Minute)
+	credToken, _ := s.IssueCredToken(browserID, 12*time.Hour)
 	payload, err := json.Marshal(directViewTicket{
 		NodeID: nodeID, BrowserID: browserID, Nonce: nonce, ExpiresAt: s.now().Add(ttl).Unix(),
 		CenterOrigin: s.cfg.PanelOrigin, CredToken: credToken,

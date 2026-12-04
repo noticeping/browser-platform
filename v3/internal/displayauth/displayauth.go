@@ -82,7 +82,7 @@ func New(config Config) (*Service, error) {
 		config.CookieName = "bp_viewer"
 	}
 	if config.CookieTTL <= 0 {
-		config.CookieTTL = 30 * time.Minute
+		config.CookieTTL = 12 * time.Hour
 	}
 	backends := make(map[string]Backend, len(config.Backends))
 	for browserID, backend := range config.Backends {
@@ -178,14 +178,72 @@ func (s *Service) ExchangeHandoff(code string) (HandoffSession, error) {
 		return HandoffSession{}, ErrHandoffInvalid
 	}
 	sessionID := randomHex(32)
-	cookieTTL := s.config.CookieTTL
-	cookieName := s.config.CookieName
-	secureCookie := s.secureCookie
-	expiresAt := time.Now().Add(cookieTTL)
+	expiresAt := time.Now().Add(s.config.CookieTTL)
 	s.sessions[sessionID] = session{browserID: entry.browserID, viewerID: entry.viewerID, expiresAt: expiresAt}
+	cookie := s.buildCookie(sessionID, entry.browserID, expiresAt)
 	s.mu.Unlock()
-	cookie := &http.Cookie{Name: cookieName, Value: sessionID, Path: "/", HttpOnly: true, Secure: secureCookie, SameSite: http.SameSiteLaxMode, Expires: expiresAt}
 	return HandoffSession{SessionID: sessionID, BrowserID: entry.browserID, ViewerID: entry.viewerID, Cookie: cookie}, nil
+}
+
+func (s *Service) buildCookie(sessionID, browserID string, expiresAt time.Time) *http.Cookie {
+	maxAge := int((s.config.CookieTTL + time.Second - 1) / time.Second)
+	if maxAge < 1 {
+		maxAge = 1
+	}
+	cookieExpires := expiresAt
+	if minExpires := time.Now().Add(time.Duration(maxAge) * time.Second); cookieExpires.Before(minExpires) {
+		cookieExpires = minExpires
+	}
+	return &http.Cookie{
+		Name:     s.config.CookieName,
+		Value:    sessionID,
+		Path:     "/view/" + url.PathEscape(browserID) + "/",
+		HttpOnly: true,
+		Secure:   s.secureCookie,
+		SameSite: http.SameSiteLaxMode,
+		Expires:  cookieExpires,
+		MaxAge:   maxAge,
+	}
+}
+
+func (s *Service) shouldRenew(expiresAt, now time.Time) bool {
+	interval := 5 * time.Minute
+	if quarter := s.config.CookieTTL / 4; quarter < interval {
+		interval = quarter
+	}
+	return expiresAt.Sub(now) <= s.config.CookieTTL-interval
+}
+
+func (s *Service) authenticate(r *http.Request, browserID string, renew bool) (string, *http.Cookie, bool, bool) {
+	now := time.Now()
+	hasCookie := false
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, cookie := range r.Cookies() {
+		if cookie.Name != s.config.CookieName {
+			continue
+		}
+		hasCookie = true
+		viewer, ok := s.sessions[cookie.Value]
+		if !ok {
+			continue
+		}
+		if !viewer.expiresAt.After(now) {
+			delete(s.sessions, cookie.Value)
+			continue
+		}
+		if viewer.browserID != browserID {
+			continue
+		}
+		var renewed *http.Cookie
+		if renew && s.shouldRenew(viewer.expiresAt, now) {
+			viewer.expiresAt = now.Add(s.config.CookieTTL)
+			s.sessions[cookie.Value] = viewer
+			renewed = s.buildCookie(cookie.Value, browserID, viewer.expiresAt)
+		}
+		return cookie.Value, renewed, true, true
+	}
+	return "", nil, false, hasCookie
 }
 
 func (s *Service) HandoffHandler() http.Handler {
@@ -210,38 +268,35 @@ func (s *Service) HandoffHandler() http.Handler {
 }
 
 func (s *Service) ValidateSession(r *http.Request, browserID string) (string, bool) {
-	cookie, err := r.Cookie(s.config.CookieName)
-	if err != nil {
+	sessionID, _, ok, _ := s.authenticate(r, browserID, false)
+	return sessionID, ok
+}
+
+func (s *Service) TouchSession(w http.ResponseWriter, r *http.Request, browserID string) (string, bool) {
+	sessionID, renewed, ok, _ := s.authenticate(r, browserID, true)
+	if !ok {
 		return "", false
 	}
-	s.mu.Lock()
-	viewer, ok := s.sessions[cookie.Value]
-	if ok && !viewer.expiresAt.After(time.Now()) {
-		delete(s.sessions, cookie.Value)
-		ok = false
+	if renewed != nil {
+		http.SetCookie(w, renewed)
 	}
-	s.mu.Unlock()
-	if !ok || viewer.browserID != browserID {
-		return "", false
-	}
-	return cookie.Value, true
+	return sessionID, true
 }
 
 func (s *Service) ProxyHandler(browserID string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		cookie, err := r.Cookie(s.config.CookieName)
-		if err != nil {
+		ws := isWebSocket(r)
+		wsOriginOK := !ws
+		if ws {
+			origins := r.Header.Values("Origin")
+			wsOriginOK = len(origins) == 1 && origins[0] == s.AllowedOrigin()
+		}
+		sessionID, renewed, ok, hasCookie := s.authenticate(r, browserID, wsOriginOK)
+		if !hasCookie {
 			http.Error(w, "viewer session required", http.StatusUnauthorized)
 			return
 		}
-		s.mu.Lock()
-		viewer, ok := s.sessions[cookie.Value]
-		if ok && !viewer.expiresAt.After(time.Now()) {
-			delete(s.sessions, cookie.Value)
-			ok = false
-		}
-		s.mu.Unlock()
-		if !ok || viewer.browserID != browserID {
+		if !ok {
 			http.Error(w, "viewer session rejected", http.StatusUnauthorized)
 			return
 		}
@@ -250,16 +305,15 @@ func (s *Service) ProxyHandler(browserID string) http.Handler {
 			http.Error(w, "display backend unavailable", http.StatusBadGateway)
 			return
 		}
-		if isWebSocket(r) {
-			origins := r.Header.Values("Origin")
-			if len(origins) != 1 || origins[0] != s.AllowedOrigin() {
+		if ws {
+			if !wsOriginOK {
 				http.Error(w, "origin forbidden", http.StatusForbidden)
 				return
 			}
-			s.proxyWebSocket(w, r, cookie.Value, browserID, backend)
+			s.proxyWebSocket(w, r, sessionID, browserID, backend, renewed)
 			return
 		}
-		s.proxyHTTP(w, r, cookie.Value, browserID, backend)
+		s.proxyHTTP(w, r, sessionID, browserID, backend, renewed)
 	})
 }
 
@@ -271,14 +325,14 @@ func (s *Service) DirectProxyHandler(browserID string) http.Handler {
 			return
 		}
 		if isWebSocket(r) {
-			s.proxyWebSocket(w, r, "", browserID, backend)
+			s.proxyWebSocket(w, r, "", browserID, backend, nil)
 			return
 		}
-		s.proxyHTTP(w, r, "", browserID, backend)
+		s.proxyHTTP(w, r, "", browserID, backend, nil)
 	})
 }
 
-func (s *Service) proxyHTTP(w http.ResponseWriter, r *http.Request, sessionID, browserID string, backend Backend) {
+func (s *Service) proxyHTTP(w http.ResponseWriter, r *http.Request, sessionID, browserID string, backend Backend, renewed *http.Cookie) {
 	conn, err := (&net.Dialer{}).DialContext(r.Context(), "unix", backend.SocketPath)
 	if err != nil {
 		http.Error(w, "display backend unavailable", http.StatusBadGateway)
@@ -326,6 +380,9 @@ func (s *Service) proxyHTTP(w http.ResponseWriter, r *http.Request, sessionID, b
 			w.Header().Add(name, value)
 		}
 	}
+	if renewed != nil {
+		http.SetCookie(w, renewed)
+	}
 	w.WriteHeader(response.StatusCode)
 	if flusher, ok := w.(http.Flusher); ok {
 		flusher.Flush()
@@ -333,7 +390,7 @@ func (s *Service) proxyHTTP(w http.ResponseWriter, r *http.Request, sessionID, b
 	_, _ = io.Copy(w, response.Body)
 }
 
-func (s *Service) proxyWebSocket(w http.ResponseWriter, r *http.Request, sessionID, browserID string, backend Backend) {
+func (s *Service) proxyWebSocket(w http.ResponseWriter, r *http.Request, sessionID, browserID string, backend Backend, renewed *http.Cookie) {
 	conn, err := (&net.Dialer{}).DialContext(r.Context(), "unix", backend.SocketPath)
 	if err != nil {
 		http.Error(w, "display backend unavailable", http.StatusBadGateway)
@@ -402,6 +459,9 @@ func (s *Service) proxyWebSocket(w http.ResponseWriter, r *http.Request, session
 	defer client.Close()
 	defer conn.Close()
 	_, _ = fmt.Fprintf(clientBuffer, "HTTP/1.1 101 Switching Protocols\r\n")
+	if renewed != nil {
+		_, _ = fmt.Fprintf(clientBuffer, "Set-Cookie: %s\r\n", renewed.String())
+	}
 	for name, values := range response.Header {
 		for _, value := range values {
 			_, _ = fmt.Fprintf(clientBuffer, "%s: %s\r\n", name, value)

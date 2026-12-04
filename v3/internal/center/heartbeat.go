@@ -80,6 +80,7 @@ type heartbeatResponse struct {
 	PendingBrowsers          []centerDispatchedBrowser `json:"pending_browsers"`
 	PendingCert              *pendingCertificate       `json:"pending_cert"`
 	CenterVaultPub           string                    `json:"center_vault_pub_hex,omitempty"`
+	CenterOrigin             string                    `json:"center_origin,omitempty"`
 	DirectOrigin             *string                   `json:"direct_origin,omitempty"`
 	ManagedTLS               *ManagedTLSConfig         `json:"managed_tls,omitempty"`
 	HeartbeatIntervalSeconds int                       `json:"heartbeat_interval_seconds,omitempty"`
@@ -239,6 +240,7 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request, nodeID 
 	}
 	directOrigin, _, _, _, managedTLS := s.ResolveNodeDirect(nodeID, settings, observedIP)
 	response := heartbeatResponse{FencedBrowsers: fencedBrowsers, CenterVaultPub: hex.EncodeToString(s.vaultKey.PublicKey),
+		CenterOrigin:             s.cfg.PanelOrigin,
 		DirectOrigin:             &directOrigin,
 		ManagedTLS:               &managedTLS,
 		HeartbeatIntervalSeconds: effectiveInterval, NeedSnapshots: needSnapshots}
