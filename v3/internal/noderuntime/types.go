@@ -76,7 +76,14 @@ type BackendStartSpec struct {
 	Ephemeral     bool
 }
 
+type RuntimeProxyOverride struct {
+	ProxyURL           string `json:"proxy_url"`
+	UsernameSuffixMode string `json:"username_suffix_mode,omitempty"`
+	CAPEM              string `json:"ca_pem,omitempty"`
+}
+
 type UnlockMaterial struct {
-	DEK        []byte
-	Passphrase string
+	DEK          []byte
+	Passphrase   string
+	RuntimeProxy *RuntimeProxyOverride
 }

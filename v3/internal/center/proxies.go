@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"browser-platform/v3/internal/noderuntime"
 	"browser-platform/v3/internal/sqlstore"
 )
 
@@ -31,60 +32,70 @@ type ProxyProbeResult struct {
 	CountryMismatch bool   `json:"country_mismatch"`
 	NodeID          string `json:"node_id"`
 	NodeName        string `json:"node_name"`
+	EndpointID      string `json:"endpoint_id,omitempty"`
+	EndpointName    string `json:"endpoint_name,omitempty"`
 	ObservedAt      int64  `json:"observed_at"`
 	Error           string `json:"error"`
 }
 
 type StructuredProxy struct {
-	ID                  string                      `json:"id"`
-	Name                string                      `json:"name"`
-	Protocol            string                      `json:"protocol"`
-	Auth                string                      `json:"auth"`
-	Host                string                      `json:"host"`
-	Port                int                         `json:"port"`
-	Username            string                      `json:"username"`
-	HasPassword         bool                        `json:"has_password"`
-	ExitIPMode          string                      `json:"exit_ip_mode"`
-	ExitCountry         string                      `json:"exit_country"`
-	UsernameSuffixMode  string                      `json:"username_suffix_mode"`
-	CAPEM               string                      `json:"ca_pem"`
-	State               string                      `json:"state"`
-	UpdatedAt           int64                       `json:"updated_at"`
-	Server              string                      `json:"server"`
-	LatestProbe         *ProxyProbeResult           `json:"latest_probe,omitempty"`
-	NodeProbes          map[string]ProxyProbeResult `json:"node_probes,omitempty"`
-	ReferencingBrowsers []PresetChoice              `json:"referencing_browsers"`
+	ID                  string                                 `json:"id"`
+	Name                string                                 `json:"name"`
+	Protocol            string                                 `json:"protocol"`
+	Auth                string                                 `json:"auth"`
+	Host                string                                 `json:"host"`
+	Port                int                                    `json:"port"`
+	Username            string                                 `json:"username"`
+	HasPassword         bool                                   `json:"has_password"`
+	ExitIPMode          string                                 `json:"exit_ip_mode"`
+	ExitCountry         string                                 `json:"exit_country"`
+	UsernameSuffixMode  string                                 `json:"username_suffix_mode"`
+	CAPEM               string                                 `json:"ca_pem"`
+	State               string                                 `json:"state"`
+	RouteMode           string                                 `json:"route_mode,omitempty"`
+	AlternateEndpoints  []ProxyEndpoint                        `json:"alternate_endpoints,omitempty"`
+	UpdatedAt           int64                                  `json:"updated_at"`
+	Server              string                                 `json:"server"`
+	LatestProbe         *ProxyProbeResult                      `json:"latest_probe,omitempty"`
+	NodeProbes          map[string]ProxyProbeResult            `json:"node_probes,omitempty"`
+	EndpointProbes      map[string]map[string]ProxyProbeResult `json:"endpoint_probes,omitempty"`
+	ReferencingBrowsers []PresetChoice                         `json:"referencing_browsers"`
 }
 
 type StructuredProxyInput struct {
-	ID                 string `json:"id"`
-	Name               string `json:"name"`
-	Protocol           string `json:"protocol"`
-	Auth               string `json:"auth"`
-	Host               string `json:"host"`
-	Port               int    `json:"port"`
-	Username           string `json:"username"`
-	Password           string `json:"password"`
-	ExitIPMode         string `json:"exit_ip_mode"`
-	ExitCountry        string `json:"exit_country"`
-	UsernameSuffixMode string `json:"username_suffix_mode"`
-	CAPEM              string `json:"ca_pem"`
-	State              string `json:"state"`
+	ID                 string          `json:"id"`
+	Name               string          `json:"name"`
+	Protocol           string          `json:"protocol"`
+	Auth               string          `json:"auth"`
+	Host               string          `json:"host"`
+	Port               int             `json:"port"`
+	Username           string          `json:"username"`
+	Password           string          `json:"password"`
+	ExitIPMode         string          `json:"exit_ip_mode"`
+	ExitCountry        string          `json:"exit_country"`
+	UsernameSuffixMode string          `json:"username_suffix_mode"`
+	CAPEM              string          `json:"ca_pem"`
+	State              string          `json:"state"`
+	RouteMode          string          `json:"route_mode"`
+	AlternateEndpoints []ProxyEndpoint `json:"alternate_endpoints"`
 }
 
 type proxyMetadata struct {
-	Protocol           string                      `json:"protocol"`
-	Auth               string                      `json:"auth"`
-	Host               string                      `json:"host"`
-	Port               int                         `json:"port"`
-	ExitIPMode         string                      `json:"exit_ip_mode"`
-	ExitCountry        string                      `json:"exit_country"`
-	UsernameSuffixMode string                      `json:"username_suffix_mode"`
-	CAPEM              string                      `json:"ca_pem"`
-	State              string                      `json:"state"`
-	ConfigVersion      uint64                      `json:"config_version,omitempty"`
-	LatestProbe        *ProxyProbeResult           `json:"latest_probe,omitempty"`
-	NodeProbes         map[string]ProxyProbeResult `json:"node_probes,omitempty"`
+	Protocol           string                                 `json:"protocol"`
+	Auth               string                                 `json:"auth"`
+	Host               string                                 `json:"host"`
+	Port               int                                    `json:"port"`
+	ExitIPMode         string                                 `json:"exit_ip_mode"`
+	ExitCountry        string                                 `json:"exit_country"`
+	UsernameSuffixMode string                                 `json:"username_suffix_mode"`
+	CAPEM              string                                 `json:"ca_pem"`
+	State              string                                 `json:"state"`
+	RouteMode          string                                 `json:"route_mode,omitempty"`
+	AlternateEndpoints []ProxyEndpoint                        `json:"alternate_endpoints,omitempty"`
+	ConfigVersion      uint64                                 `json:"config_version,omitempty"`
+	LatestProbe        *ProxyProbeResult                      `json:"latest_probe,omitempty"`
+	NodeProbes         map[string]ProxyProbeResult            `json:"node_probes,omitempty"`
+	EndpointProbes     map[string]map[string]ProxyProbeResult `json:"endpoint_probes,omitempty"`
 }
 
 func normalizeProxyNodeProbes(meta proxyMetadata) map[string]ProxyProbeResult {
@@ -93,15 +104,120 @@ func normalizeProxyNodeProbes(meta proxyMetadata) map[string]ProxyProbeResult {
 		if nodeID == "" || entry.NodeID == "" {
 			continue
 		}
+		if entry.EndpointID == "" {
+			entry.EndpointID = DefaultProxyEndpointID
+		}
 		normalized[nodeID] = entry
 	}
 	if len(normalized) == 0 && meta.LatestProbe != nil && meta.LatestProbe.NodeID != "" {
-		normalized[meta.LatestProbe.NodeID] = *meta.LatestProbe
+		entry := *meta.LatestProbe
+		if entry.EndpointID == "" {
+			entry.EndpointID = DefaultProxyEndpointID
+		}
+		normalized[entry.NodeID] = entry
 	}
 	if len(normalized) == 0 {
 		return nil
 	}
 	return normalized
+}
+
+func normalizeProxyEndpointProbes(meta proxyMetadata) map[string]map[string]ProxyProbeResult {
+	normalized := make(map[string]map[string]ProxyProbeResult)
+	for nodeID, byEndpoint := range meta.EndpointProbes {
+		if nodeID == "" || len(byEndpoint) == 0 {
+			continue
+		}
+		copied := make(map[string]ProxyProbeResult, len(byEndpoint))
+		for endpointID, entry := range byEndpoint {
+			if endpointID == "" || entry.NodeID == "" {
+				continue
+			}
+			entry.EndpointID = endpointID
+			copied[endpointID] = entry
+		}
+		if len(copied) > 0 {
+			normalized[nodeID] = copied
+		}
+	}
+	for nodeID, entry := range normalizeProxyNodeProbes(meta) {
+		if normalized[nodeID] == nil {
+			normalized[nodeID] = make(map[string]ProxyProbeResult, 1)
+		}
+		if _, exists := normalized[nodeID][DefaultProxyEndpointID]; !exists {
+			entry.EndpointID = DefaultProxyEndpointID
+			normalized[nodeID][DefaultProxyEndpointID] = entry
+		}
+	}
+	if len(normalized) == 0 {
+		return nil
+	}
+	return normalized
+}
+
+func validateAndNormalizeAlternateEndpoints(raw []ProxyEndpoint) ([]ProxyEndpoint, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if len(raw) > MaxAlternateProxyEndpoints {
+		return nil, fmt.Errorf("at most %d alternate endpoints are allowed", MaxAlternateProxyEndpoints)
+	}
+	seenIDs := make(map[string]struct{}, len(raw))
+	normalized := make([]ProxyEndpoint, 0, len(raw))
+	for _, item := range raw {
+		protocol := strings.ToLower(strings.TrimSpace(item.Protocol))
+		host := strings.TrimSpace(item.Host)
+		name := strings.TrimSpace(item.Name)
+		caPEM := strings.TrimSpace(item.CAPEM)
+		id := strings.TrimSpace(item.ID)
+		if (protocol != "socks5" && protocol != "http" && protocol != "https") ||
+			host == "" || item.Port < 1 || item.Port > 65535 {
+			return nil, errors.New("invalid alternate proxy endpoint")
+		}
+		if id == DefaultProxyEndpointID {
+			return nil, errors.New("alternate endpoint ID cannot be default")
+		}
+		if id == "" {
+			token, err := randomToken(6)
+			if err != nil {
+				return nil, err
+			}
+			id = "ep-" + token
+		}
+		if _, duplicate := seenIDs[id]; duplicate {
+			return nil, errors.New("duplicate alternate proxy endpoint ID")
+		}
+		seenIDs[id] = struct{}{}
+		if name == "" {
+			name = net.JoinHostPort(host, strconv.Itoa(item.Port))
+		}
+		normalized = append(normalized, ProxyEndpoint{
+			ID: id, Name: name, Protocol: protocol, Host: host, Port: item.Port, CAPEM: caPEM,
+		})
+	}
+	return normalized, nil
+}
+
+func alternateEndpointsEqual(a, b []ProxyEndpoint) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for index := range a {
+		if a[index].ID != b[index].ID || a[index].Protocol != b[index].Protocol ||
+			a[index].Host != b[index].Host || a[index].Port != b[index].Port || a[index].CAPEM != b[index].CAPEM {
+			return false
+		}
+	}
+	return true
+}
+
+func cloneAlternateEndpoints(items []ProxyEndpoint) []ProxyEndpoint {
+	if len(items) == 0 {
+		return nil
+	}
+	copied := make([]ProxyEndpoint, len(items))
+	copy(copied, items)
+	return copied
 }
 
 func hydrateProxyMetadata(proxy sqlstore.GlobalProxyRecord, metadata proxyMetadata) (proxyMetadata, error) {
@@ -179,22 +295,32 @@ func (s *Server) GetStructuredProxy(id string) (StructuredProxy, error) {
 	return StructuredProxy{ID: proxy.ID, Name: proxy.Name, Protocol: metadata.Protocol, Auth: metadata.Auth,
 		Host: metadata.Host, Port: metadata.Port, Username: proxy.Username, HasPassword: password != "",
 		ExitIPMode: metadata.ExitIPMode, ExitCountry: metadata.ExitCountry, UsernameSuffixMode: metadata.UsernameSuffixMode,
-		CAPEM: metadata.CAPEM, State: metadata.State, UpdatedAt: proxy.UpdatedAt, Server: proxy.Server,
-		LatestProbe: latest, NodeProbes: normalizeProxyNodeProbes(metadata), ReferencingBrowsers: []PresetChoice{}}, nil
+		CAPEM: metadata.CAPEM, State: metadata.State, RouteMode: normalizeProxyRouteMode(metadata.RouteMode),
+		AlternateEndpoints: cloneAlternateEndpoints(metadata.AlternateEndpoints), UpdatedAt: proxy.UpdatedAt, Server: proxy.Server,
+		LatestProbe: latest, NodeProbes: normalizeProxyNodeProbes(metadata), EndpointProbes: normalizeProxyEndpointProbes(metadata),
+		ReferencingBrowsers: []PresetChoice{}}, nil
 }
 
 func (s *Server) SaveStructuredProxy(input StructuredProxyInput) (string, error) {
+	if input.RouteMode == "" {
+		input.RouteMode = ProxyRouteAuto
+	}
 	if input.Name == "" || input.Host == "" || input.Port < 1 || input.Port > 65535 ||
 		(input.Protocol != "socks5" && input.Protocol != "http" && input.Protocol != "https") ||
 		(input.Auth != "none" && input.Auth != "username_password" && input.Auth != "basic") ||
 		(input.UsernameSuffixMode != "" && input.UsernameSuffixMode != "dot") ||
 		(input.ExitIPMode != "fixed" && input.ExitIPMode != "dynamic") ||
 		(input.State != "active" && input.State != "disabled") ||
+		(input.RouteMode != ProxyRouteAuto && input.RouteMode != ProxyRouteDirectOnly) ||
 		(input.ExitCountry != "" && (len(input.ExitCountry) != 2 || input.ExitCountry[0] < 'A' || input.ExitCountry[0] > 'Z' || input.ExitCountry[1] < 'A' || input.ExitCountry[1] > 'Z')) {
 		return "", errors.New("invalid structured proxy")
 	}
 	if input.Auth == "none" && (input.Username != "" || input.Password != "") {
 		return "", errors.New("credentials require proxy authentication")
+	}
+	alternates, err := validateAndNormalizeAlternateEndpoints(input.AlternateEndpoints)
+	if err != nil {
+		return "", err
 	}
 	if input.ID == "" {
 		id, err := randomToken(12)
@@ -240,10 +366,12 @@ func (s *Server) SaveStructuredProxy(input StructuredProxyInput) (string, error)
 		existing.Username != input.Username ||
 		oldPassword != password ||
 		existingMeta.UsernameSuffixMode != input.UsernameSuffixMode ||
-		existingMeta.CAPEM != input.CAPEM
+		existingMeta.CAPEM != input.CAPEM ||
+		!alternateEndpointsEqual(existingMeta.AlternateEndpoints, alternates)
 	metadata := proxyMetadata{Protocol: input.Protocol, Auth: input.Auth, Host: input.Host, Port: input.Port,
 		ExitIPMode: input.ExitIPMode, ExitCountry: input.ExitCountry, UsernameSuffixMode: input.UsernameSuffixMode,
-		CAPEM: input.CAPEM, State: input.State, ConfigVersion: existingMeta.ConfigVersion}
+		CAPEM: input.CAPEM, State: input.State, RouteMode: input.RouteMode, AlternateEndpoints: alternates,
+		ConfigVersion: existingMeta.ConfigVersion}
 	if connectionChanged {
 		metadata.ConfigVersion = existingMeta.ConfigVersion + 1
 	}
@@ -254,6 +382,16 @@ func (s *Server) SaveStructuredProxy(input StructuredProxyInput) (string, error)
 				probes[nodeID] = probe
 			}
 			metadata.NodeProbes = probes
+		}
+		if endpointProbes := normalizeProxyEndpointProbes(existingMeta); len(endpointProbes) > 0 {
+			for nodeID, byEndpoint := range endpointProbes {
+				for endpointID, probe := range byEndpoint {
+					probe.CountryMismatch = metadata.ExitCountry != "" && probe.DetectedCountry != "" && metadata.ExitCountry != probe.DetectedCountry
+					byEndpoint[endpointID] = probe
+				}
+				endpointProbes[nodeID] = byEndpoint
+			}
+			metadata.EndpointProbes = endpointProbes
 		}
 		if existingMeta.LatestProbe != nil {
 			probe := *existingMeta.LatestProbe
@@ -391,6 +529,13 @@ func browserReferencesProxy(s *Server, browser sqlstore.CenterBrowserRecord, pro
 }
 
 func (s *Server) TestProxyViaNode(ctx context.Context, proxyID, nodeID string) (ProxyProbeResult, error) {
+	return s.TestProxyEndpointViaNode(ctx, proxyID, DefaultProxyEndpointID, nodeID)
+}
+
+func (s *Server) TestProxyEndpointViaNode(ctx context.Context, proxyID, endpointID, nodeID string) (ProxyProbeResult, error) {
+	if endpointID == "" {
+		endpointID = DefaultProxyEndpointID
+	}
 	s.proxyMetaMu.Lock()
 	proxy, password, err := s.store.GetGlobalProxy(proxyID)
 	if err != nil {
@@ -406,6 +551,25 @@ func (s *Server) TestProxyViaNode(ctx context.Context, proxyID, nodeID string) (
 	if err != nil {
 		return ProxyProbeResult{}, err
 	}
+	protocol, host, port, caPEM, endpointName := metadata.Protocol, metadata.Host, metadata.Port, metadata.CAPEM, "默认入口"
+	if endpointID != DefaultProxyEndpointID {
+		found := false
+		for _, alt := range metadata.AlternateEndpoints {
+			if alt.ID != endpointID {
+				continue
+			}
+			protocol, host, port = alt.Protocol, alt.Host, alt.Port
+			endpointName = endpointDisplayName(alt)
+			if alt.CAPEM != "" {
+				caPEM = alt.CAPEM
+			}
+			found = true
+			break
+		}
+		if !found {
+			return ProxyProbeResult{}, errors.New("proxy endpoint not found")
+		}
+	}
 	expectedVersion := metadata.ConfigVersion
 	node, err := s.store.GetNode(nodeID)
 	if err != nil {
@@ -419,7 +583,7 @@ func (s *Server) TestProxyViaNode(ctx context.Context, proxyID, nodeID string) (
 		Password           string `json:"password"`
 		UsernameSuffixMode string `json:"username_suffix_mode"`
 		CAPEM              string `json:"ca_pem"`
-	}{metadata.Protocol, metadata.Host, metadata.Port, proxy.Username, password, metadata.UsernameSuffixMode, metadata.CAPEM})
+	}{protocol, host, port, proxy.Username, password, metadata.UsernameSuffixMode, caPEM})
 	if err != nil {
 		return ProxyProbeResult{}, err
 	}
@@ -442,11 +606,12 @@ func (s *Server) TestProxyViaNode(ctx context.Context, proxyID, nodeID string) (
 		return ProxyProbeResult{}, err
 	}
 	result := ProxyProbeResult{OK: remote.OK, DialMs: remote.DialMs, LatencyMs: remote.LatencyMs, ExitIP: remote.ExitIP,
-		DetectedCountry: s.Country(remote.ExitIP), NodeID: node.ID, NodeName: node.Name, ObservedAt: s.now().Unix(), Error: remote.Error}
-	return s.recordProxyProbe(proxyID, expectedVersion, result)
+		DetectedCountry: s.Country(remote.ExitIP), NodeID: node.ID, NodeName: node.Name,
+		EndpointID: endpointID, EndpointName: endpointName, ObservedAt: s.now().Unix(), Error: remote.Error}
+	return s.recordProxyEndpointProbe(proxyID, endpointID, expectedVersion, result)
 }
 
-func (s *Server) recordProxyProbe(proxyID string, expectedVersion uint64, result ProxyProbeResult) (ProxyProbeResult, error) {
+func (s *Server) recordProxyEndpointProbe(proxyID, endpointID string, expectedVersion uint64, result ProxyProbeResult) (ProxyProbeResult, error) {
 	s.proxyMetaMu.Lock()
 	defer s.proxyMetaMu.Unlock()
 	proxy, _, err := s.store.GetGlobalProxy(proxyID)
@@ -468,14 +633,25 @@ func (s *Server) recordProxyProbe(proxyID string, expectedVersion uint64, result
 	if current.ConfigVersion != expectedVersion {
 		return result, nil
 	}
-	probes := normalizeProxyNodeProbes(current)
-	if probes == nil {
-		probes = make(map[string]ProxyProbeResult, 1)
+	endpointProbes := normalizeProxyEndpointProbes(current)
+	if endpointProbes == nil {
+		endpointProbes = make(map[string]map[string]ProxyProbeResult, 1)
 	}
-	probes[result.NodeID] = result
-	current.NodeProbes = probes
-	latest := result
-	current.LatestProbe = &latest
+	if endpointProbes[result.NodeID] == nil {
+		endpointProbes[result.NodeID] = make(map[string]ProxyProbeResult, 1)
+	}
+	endpointProbes[result.NodeID][endpointID] = result
+	current.EndpointProbes = endpointProbes
+	if endpointID == DefaultProxyEndpointID {
+		probes := normalizeProxyNodeProbes(current)
+		if probes == nil {
+			probes = make(map[string]ProxyProbeResult, 1)
+		}
+		probes[result.NodeID] = result
+		current.NodeProbes = probes
+		latest := result
+		current.LatestProbe = &latest
+	}
 	metadataMap[proxyID] = current
 	if err := s.saveProxyMetadataMap(metadataMap); err != nil {
 		return ProxyProbeResult{}, err
@@ -483,8 +659,58 @@ func (s *Server) recordProxyProbe(proxyID string, expectedVersion uint64, result
 	return result, nil
 }
 
+func (s *Server) proxyEndpointTargets(proxy StructuredProxy) []ProxyEndpoint {
+	targets := make([]ProxyEndpoint, 0, 1+len(proxy.AlternateEndpoints))
+	targets = append(targets, ProxyEndpoint{
+		ID: DefaultProxyEndpointID, Name: "默认入口", Protocol: proxy.Protocol, Host: proxy.Host, Port: proxy.Port, CAPEM: proxy.CAPEM,
+	})
+	targets = append(targets, proxy.AlternateEndpoints...)
+	return targets
+}
+
+func (s *Server) TestProxyAllEndpointsViaNode(ctx context.Context, proxyID, nodeID string) ([]ProxyProbeResult, error) {
+	proxy, err := s.GetStructuredProxy(proxyID)
+	if err != nil {
+		return nil, err
+	}
+	node, err := s.store.GetNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	targets := s.proxyEndpointTargets(proxy)
+	probeCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	results := make([]ProxyProbeResult, len(targets))
+	semaphore := make(chan struct{}, 4)
+	var wait sync.WaitGroup
+	for index, target := range targets {
+		wait.Add(1)
+		go func(index int, target ProxyEndpoint) {
+			defer wait.Done()
+			select {
+			case semaphore <- struct{}{}:
+				defer func() { <-semaphore }()
+			case <-probeCtx.Done():
+				results[index] = ProxyProbeResult{NodeID: node.ID, NodeName: node.Name, EndpointID: target.ID,
+					EndpointName: endpointDisplayName(target), ObservedAt: s.now().Unix(), Error: probeCtx.Err().Error()}
+				return
+			}
+			result, err := s.TestProxyEndpointViaNode(probeCtx, proxyID, target.ID, node.ID)
+			if err != nil {
+				results[index] = ProxyProbeResult{NodeID: node.ID, NodeName: node.Name, EndpointID: target.ID,
+					EndpointName: endpointDisplayName(target), ObservedAt: s.now().Unix(), Error: err.Error()}
+				return
+			}
+			results[index] = result
+		}(index, target)
+	}
+	wait.Wait()
+	return results, nil
+}
+
 func (s *Server) TestProxyAcrossOnlineNodes(ctx context.Context, proxyID string) ([]ProxyProbeResult, error) {
-	if _, _, err := s.store.GetGlobalProxy(proxyID); err != nil {
+	proxy, err := s.GetStructuredProxy(proxyID)
+	if err != nil {
 		return nil, err
 	}
 	nodes, err := s.store.ListNodes()
@@ -501,32 +727,89 @@ func (s *Server) TestProxyAcrossOnlineNodes(ctx context.Context, proxyID string)
 		return nil, errors.New("no online nodes available")
 	}
 	sort.Slice(onlineNodes, func(i, j int) bool { return onlineNodes[i].ID < onlineNodes[j].ID })
-	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	targets := s.proxyEndpointTargets(proxy)
+	type probeTask struct {
+		node     sqlstore.CenterNodeRecord
+		endpoint ProxyEndpoint
+	}
+	tasks := make([]probeTask, 0, len(onlineNodes)*len(targets))
+	for _, node := range onlineNodes {
+		for _, target := range targets {
+			tasks = append(tasks, probeTask{node: node, endpoint: target})
+		}
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	results := make([]ProxyProbeResult, len(onlineNodes))
+	results := make([]ProxyProbeResult, len(tasks))
 	semaphore := make(chan struct{}, 4)
 	var wait sync.WaitGroup
-	for index, node := range onlineNodes {
+	for index, task := range tasks {
 		wait.Add(1)
-		go func(index int, node sqlstore.CenterNodeRecord) {
+		go func(index int, task probeTask) {
 			defer wait.Done()
 			select {
 			case semaphore <- struct{}{}:
 				defer func() { <-semaphore }()
 			case <-probeCtx.Done():
-				results[index] = ProxyProbeResult{NodeID: node.ID, NodeName: node.Name, ObservedAt: s.now().Unix(), Error: probeCtx.Err().Error()}
+				results[index] = ProxyProbeResult{NodeID: task.node.ID, NodeName: task.node.Name, EndpointID: task.endpoint.ID,
+					EndpointName: endpointDisplayName(task.endpoint), ObservedAt: s.now().Unix(), Error: probeCtx.Err().Error()}
 				return
 			}
-			result, err := s.TestProxyViaNode(probeCtx, proxyID, node.ID)
+			result, err := s.TestProxyEndpointViaNode(probeCtx, proxyID, task.endpoint.ID, task.node.ID)
 			if err != nil {
-				results[index] = ProxyProbeResult{NodeID: node.ID, NodeName: node.Name, ObservedAt: s.now().Unix(), Error: err.Error()}
+				results[index] = ProxyProbeResult{NodeID: task.node.ID, NodeName: task.node.Name, EndpointID: task.endpoint.ID,
+					EndpointName: endpointDisplayName(task.endpoint), ObservedAt: s.now().Unix(), Error: err.Error()}
 				return
 			}
 			results[index] = result
-		}(index, node)
+		}(index, task)
 	}
 	wait.Wait()
 	return results, nil
+}
+
+func (s *Server) resolveGlobalProxyForNode(proxyID, nodeID string) (string, string, string, ProxyRouteDecision, error) {
+	structured, err := s.GetStructuredProxy(proxyID)
+	if err != nil {
+		return "", "", "", ProxyRouteDecision{}, err
+	}
+	_, password, err := s.store.GetGlobalProxy(proxyID)
+	if err != nil {
+		return "", "", "", ProxyRouteDecision{}, err
+	}
+	decision := ResolveProxyRoute(structured, nodeID, nil)
+	server := fmt.Sprintf("%s://%s", decision.Protocol, net.JoinHostPort(decision.Host, strconv.Itoa(decision.Port)))
+	proxyURL, err := globalProxyURL(server, structured.Username, password)
+	if err != nil {
+		return "", "", "", ProxyRouteDecision{}, err
+	}
+	return proxyURL, structured.UsernameSuffixMode, decision.CAPEM, decision, nil
+}
+
+func (s *Server) resolveBrowserRuntimeProxy(browser sqlstore.CenterBrowserRecord, nodeID string) (*noderuntime.RuntimeProxyOverride, ProxyRouteDecision, bool) {
+	if len(browser.DesiredConfigCipher) == 0 {
+		return nil, ProxyRouteDecision{}, false
+	}
+	plain, err := s.store.OpenDesiredBrowserConfig(browser.DesiredConfigCipher)
+	if err != nil {
+		return nil, ProxyRouteDecision{}, false
+	}
+	var desired centerDispatchedBrowser
+	if err := json.Unmarshal([]byte(plain), &desired); err != nil || desired.GlobalProxyID == "" {
+		return nil, ProxyRouteDecision{}, false
+	}
+	proxyURL, suffixMode, caPEM, decision, err := s.resolveGlobalProxyForNode(desired.GlobalProxyID, nodeID)
+	if err != nil {
+		return nil, ProxyRouteDecision{}, false
+	}
+	if decision.SelectedEndpointID == DefaultProxyEndpointID {
+		return nil, decision, true
+	}
+	return &noderuntime.RuntimeProxyOverride{
+		ProxyURL:           proxyURL,
+		UsernameSuffixMode: suffixMode,
+		CAPEM:              caPEM,
+	}, decision, true
 }
 
 func (s *Server) BatchTestProxiesViaNode(ctx context.Context, nodeID string, proxyIDs []string) ([]ProxyProbeResult, error) {

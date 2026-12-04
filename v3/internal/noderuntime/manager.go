@@ -371,6 +371,12 @@ func (m *Manager) Start(ctx context.Context, browserID string, unlock UnlockMate
 		if err != nil {
 			return rollbackResources(err)
 		}
+		if unlock.RuntimeProxy != nil {
+			proxy, err = parseRuntimeProxyOverride(*unlock.RuntimeProxy)
+			if err != nil {
+				return rollbackResources(err)
+			}
+		}
 	}
 	strictLease := browser.Config.LeasePolicy == "strict_lease"
 	proxyAddr, preparedRelay, err := prepareSessionRelay(proxy, isolationTier, relayConfigPath, resin, strictLease, m.config.LeaseTTL)

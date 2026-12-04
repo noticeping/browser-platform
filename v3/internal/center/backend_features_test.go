@@ -604,6 +604,261 @@ func TestProxiesPageRendersSortedNodeMatrixAndAllOnlineAction(t *testing.T) {
 	}
 }
 
+func TestResolveProxyRouteHysteresisFailoverAndJumpSlot(t *testing.T) {
+	base := StructuredProxy{
+		ID: "px-route", Name: "Route Proxy", Protocol: "https", Host: "default.example", Port: 443,
+		RouteMode: ProxyRouteAuto,
+		AlternateEndpoints: []ProxyEndpoint{
+			{ID: "ep-hk", Name: "HK-H2", Protocol: "https", Host: "hk.example", Port: 443},
+			{ID: "ep-us", Name: "US-POP", Protocol: "http", Host: "us.example", Port: 8080},
+		},
+	}
+
+	// Cold start stays on default.
+	cold := ResolveProxyRoute(base, "node-a", nil)
+	if cold.SelectedEndpointID != DefaultProxyEndpointID || cold.Reason != "auto_default" {
+		t.Fatalf("cold start decision = %#v", cold)
+	}
+
+	// Hysteresis rejects marginal savings (100ms -> 80ms: only 20ms < 40ms).
+	marginal := base
+	marginal.EndpointProbes = map[string]map[string]ProxyProbeResult{
+		"node-a": {
+			DefaultProxyEndpointID: {OK: true, DialMs: 100, LatencyMs: 220, NodeID: "node-a"},
+			"ep-hk":                {OK: true, DialMs: 80, LatencyMs: 150, NodeID: "node-a"},
+		},
+	}
+	if got := ResolveProxyRoute(marginal, "node-a", nil); got.SelectedEndpointID != DefaultProxyEndpointID {
+		t.Fatalf("marginal improvement switched unexpectedly: %#v", got)
+	}
+
+	// Substantial gain (300ms -> 70ms: <=75% and >=40ms saved) selects alternate.
+	fastAlt := base
+	fastAlt.EndpointProbes = map[string]map[string]ProxyProbeResult{
+		"node-a": {
+			DefaultProxyEndpointID: {OK: true, DialMs: 300, LatencyMs: 650, NodeID: "node-a"},
+			"ep-hk":                {OK: true, DialMs: 70, LatencyMs: 140, NodeID: "node-a"},
+			"ep-us":                {OK: true, DialMs: 120, LatencyMs: 200, NodeID: "node-a"},
+		},
+	}
+	chosen := ResolveProxyRoute(fastAlt, "node-a", nil)
+	if chosen.SelectedEndpointID != "ep-hk" || chosen.Reason != "auto_alternate" || chosen.SavedMs != 230 || chosen.Host != "hk.example" {
+		t.Fatalf("auto alternate decision = %#v", chosen)
+	}
+
+	// direct_only ignores faster alternate.
+	forced := fastAlt
+	forced.RouteMode = ProxyRouteDirectOnly
+	if got := ResolveProxyRoute(forced, "node-a", nil); got.SelectedEndpointID != DefaultProxyEndpointID || got.Reason != ProxyRouteDirectOnly {
+		t.Fatalf("direct_only decision = %#v", got)
+	}
+
+	// Failed default fails over to fastest healthy alternate.
+	failover := base
+	failover.EndpointProbes = map[string]map[string]ProxyProbeResult{
+		"node-a": {
+			DefaultProxyEndpointID: {OK: false, NodeID: "node-a", Error: "timeout"},
+			"ep-hk":                {OK: true, DialMs: 95, LatencyMs: 190, NodeID: "node-a"},
+			"ep-us":                {OK: true, DialMs: 60, LatencyMs: 150, NodeID: "node-a"},
+		},
+	}
+	if got := ResolveProxyRoute(failover, "node-a", nil); got.SelectedEndpointID != "ep-us" || got.Reason != "auto_failover" {
+		t.Fatalf("failover decision = %#v", got)
+	}
+
+	// Phase 3 jump candidate slot beats both default and slower alternate.
+	jumpDecision := ResolveProxyRoute(fastAlt, "node-a", []JumpRouteCandidate{
+		{JumpNodeID: "node-jump", JumpNodeName: "hostdzire", JumpAddress: "203.0.113.9:28444", NodeToJumpMs: 30, JumpToProxyMs: 20, OK: true},
+	})
+	if jumpDecision.Reason != "auto_jump" || jumpDecision.JumpNodeID != "node-jump" || jumpDecision.SelectedMs != 50 {
+		t.Fatalf("jump candidate decision = %#v", jumpDecision)
+	}
+}
+
+func TestAlternateEndpointsMultiProbeAndNonPollutingStartOverride(t *testing.T) {
+	panel := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	service, err := New(Config{Dir: filepath.Join(t.TempDir(), "center"), PanelOrigin: panel.URL,
+		AdminPassword: "center-test-password", RecoveryPassphrase: "center alt endpoint recovery passphrase"})
+	if err != nil {
+		panel.Close()
+		t.Fatal(err)
+	}
+	panel.Config.Handler = service
+	tlsConfig, err := service.NodeTLSConfig()
+	if err != nil {
+		service.Close()
+		panel.Close()
+		t.Fatal(err)
+	}
+	mtls := httptest.NewUnstartedServer(service)
+	mtls.TLS = tlsConfig
+	mtls.StartTLS()
+	t.Cleanup(func() {
+		mtls.Close()
+		panel.Close()
+		if err := service.Close(); err != nil {
+			t.Errorf("close center: %v", err)
+		}
+	})
+	test := &centerTest{server: service, http: panel, client: panel.Client(), now: time.Now()}
+	enrollment := test.enroll(t, "node-route", "")
+	_, nodeStore, _, _ := startCenterTunnelNode(t, panel.URL, mtls.URL, enrollment, true)
+	if !waitForNodeTunnels(t, service, enrollment.NodeID) {
+		t.Fatal("node did not establish mTLS tunnel")
+	}
+	if err := service.store.UpsertNode(enrollment.NodeID, "RouteNode", enrollment.CertSerial, nil, "{}", test.now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+
+	startHTTPProxy := func(delay time.Duration) (string, int) {
+		listener, listenErr := net.Listen("tcp", "127.0.0.1:0")
+		if listenErr != nil {
+			t.Fatal(listenErr)
+		}
+		t.Cleanup(func() { _ = listener.Close() })
+		go func() {
+			for {
+				conn, acceptErr := listener.Accept()
+				if acceptErr != nil {
+					return
+				}
+				go func() {
+					defer conn.Close()
+					_, _ = bufio.NewReader(conn).ReadString('\n')
+					if delay > 0 {
+						time.Sleep(delay)
+					}
+					_, _ = io.WriteString(conn, "HTTP/1.1 200 Connection established\r\n\r\n")
+				}()
+			}
+		}()
+		h, pText, _ := net.SplitHostPort(listener.Addr().String())
+		p, _ := strconv.Atoi(pText)
+		return h, p
+	}
+
+	defHost, defPort := startHTTPProxy(0)
+	altHost, altPort := startHTTPProxy(0)
+	proxyInput := StructuredProxyInput{
+		ID: "proxy-multi-ep", Name: "Multi-POP", Protocol: "http", Auth: "username_password",
+		Host: defHost, Port: defPort, Username: "resin", Password: "secret", ExitIPMode: "dynamic",
+		UsernameSuffixMode: "dot", State: "active", RouteMode: ProxyRouteAuto,
+		AlternateEndpoints: []ProxyEndpoint{
+			{ID: "ep-fast", Name: "Fast-POP", Protocol: "http", Host: altHost, Port: altPort},
+		},
+	}
+	if _, err := service.SaveStructuredProxy(proxyInput); err != nil {
+		t.Fatal(err)
+	}
+
+	// Probing across online nodes probes both default and alternate endpoints.
+	results, err := service.TestProxyAcrossOnlineNodes(context.Background(), proxyInput.ID)
+	if err != nil || len(results) != 2 {
+		t.Fatalf("multi-endpoint online probe = %#v, %v", results, err)
+	}
+	stored, err := service.GetStructuredProxy(proxyInput.ID)
+	if err != nil || len(stored.EndpointProbes[enrollment.NodeID]) != 2 {
+		t.Fatalf("stored endpoint probes = %#v, %v", stored.EndpointProbes, err)
+	}
+
+	// Seed deterministic latencies so ResolveProxyRoute picks ep-fast on RouteNode.
+	metaMap, err := service.proxyMetadataMap()
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := metaMap[proxyInput.ID]
+	meta.EndpointProbes[enrollment.NodeID][DefaultProxyEndpointID] = ProxyProbeResult{
+		OK: true, DialMs: 420, LatencyMs: 520, NodeID: enrollment.NodeID, NodeName: "RouteNode", EndpointID: DefaultProxyEndpointID, ObservedAt: 100,
+	}
+	meta.EndpointProbes[enrollment.NodeID]["ep-fast"] = ProxyProbeResult{
+		OK: true, DialMs: 55, LatencyMs: 95, NodeID: enrollment.NodeID, NodeName: "RouteNode", EndpointID: "ep-fast", ObservedAt: 100,
+	}
+	meta.NodeProbes[enrollment.NodeID] = meta.EndpointProbes[enrollment.NodeID][DefaultProxyEndpointID]
+	metaMap[proxyInput.ID] = meta
+	if err := service.saveProxyMetadataMap(metaMap); err != nil {
+		t.Fatal(err)
+	}
+
+	// Changing RouteMode alone preserves EndpointProbes; changing AlternateEndpoints clears them.
+	modeOnly := proxyInput
+	modeOnly.Password = ""
+	modeOnly.RouteMode = ProxyRouteDirectOnly
+	if _, err := service.SaveStructuredProxy(modeOnly); err != nil {
+		t.Fatal(err)
+	}
+	afterModeOnly, err := service.GetStructuredProxy(proxyInput.ID)
+	if err != nil || len(afterModeOnly.EndpointProbes[enrollment.NodeID]) != 2 {
+		t.Fatalf("route mode change cleared probes: %#v, %v", afterModeOnly.EndpointProbes, err)
+	}
+	modeOnly.RouteMode = ProxyRouteAuto
+	if _, err := service.SaveStructuredProxy(modeOnly); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify runtime proxy resolution selects alternate endpoint while canonical browser proxy remains default.
+	if _, err := service.CreateManagedBrowser(ManagedBrowserConfig{
+		BrowserID: "browser-route-check", OwnerNodeID: enrollment.NodeID,
+		Engine: "chromix", RegionID: "region-us", DisplayID: "auto", GlobalProxyID: proxyInput.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	centerBrowser, err := service.store.GetBrowser("browser-route-check")
+	if err != nil {
+		t.Fatal(err)
+	}
+	override, decision, ok := service.resolveBrowserRuntimeProxy(centerBrowser, enrollment.NodeID)
+	if !ok || override == nil || decision.SelectedEndpointID != "ep-fast" ||
+		!strings.Contains(override.ProxyURL, net.JoinHostPort(altHost, strconv.Itoa(altPort))) ||
+		override.UsernameSuffixMode != "dot" {
+		t.Fatalf("runtime proxy override = %#v, decision=%#v, ok=%v", override, decision, ok)
+	}
+	localBrowser, err := nodeStore.LoadBrowser("browser-route-check")
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonicalPlain, err := nodeStore.OpenSecret(localBrowser.Config.ProxyCipher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(canonicalPlain, net.JoinHostPort(defHost, strconv.Itoa(defPort))) {
+		t.Fatalf("node canonical proxy polluted: %s", canonicalPlain)
+	}
+
+	// Automation node affinity prefers faster healthy node when latency gap >= 40ms.
+	caps := &noderuntime.AutomationCapabilities{
+		EngineProtocols: map[string][]string{"chromix": {"cdp"}},
+		DisplayModes:    []string{"headless"},
+	}
+	candidates := []automationNodeSnapshot{
+		{NodeID: "node-slow", Online: true, MaxSessions: 4, InstalledEngines: []string{"chromix"}, AutomationCaps: caps, MemTotalMiB: 4096, MemUsedMiB: 1024, DiskTotalMiB: 20480, DiskUsedMiB: 1024},
+		{NodeID: "node-fast", Online: true, MaxSessions: 4, InstalledEngines: []string{"chromix"}, AutomationCaps: caps, MemTotalMiB: 4096, MemUsedMiB: 1024, DiskTotalMiB: 20480, DiskUsedMiB: 1024},
+	}
+	affinityProxy := StructuredProxy{
+		ID: "px-aff", Protocol: "http", Host: defHost, Port: defPort, RouteMode: ProxyRouteAuto,
+		NodeProbes: map[string]ProxyProbeResult{
+			"node-slow": {OK: true, DialMs: 260, LatencyMs: 420, NodeID: "node-slow"},
+			"node-fast": {OK: true, DialMs: 45, LatencyMs: 110, NodeID: "node-fast"},
+		},
+	}
+	req := automationSessionRequest{Engine: "chromix", Protocol: "cdp", DisplayMode: "headless"}
+	picked, selErr := selectAutomationNodeWithAffinity(candidates, req, 512, 2048, buildAutomationProxyAffinity(affinityProxy, candidates))
+	if selErr != nil || picked.NodeID != "node-fast" {
+		t.Fatalf("affinity node selection = %#v, %v", picked, selErr)
+	}
+
+	// Modifying AlternateEndpoints clears old probes.
+	altChanged := proxyInput
+	altChanged.Password = ""
+	altChanged.AlternateEndpoints = nil
+	if _, err := service.SaveStructuredProxy(altChanged); err != nil {
+		t.Fatal(err)
+	}
+	afterAltCleared, err := service.GetStructuredProxy(proxyInput.ID)
+	if err != nil || len(afterAltCleared.EndpointProbes) != 0 || len(afterAltCleared.NodeProbes) != 0 {
+		t.Fatalf("alternate edit did not clear probes: %#v, %v", afterAltCleared, err)
+	}
+}
+
 func TestTagScopedMCPCallAuditAndOAuthPKCEFlow(t *testing.T) {
 	for _, testCase := range []struct {
 		name  string

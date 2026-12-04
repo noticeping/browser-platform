@@ -467,9 +467,11 @@ func (s *Server) StartManagedBrowser(browserID, passphrase string) (result Manag
 	if !s.HasNodeTunnel(browser.OwnerNodeID) {
 		return ManagedBrowserState{}, errors.New("owner node tunnel is offline")
 	}
+	runtimeProxy, _, _ := s.resolveBrowserRuntimeProxy(browser, browser.OwnerNodeID)
 	body, _ := json.Marshal(struct {
-		Passphrase string `json:"passphrase"`
-	}{Passphrase: passphrase})
+		Passphrase   string                            `json:"passphrase"`
+		RuntimeProxy *noderuntime.RuntimeProxyOverride `json:"runtime_proxy,omitempty"`
+	}{Passphrase: passphrase, RuntimeProxy: runtimeProxy})
 	state, err := s.callNodeState(context.Background(), browser.OwnerNodeID, "POST", "/_center/browsers/"+browserID+"/start", body)
 	if err != nil {
 		return ManagedBrowserState{}, err

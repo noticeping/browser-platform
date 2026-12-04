@@ -926,13 +926,14 @@ func (s *Server) centerTypeSecret(w http.ResponseWriter, r *http.Request, browse
 
 func (s *Server) centerStartBrowser(w http.ResponseWriter, r *http.Request, browserID string) {
 	var request struct {
-		Passphrase string `json:"passphrase"`
+		Passphrase   string                            `json:"passphrase"`
+		RuntimeProxy *noderuntime.RuntimeProxyOverride `json:"runtime_proxy,omitempty"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&request); err != nil {
 		http.Error(w, "invalid start request", http.StatusBadRequest)
 		return
 	}
-	if err := s.startRuntime(r.Context(), browserID, request.Passphrase); err != nil {
+	if err := s.startRuntimeWithProxy(r.Context(), browserID, request.Passphrase, request.RuntimeProxy); err != nil {
 		s.writeNodeActionError(w, http.StatusConflict, "browser start failed", "start", browserID, err)
 		return
 	}

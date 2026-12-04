@@ -35,6 +35,13 @@ func TestParseProxyURL(t *testing.T) {
 			t.Errorf("parseProxyURL(%q) accepted invalid input", input)
 		}
 	}
+	override, err := parseRuntimeProxyOverride(RuntimeProxyOverride{
+		ProxyURL: "https://resin:secret@alt.example:443", UsernameSuffixMode: "dot", CAPEM: "-----BEGIN CERTIFICATE-----\nabc\n-----END CERTIFICATE-----",
+	})
+	if err != nil || override.Mode != localrelay.ModeHTTPS || override.UpstreamAddr != "alt.example:443" ||
+		override.Username != "resin" || override.Password != "secret" || override.UsernameSuffixMode != "dot" || override.CAPEM == "" {
+		t.Fatalf("parseRuntimeProxyOverride = %+v, %v", override, err)
+	}
 }
 
 func TestPrepareSessionRelayAndDisplayPlan(t *testing.T) {

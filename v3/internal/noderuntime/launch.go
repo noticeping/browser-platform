@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"browser-platform/v3/internal/fptemplates"
@@ -52,6 +53,16 @@ func parseProxyURL(raw string) (proxyConfig, error) {
 		config.Password, _ = parsed.User.Password()
 	}
 	return config, nil
+}
+
+func parseRuntimeProxyOverride(override RuntimeProxyOverride) (proxyConfig, error) {
+	parsed, err := parseProxyURL(override.ProxyURL)
+	if err != nil {
+		return proxyConfig{}, err
+	}
+	parsed.UsernameSuffixMode = strings.TrimSpace(override.UsernameSuffixMode)
+	parsed.CAPEM = strings.TrimSpace(override.CAPEM)
+	return parsed, nil
 }
 
 func prepareSessionRelay(proxy proxyConfig, isolationTier int, relayConfigPath string, resin resinState, strictLease bool, leaseTTL time.Duration) (string, *localrelay.Relay, error) {

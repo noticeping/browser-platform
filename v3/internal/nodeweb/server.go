@@ -987,11 +987,15 @@ func (s *Server) updateRecoveryPassphrase(passphrase string) error {
 }
 
 func (s *Server) startRuntime(ctx context.Context, browserID, passphrase string) error {
+	return s.startRuntimeWithProxy(ctx, browserID, passphrase, nil)
+}
+
+func (s *Server) startRuntimeWithProxy(ctx context.Context, browserID, passphrase string, runtimeProxy *noderuntime.RuntimeProxyOverride) error {
 	browser, err := s.store.LoadBrowser(browserID)
 	if err != nil {
 		return err
 	}
-	unlock := noderuntime.UnlockMaterial{Passphrase: passphrase}
+	unlock := noderuntime.UnlockMaterial{Passphrase: passphrase, RuntimeProxy: runtimeProxy}
 	if browser.StateSeq > 0 {
 		path := filepath.Join(s.cfg.Dir, "capsules", browserID, fmt.Sprintf("seq-%020d.bpbundle", browser.StateSeq))
 		file, openErr := os.Open(path)

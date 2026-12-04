@@ -264,23 +264,16 @@ func (s *Server) createAutomationSession(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	proxyURL, suffixMode, caPEM := request.ProxyURL, "", ""
+	var selectedGlobalProxy StructuredProxy
+	hasGlobalProxy := false
 	if request.GlobalProxyID != "" {
-		proxy, password, proxyErr := s.store.GetGlobalProxy(request.GlobalProxyID)
+		structured, proxyErr := s.GetStructuredProxy(request.GlobalProxyID)
 		if proxyErr != nil {
 			failCreate(http.StatusBadRequest, "invalid_request", "invalid global proxy")
 			return
 		}
-		proxyURL, err = globalProxyURL(proxy.Server, proxy.Username, password)
-		if err != nil {
-			failCreate(http.StatusBadRequest, "invalid_request", "invalid global proxy")
-			return
-		}
-		metadata, metadataErr := s.proxyMetadata(request.GlobalProxyID)
-		if metadataErr != nil {
-			failCreate(http.StatusBadRequest, "invalid_request", "invalid global proxy")
-			return
-		}
-		suffixMode, caPEM = metadata.UsernameSuffixMode, metadata.CAPEM
+		selectedGlobalProxy = structured
+		hasGlobalProxy = true
 	}
 	releaseTokenSlot, reserved := s.reserveTokenAutomationSlot(r.Context(), record)
 	if !reserved {
@@ -300,15 +293,27 @@ func (s *Server) createAutomationSession(w http.ResponseWriter, r *http.Request)
 	}
 	defaults, _ := s.GetBrowserDefaults()
 	minFreeMemMiB, minFreeDiskMiB := defaults.MinFreeMemMiB, defaults.MinFreeDiskMiB
-	candidate, selectionErr := selectAutomationNode(candidates, request, minFreeMemMiB, minFreeDiskMiB)
+	var proxyAffinity map[string]automationProxyScore
+	if hasGlobalProxy && request.NodeID == "" {
+		proxyAffinity = buildAutomationProxyAffinity(selectedGlobalProxy, candidates)
+	}
+	candidate, selectionErr := selectAutomationNodeWithAffinity(candidates, request, minFreeMemMiB, minFreeDiskMiB, proxyAffinity)
 	if selectionErr != nil {
 		if selectionErr.Code == "quota_exceeded" && s.refreshFullAutomationNodes(r.Context(), candidates, request, minFreeMemMiB, minFreeDiskMiB) {
-			candidate, selectionErr = selectAutomationNode(candidates, request, minFreeMemMiB, minFreeDiskMiB)
+			candidate, selectionErr = selectAutomationNodeWithAffinity(candidates, request, minFreeMemMiB, minFreeDiskMiB, proxyAffinity)
 		}
 		if selectionErr != nil {
 			failCreate(selectionErr.Status, selectionErr.Code, selectionErr.Message)
 			return
 		}
+	}
+	if hasGlobalProxy {
+		resolvedURL, resolvedSuffix, resolvedCA, _, resolveErr := s.resolveGlobalProxyForNode(request.GlobalProxyID, candidate.NodeID)
+		if resolveErr != nil {
+			failCreate(http.StatusBadRequest, "invalid_request", "invalid global proxy")
+			return
+		}
+		proxyURL, suffixMode, caPEM = resolvedURL, resolvedSuffix, resolvedCA
 	}
 	selectedNodeID, selectedNodeName = candidate.NodeID, candidate.NodeName
 	secretBytes := make([]byte, 32)
@@ -890,7 +895,32 @@ func (s *Server) automationNodeSnapshots() ([]automationNodeSnapshot, error) {
 	return snapshots, nil
 }
 
+type automationProxyScore struct {
+	HasProbe bool
+	OK       bool
+	CostMs   int64
+}
+
+func buildAutomationProxyAffinity(proxy StructuredProxy, candidates []automationNodeSnapshot) map[string]automationProxyScore {
+	scores := make(map[string]automationProxyScore, len(candidates))
+	for _, candidate := range candidates {
+		costMs, ok, hasProbe := ProxyNodeRouteCost(proxy, candidate.NodeID)
+		if !hasProbe {
+			continue
+		}
+		scores[candidate.NodeID] = automationProxyScore{HasProbe: true, OK: ok, CostMs: costMs}
+	}
+	if len(scores) == 0 {
+		return nil
+	}
+	return scores
+}
+
 func selectAutomationNode(candidates []automationNodeSnapshot, request automationSessionRequest, minFreeMemMiB, minFreeDiskMiB int) (automationNodeSnapshot, *automationSelectionError) {
+	return selectAutomationNodeWithAffinity(candidates, request, minFreeMemMiB, minFreeDiskMiB, nil)
+}
+
+func selectAutomationNodeWithAffinity(candidates []automationNodeSnapshot, request automationSessionRequest, minFreeMemMiB, minFreeDiskMiB int, proxyAffinity map[string]automationProxyScore) (automationNodeSnapshot, *automationSelectionError) {
 	if request.NodeID != "" {
 		var selected *automationNodeSnapshot
 		for index := range candidates {
@@ -960,6 +990,30 @@ func selectAutomationNode(candidates []automationNodeSnapshot, request automatio
 	}
 	available = withResources
 	sort.Slice(available, func(i, j int) bool {
+		if len(proxyAffinity) > 0 {
+			scoreI, hasI := proxyAffinity[available[i].NodeID]
+			scoreJ, hasJ := proxyAffinity[available[j].NodeID]
+			if hasI && hasJ {
+				if scoreI.OK != scoreJ.OK {
+					return scoreI.OK
+				}
+				if scoreI.OK && scoreI.CostMs != scoreJ.CostMs {
+					diff := scoreI.CostMs - scoreJ.CostMs
+					if diff < 0 {
+						diff = -diff
+					}
+					if diff >= routeHysteresisMinGainMs {
+						return scoreI.CostMs < scoreJ.CostMs
+					}
+				}
+			}
+			if hasI && !hasJ && !scoreI.OK {
+				return false
+			}
+			if !hasI && hasJ && !scoreJ.OK {
+				return true
+			}
+		}
 		activeI, activeJ := automationEffectiveActive(available[i]), automationEffectiveActive(available[j])
 		if activeI != activeJ {
 			return activeI < activeJ
