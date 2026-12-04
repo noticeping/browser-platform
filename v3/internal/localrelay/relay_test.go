@@ -1032,3 +1032,228 @@ func TestStrictLeaseExpiresClosesAndRenewRestoresRelay(t *testing.T) {
 		t.Fatalf("renewed lease did not restore relay: %v %v", greeting, err)
 	}
 }
+
+type countingListener struct {
+	net.Listener
+	accepts atomic.Int32
+}
+
+func (l *countingListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err == nil {
+		l.accepts.Add(1)
+	}
+	return conn, err
+}
+
+func startH2ConnectProxy(t *testing.T, rejectStatus int, resinError string) (*httptest.Server, *countingListener, chan string, chan string) {
+	t.Helper()
+	auths := make(chan string, 32)
+	targets := make(chan string, 32)
+	rawListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	counted := &countingListener{Listener: rawListener}
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodConnect || request.ProtoMajor != 2 {
+			http.Error(response, "expected HTTP/2 CONNECT", http.StatusBadRequest)
+			return
+		}
+		targets <- request.Host
+		auths <- request.Header.Get("Proxy-Authorization")
+		if rejectStatus != 0 {
+			if resinError != "" {
+				response.Header().Set("X-Resin-Error", resinError)
+			}
+			response.WriteHeader(rejectStatus)
+			return
+		}
+		if request.Host == "example.com:443" {
+			response.WriteHeader(http.StatusOK)
+			return
+		}
+		upstream, err := net.Dial("tcp", request.Host)
+		if err != nil {
+			http.Error(response, "dial target failed", http.StatusBadGateway)
+			return
+		}
+		defer upstream.Close()
+		response.WriteHeader(http.StatusOK)
+		controller := http.NewResponseController(response)
+		_ = controller.Flush()
+		done := make(chan struct{})
+		go func() {
+			_, _ = io.Copy(upstream, request.Body)
+			_ = upstream.Close()
+			close(done)
+		}()
+		buf := make([]byte, 4096)
+		for {
+			n, readErr := upstream.Read(buf)
+			if n > 0 {
+				if _, writeErr := response.Write(buf[:n]); writeErr != nil {
+					break
+				}
+				_ = controller.Flush()
+			}
+			if readErr != nil {
+				break
+			}
+		}
+		_ = request.Body.Close()
+		<-done
+	}))
+	server.Listener = counted
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	t.Cleanup(func() { server.Close() })
+	return server, counted, targets, auths
+}
+
+func TestHTTPSRelayAutoNegotiatesHTTP2MultiplexingAndLifecycle(t *testing.T) {
+	echoA := startPrefixedTCPEcho(t, "aa:::")
+	echoB := startPrefixedTCPEcho(t, "bb:::")
+	proxy, counted, targets, auths := startH2ConnectProxy(t, 0, "")
+	caPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: proxy.Certificate().Raw}))
+	relay, err := New(Config{
+		Mode: ModeHTTPS, UpstreamAddr: strings.TrimPrefix(proxy.URL, "https://"),
+		Username: "resin", Password: "secret", UsernameSuffixMode: "dot", CAPEM: caPEM,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay.SetRound(1, true, "r1", "acct-a")
+	if err := relay.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer relay.Close()
+	if got := <-targets; got != "example.com:443" {
+		t.Fatalf("H2 probe target = %q", got)
+	}
+	expectedAuthA := "Basic " + base64.StdEncoding.EncodeToString([]byte("resin.acct-a:secret"))
+	if got := <-auths; got != expectedAuthA {
+		t.Fatalf("H2 probe auth = %q, want %q", got, expectedAuthA)
+	}
+	transport := relay.transport.(*pooledProxyTransport)
+	if transport.protoMode() != protoH2 {
+		t.Fatalf("negotiated mode = %d, want protoH2", transport.protoMode())
+	}
+	acceptsAfterStart := counted.accepts.Load()
+
+	if got := socksRoundTrip(t, relay.Addr().String(), echoA, "pingA\n"); got != "aa:::pingA\n" {
+		t.Fatalf("H2 target A response = %q", got)
+	}
+	if got := socksRoundTrip(t, relay.Addr().String(), echoB, "pingB\n"); got != "bb:::pingB\n" {
+		t.Fatalf("H2 target B response = %q", got)
+	}
+	if got := counted.accepts.Load(); got != acceptsAfterStart {
+		t.Fatalf("H2 multiplexing opened extra TCP connections: before=%d after=%d", acceptsAfterStart, got)
+	}
+	if idle := idlePoolCount(relay); idle != 0 {
+		t.Fatalf("H2 mode should not populate HTTP/1.1 warm pool: idle=%d", idle)
+	}
+	if got := <-targets; got != echoA {
+		t.Fatalf("first target = %q", got)
+	}
+	if got := <-targets; got != echoB {
+		t.Fatalf("second target = %q", got)
+	}
+	<-auths
+	<-auths
+
+	liveConn := openSOCKSTunnel(t, relay.Addr().String(), echoA)
+	defer liveConn.Close()
+	if _, err := io.WriteString(liveConn, "live\n"); err != nil {
+		t.Fatal(err)
+	}
+	reply := make([]byte, len("aa:::live\n"))
+	if _, err := io.ReadFull(liveConn, reply); err != nil || string(reply) != "aa:::live\n" {
+		t.Fatalf("live H2 stream echo = %q, %v", reply, err)
+	}
+	<-targets
+	<-auths
+
+	relay.SetRound(2, true, "r2", "acct-b")
+	_ = liveConn.SetReadDeadline(time.Now().Add(time.Second))
+	var probe [1]byte
+	if _, err := liveConn.Read(probe[:]); err == nil {
+		t.Fatal("active H2 tunnel remained open after SetRound")
+	}
+	if got := socksRoundTrip(t, relay.Addr().String(), echoB, "next\n"); got != "bb:::next\n" {
+		t.Fatalf("post-round H2 response = %q", got)
+	}
+	expectedAuthB := "Basic " + base64.StdEncoding.EncodeToString([]byte("resin.acct-b:secret"))
+	if got := <-auths; got != expectedAuthB {
+		t.Fatalf("post-round H2 auth = %q, want %q", got, expectedAuthB)
+	}
+
+	if err := relay.EnableStrictLease(250 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	leaseConn := openSOCKSTunnel(t, relay.Addr().String(), echoA)
+	defer leaseConn.Close()
+	_ = leaseConn.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := leaseConn.Read(probe[:]); err == nil {
+		t.Fatal("active H2 tunnel remained open after strict_lease expiry")
+	}
+	transport.h2.mu.Lock()
+	remaining := len(transport.h2.conns)
+	transport.h2.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("underlying H2 connections remained after lease expiry: %d", remaining)
+	}
+
+	rejectedProxy, _, rejectedTargets, _ := startH2ConnectProxy(t, http.StatusForbidden, "QUOTA_EXCEEDED")
+	rejectedCA := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rejectedProxy.Certificate().Raw}))
+	rejectedRelay, err := New(Config{
+		Mode: ModeHTTPS, UpstreamAddr: strings.TrimPrefix(rejectedProxy.URL, "https://"), CAPEM: rejectedCA,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rejectedRelay.Close()
+	err = rejectedRelay.ProbeUpstream(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "403") || !strings.Contains(err.Error(), "X-Resin-Error: QUOTA_EXCEEDED") {
+		t.Fatalf("H2 rejection error = %v", err)
+	}
+	if len(rejectedTargets) != 1 {
+		t.Fatalf("H2 rejection retried unexpectedly: attempts=%d", len(rejectedTargets))
+	}
+}
+
+func openSOCKSTunnel(t *testing.T, relayAddr, targetAddr string) net.Conn {
+	t.Helper()
+	conn, err := net.Dial("tcp", relayAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := conn.Write([]byte{5, 1, 0}); err != nil {
+		conn.Close()
+		t.Fatal(err)
+	}
+	var greeting [2]byte
+	if _, err := io.ReadFull(conn, greeting[:]); err != nil || greeting != [2]byte{5, 0} {
+		conn.Close()
+		t.Fatalf("SOCKS greeting = %v, %v", greeting, err)
+	}
+	host, portText, _ := net.SplitHostPort(targetAddr)
+	port, _ := strconv.Atoi(portText)
+	request, err := buildSocksConnectRequest(host, port)
+	if err != nil {
+		conn.Close()
+		t.Fatal(err)
+	}
+	if _, err := conn.Write(request); err != nil {
+		conn.Close()
+		t.Fatal(err)
+	}
+	var reply [10]byte
+	if _, err := io.ReadFull(conn, reply[:]); err != nil || reply[1] != 0 {
+		conn.Close()
+		t.Fatalf("SOCKS CONNECT = %v, %v", reply, err)
+	}
+	_ = conn.SetDeadline(time.Time{})
+	return conn
+}

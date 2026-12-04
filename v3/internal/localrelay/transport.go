@@ -31,7 +31,9 @@ type pooledProxyTransport struct {
 	relay          *Relay
 	cfg            Config
 	tlsConfig      *tls.Config
+	h2             *h2ConnectClient
 	poolMu         sync.Mutex
+	protoState     int
 	gen            uint64
 	activeUsername string
 	idle           []warmConn
@@ -45,6 +47,9 @@ type pooledProxyTransport struct {
 const (
 	maxConcurrentRefill = 2
 	idleTTL             = 15 * time.Second
+	protoUnknown        = 0
+	protoH2             = 1
+	protoH1             = -1
 )
 
 func newPooledProxyTransport(relay *Relay, config Config) (*pooledProxyTransport, error) {
@@ -64,17 +69,61 @@ func newPooledProxyTransport(relay *Relay, config Config) (*pooledProxyTransport
 		}
 		transport.tlsConfig = &tls.Config{
 			ServerName: host, RootCAs: roots, MinVersion: tls.VersionTLS12,
+			NextProtos:         []string{"h2", "http/1.1"},
 			ClientSessionCache: tls.NewLRUClientSessionCache(32),
 		}
+		transport.h2 = newH2ConnectClient(relay, config, transport.tlsConfig)
 	}
 	transport.refillCtx, transport.refillCancel = context.WithCancel(context.Background())
 	return transport, nil
 }
 
+func (p *pooledProxyTransport) protoMode() int {
+	p.poolMu.Lock()
+	mode := p.protoState
+	p.poolMu.Unlock()
+	return mode
+}
+
+func (p *pooledProxyTransport) markH2() {
+	p.poolMu.Lock()
+	p.protoState = protoH2
+	p.gen++
+	p.refillCancel()
+	p.refillCtx, p.refillCancel = context.WithCancel(context.Background())
+	idle := p.idle
+	p.idle = nil
+	p.poolMu.Unlock()
+	for _, item := range idle {
+		_ = item.conn.Close()
+	}
+}
+
+func (p *pooledProxyTransport) markH1() {
+	p.poolMu.Lock()
+	if p.protoState == protoUnknown {
+		p.protoState = protoH1
+	}
+	p.poolMu.Unlock()
+}
+
 func (p *pooledProxyTransport) Probe(ctx context.Context, username string) error {
+	if p.h2 != nil && p.protoMode() == protoH2 {
+		return p.h2.Probe(ctx, username)
+	}
 	conn, err := p.openProxy(ctx)
 	if err != nil {
 		return err
+	}
+	if p.h2 != nil {
+		if tlsConn, ok := conn.(*tls.Conn); ok {
+			if tlsConn.ConnectionState().NegotiatedProtocol == "h2" {
+				_ = conn.Close()
+				p.markH2()
+				return p.h2.Probe(ctx, username)
+			}
+			p.markH1()
+		}
 	}
 	defer conn.Close()
 	if deadline, ok := ctx.Deadline(); ok {
@@ -99,13 +148,29 @@ func (p *pooledProxyTransport) Probe(ctx context.Context, username string) error
 }
 
 func (p *pooledProxyTransport) Connect(ctx context.Context, target, username string) (net.Conn, error) {
+	if p.h2 != nil && p.protoMode() == protoH2 {
+		return p.h2.Connect(ctx, target, username)
+	}
 	conn, fromPool := p.takeIdle(username)
-	p.scheduleRefill(username)
+	if p.cfg.Mode != ModeHTTPS || p.protoMode() == protoH1 {
+		p.scheduleRefill(username)
+	}
 	if !fromPool {
 		var err error
 		conn, err = p.openPreparedProxy(ctx, username)
 		if err != nil {
 			return nil, err
+		}
+		if p.h2 != nil {
+			if tlsConn, ok := conn.(*tls.Conn); ok {
+				if tlsConn.ConnectionState().NegotiatedProtocol == "h2" {
+					_ = conn.Close()
+					p.markH2()
+					return p.h2.Connect(ctx, target, username)
+				}
+				p.markH1()
+				p.scheduleRefill(username)
+			}
 		}
 	}
 	if deadline, ok := ctx.Deadline(); ok {
@@ -204,7 +269,11 @@ func (p *pooledProxyTransport) openProxy(ctx context.Context) (net.Conn, error) 
 	if p.cfg.Mode != ModeHTTPS {
 		return conn, nil
 	}
-	tlsConn := tls.Client(conn, p.tlsConfig.Clone())
+	tlsCfg := p.tlsConfig.Clone()
+	if p.protoMode() == protoH1 {
+		tlsCfg.NextProtos = []string{"http/1.1"}
+	}
+	tlsConn := tls.Client(conn, tlsCfg)
 	if err := tlsConn.HandshakeContext(ctx); err != nil {
 		conn.Close()
 		return nil, err
@@ -218,7 +287,7 @@ func (p *pooledProxyTransport) scheduleRefill(username string) {
 	}
 	p.poolMu.Lock()
 	var stale []warmConn
-	if p.closed {
+	if p.closed || p.protoState == protoH2 {
 		p.poolMu.Unlock()
 		return
 	}
@@ -298,6 +367,9 @@ func (p *pooledProxyTransport) Reset() {
 	idle := p.idle
 	p.idle = nil
 	p.poolMu.Unlock()
+	if p.h2 != nil {
+		p.h2.Reset()
+	}
 	for _, item := range idle {
 		_ = item.conn.Close()
 	}
@@ -315,6 +387,9 @@ func (p *pooledProxyTransport) Close() error {
 	idle := p.idle
 	p.idle = nil
 	p.poolMu.Unlock()
+	if p.h2 != nil {
+		_ = p.h2.Close()
+	}
 	for _, item := range idle {
 		_ = item.conn.Close()
 	}

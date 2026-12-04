@@ -474,11 +474,19 @@ func httpStatusDetail(statusLine, resinError string) (int, string) {
 	return statusCode, detail
 }
 
-func (r *Relay) proxyAuthHeader(username string) string {
+func (r *Relay) proxyAuthValue(username string) string {
 	if username == "" {
 		return ""
 	}
-	return "Proxy-Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte(username+":"+r.cfg.Password)) + "\r\n"
+	return "Basic " + base64.StdEncoding.EncodeToString([]byte(username+":"+r.cfg.Password))
+}
+
+func (r *Relay) proxyAuthHeader(username string) string {
+	auth := r.proxyAuthValue(username)
+	if auth == "" {
+		return ""
+	}
+	return "Proxy-Authorization: " + auth + "\r\n"
 }
 
 func (r *Relay) tunnel(client, upstream net.Conn) {
