@@ -1199,6 +1199,28 @@
     protoSel?.addEventListener('change', syncProxy);
     authSel?.addEventListener('change', syncProxy);
     syncProxy();
+
+    const altList = form.querySelector('[data-alt-endpoints]');
+    const altTpl = form.querySelector('[data-alt-endpoint-template]');
+    const addBtn = form.querySelector('[data-add-alt-endpoint]');
+    const syncAltAdd = () => {
+      if (!altList || !addBtn) return;
+      addBtn.disabled = altList.querySelectorAll('[data-alt-endpoint-row]').length >= 8;
+    };
+    addBtn?.addEventListener('click', () => {
+      if (!altList || !altTpl) return;
+      if (altList.querySelectorAll('[data-alt-endpoint-row]').length >= 8) return;
+      const frag = altTpl.content.cloneNode(true);
+      altList.appendChild(frag);
+      syncAltAdd();
+    });
+    altList?.addEventListener('click', e => {
+      const removeBtn = e.target.closest('[data-remove-alt-endpoint]');
+      if (!removeBtn) return;
+      removeBtn.closest('[data-alt-endpoint-row]')?.remove();
+      syncAltAdd();
+    });
+    syncAltAdd();
   });
 
   document.querySelectorAll('[data-display-form]').forEach(form => {

@@ -57,6 +57,7 @@ type BrowserSummaryRow struct {
 	FingerprintText        string
 	ProxySummary           string
 	ProxyName              string
+	ProxyRouteSummary      string
 	CacheMode              string
 	CacheLabel             string
 	LeasePolicy            string
@@ -393,6 +394,10 @@ type ProxyNodeProbeView struct {
 	DialMs          int64
 	LatencyMs       int64
 	Tone            string
+	SelectedName    string
+	RouteReason     string
+	RouteSummary    string
+	DetailTitle     string
 	ExitIP          string
 	DetectedCountry string
 	CountryMismatch bool
@@ -420,6 +425,9 @@ type GlobalProxyRowView struct {
 	CAPEM               string
 	State               string
 	IsActive            bool
+	RouteMode           string
+	RouteModeLabel      string
+	AlternateEndpoints  []ProxyEndpoint
 	UpdatedText         string
 	HasProbe            bool
 	ProbeOK             bool

@@ -560,7 +560,7 @@
       <div><dt>显示驱动 / 看屏模式</dt><dd>{{.Browser.DisplayLabel}} · {{.Browser.OpenModeLabel}}</dd></div>
       <div><dt>地区 / 时区</dt><dd>{{.Browser.RegionName}} ({{.Timezone}})</dd></div>
       <div><dt>系统人格 / 分辨率</dt><dd>{{.Browser.OSLabel}} · {{.Browser.Resolution}}</dd></div>
-      <div><dt>使用网络</dt><dd>{{if .Browser.ProxyName}}<strong>{{.Browser.ProxyName}}</strong> <span class="cell-sub" style="display:inline">({{.Browser.ProxySummary}})</span>{{else}}{{.Browser.ProxySummary}}{{end}}</dd></div>
+      <div><dt>使用网络</dt><dd>{{if .Browser.ProxyName}}<strong>{{.Browser.ProxyName}}</strong> <span class="cell-sub" style="display:inline">({{.Browser.ProxySummary}})</span>{{else}}{{.Browser.ProxySummary}}{{end}}{{if .Browser.ProxyRouteSummary}}<div class="cell-sub">{{.Browser.ProxyRouteSummary}}</div>{{end}}</dd></div>
       <div><dt>初始网址 (start_url)</dt><dd class="mono">{{if .Browser.StartURL}}{{.Browser.StartURL}}{{else}}{{if .Defaults.DefaultStartURL}}全局默认：{{.Defaults.DefaultStartURL}}{{else}}空白页{{end}}{{end}}</dd></div>
       <div><dt>空闲自停 / 缓存策略</dt><dd>{{.Browser.IdleSummary}} · {{.Browser.CacheLimitSummary}}</dd></div>
       <div><dt>Home 占用 / 预警线</dt><dd class="tabular">Home {{.Browser.ProfileDiskMiB}} MiB{{if gt .Browser.DiskWarnThresholdMiB 0}} / 预警 {{.Browser.DiskWarnThresholdMiB}} MiB{{else}} · 预警关闭{{end}}{{if .Browser.DiskWarn}} <span class="badge warning" title="目录占用已达软告警阈值 {{.Browser.DiskWarnThresholdMiB}} MiB">超阈</span>{{end}}{{if and .Browser.IsRunning (gt .Browser.ProcessMemMiB 0)}} · RAM {{.Browser.ProcessMemMiB}} MiB{{end}}</dd></div>
@@ -1211,7 +1211,7 @@
       <dl class="detail-grid">
         <div><dt>内核引擎 / 会话模式</dt><dd>{{.Browser.EngineLabel}} {{.Browser.EngineVersion}} · {{.Browser.SessionModeLabel}}</dd></div>
         <div><dt>系统人格 / 地区预设</dt><dd>{{.Browser.OSLabel}} · {{.Browser.RegionName}} · {{.Browser.Resolution}}</dd></div>
-        <div><dt>使用网络</dt><dd>{{if .Browser.ProxyName}}<strong>{{.Browser.ProxyName}}</strong> <span class="cell-sub" style="display:inline">({{.Browser.ProxySummary}})</span>{{else}}{{.Browser.ProxySummary}}{{end}}</dd></div>
+        <div><dt>使用网络</dt><dd>{{if .Browser.ProxyName}}<strong>{{.Browser.ProxyName}}</strong> <span class="cell-sub" style="display:inline">({{.Browser.ProxySummary}})</span>{{else}}{{.Browser.ProxySummary}}{{end}}{{if .Browser.ProxyRouteSummary}}<div class="cell-sub">{{.Browser.ProxyRouteSummary}}</div>{{end}}</dd></div>
         <div><dt>空闲保护 / 状态缓存</dt><dd>本机窗口运行期间豁免无人看屏自停 · {{.Browser.CacheLabel}}</dd></div>
       </dl>
     </div>
@@ -2618,6 +2618,8 @@
             </div>
             <div class="inline-chips" style="margin-top:4px">
               {{if .IsStickyResin}}<span class="badge info" title="支持 Resin 粘性会话：节点按浏览器或轮次动态附加 .account 后缀">Resin 粘性</span>{{end}}
+              {{if .AlternateEndpoints}}<span class="badge" title="同出口账密下配置了 {{len .AlternateEndpoints}} 个备用接入入口（{{.RouteModeLabel}}）">备用入口 {{len .AlternateEndpoints}}</span>{{end}}
+              {{if eq .RouteMode "direct_only"}}<span class="badge">仅默认入口</span>{{end}}
               <span class="cell-sub">{{.UpdatedText}}</span>
             </div>
           </td>
@@ -2640,9 +2642,9 @@
             <div class="inline-chips">
               {{range .NodeProbes}}
                 {{if .OK}}
-                <span class="badge{{if .Tone}} {{.Tone}}{{end}}" title="节点 {{.NodeName}} · 端到端 {{.LatencyMs}} ms · 纯建连 {{.DialMs}} ms{{if .ExitIP}} · 出口 {{.ExitIP}}{{end}}{{if .TimeText}} · {{.TimeText}}{{end}}"><span class="badge-dot"></span>{{.NodeName}} {{.LatencyMs}} ms</span>
+                <span class="badge{{if .Tone}} {{.Tone}}{{end}}" title="{{.DetailTitle}}"><span class="badge-dot"></span>{{.NodeName}}{{if .SelectedName}} · {{.SelectedName}}{{end}} {{.LatencyMs}} ms</span>
                 {{else}}
-                <span class="badge danger" title="节点 {{.NodeName}} · 测通失败：{{.Error}}{{if .TimeText}} · {{.TimeText}}{{end}}"><span class="badge-dot"></span>{{.NodeName}} 失败</span>
+                <span class="badge danger" title="{{.DetailTitle}}"><span class="badge-dot"></span>{{.NodeName}} 失败</span>
                 {{end}}
               {{end}}
               {{if .ProbeCountry}}<span class="badge{{if .ProbeMismatch}} warning{{end}}">{{.ProbeCountry}}{{if .ProbeMismatch}} ⚠ 不一致{{end}}</span>{{end}}
@@ -2730,10 +2732,63 @@
                         <option value="disabled" {{if not .IsActive}}selected{{end}}>停用</option>
                       </select>
                     </label>
+                    <label>节点选路策略
+                      <select name="route_mode">
+                        <option value="auto" {{if ne .RouteMode "direct_only"}}selected{{end}}>自动择优（按节点延迟自动选最快入口）</option>
+                        <option value="direct_only" {{if eq .RouteMode "direct_only"}}selected{{end}}>强制仅用默认入口</option>
+                      </select>
+                    </label>
                   </div>
                   <label data-proxy-ca>可选 HTTPS 代理私有 CA 证书 (PEM)
                     <textarea name="ca_pem" rows="3" placeholder="-----BEGIN CERTIFICATE-----">{{.CAPEM}}</textarea>
                   </label>
+                  <details{{if .AlternateEndpoints}} open{{end}}>
+                    <summary style="cursor:pointer;font-weight:600;font-size:13px">备用接入入口（可选，最多 8 个 · 同出口账密自动择优）</summary>
+                    <div class="stack-form" style="margin-top:8px">
+                      <p class="field-help">适合同一代理的多地区接入 POP 或外部 HTTP/2 中转入口；启动浏览器时按所在节点自动择优（延迟低 25% 且至少省 40ms 才切换），绝不污染胶囊。</p>
+                      <div class="stack-form" data-alt-endpoints>
+                        {{range .AlternateEndpoints}}
+                        <div class="form-two-col" data-alt-endpoint-row style="padding:8px;border:1px solid var(--border);border-radius:8px">
+                          <input type="hidden" name="alt_id" value="{{.ID}}">
+                          <label>入口名称<input type="text" name="alt_name" value="{{.Name}}" placeholder="例如：HK-H2"></label>
+                          <label>协议
+                            <select name="alt_protocol">
+                              <option value="https" {{if eq .Protocol "https"}}selected{{end}}>HTTPS (支持 H2)</option>
+                              <option value="http" {{if eq .Protocol "http"}}selected{{end}}>HTTP</option>
+                              <option value="socks5" {{if eq .Protocol "socks5"}}selected{{end}}>SOCKS5</option>
+                            </select>
+                          </label>
+                          <label>主机 / IP<input type="text" name="alt_host" value="{{.Host}}" placeholder="hk-pop.example.com"></label>
+                          <label>端口<input type="number" name="alt_port" min="1" max="65535" value="{{.Port}}"></label>
+                          <input type="hidden" name="alt_ca_pem" value="{{.CAPEM}}">
+                          <div style="grid-column:1 / -1;display:flex;justify-content:flex-end">
+                            <button type="button" class="btn-quiet btn-sm" data-remove-alt-endpoint>移除此入口</button>
+                          </div>
+                        </div>
+                        {{end}}
+                      </div>
+                      <template data-alt-endpoint-template>
+                        <div class="form-two-col" data-alt-endpoint-row style="padding:8px;border:1px solid var(--border);border-radius:8px">
+                          <input type="hidden" name="alt_id" value="">
+                          <label>入口名称<input type="text" name="alt_name" placeholder="例如：HK-H2"></label>
+                          <label>协议
+                            <select name="alt_protocol">
+                              <option value="https">HTTPS (支持 H2)</option>
+                              <option value="http">HTTP</option>
+                              <option value="socks5">SOCKS5</option>
+                            </select>
+                          </label>
+                          <label>主机 / IP<input type="text" name="alt_host" placeholder="hk-pop.example.com"></label>
+                          <label>端口<input type="number" name="alt_port" min="1" max="65535" value="443"></label>
+                          <input type="hidden" name="alt_ca_pem" value="">
+                          <div style="grid-column:1 / -1;display:flex;justify-content:flex-end">
+                            <button type="button" class="btn-quiet btn-sm" data-remove-alt-endpoint>移除此入口</button>
+                          </div>
+                        </div>
+                      </template>
+                      <div><button type="button" class="btn-quiet btn-sm" data-add-alt-endpoint>{{icon "plus"}}添加备用入口</button></div>
+                    </div>
+                  </details>
                 </div>
                 <div class="modal-footer">
                   <button type="button" class="btn-quiet" data-modal-close>取消</button>
@@ -2856,9 +2911,44 @@
           </select>
         </label>
       </div>
+      <div class="form-two-col">
+        <label>节点选路策略
+          <select name="route_mode">
+            <option value="auto" selected>自动择优（按节点延迟自动选最快入口）</option>
+            <option value="direct_only">强制仅用默认入口</option>
+          </select>
+        </label>
+      </div>
       <label data-proxy-ca>可选 HTTPS 代理私有 CA 证书 (PEM)
         <textarea name="ca_pem" rows="3" placeholder="-----BEGIN CERTIFICATE-----"></textarea>
       </label>
+      <details>
+        <summary style="cursor:pointer;font-weight:600;font-size:13px">备用接入入口（可选，最多 8 个 · 同出口账密自动择优）</summary>
+        <div class="stack-form" style="margin-top:8px">
+          <p class="field-help">适合同一代理的多地区接入 POP 或外部 HTTP/2 中转入口；启动浏览器时按所在节点自动择优，绝不污染胶囊。</p>
+          <div class="stack-form" data-alt-endpoints></div>
+          <template data-alt-endpoint-template>
+            <div class="form-two-col" data-alt-endpoint-row style="padding:8px;border:1px solid var(--border);border-radius:8px">
+              <input type="hidden" name="alt_id" value="">
+              <label>入口名称<input type="text" name="alt_name" placeholder="例如：HK-H2"></label>
+              <label>协议
+                <select name="alt_protocol">
+                  <option value="https">HTTPS (支持 H2)</option>
+                  <option value="http">HTTP</option>
+                  <option value="socks5">SOCKS5</option>
+                </select>
+              </label>
+              <label>主机 / IP<input type="text" name="alt_host" placeholder="hk-pop.example.com"></label>
+              <label>端口<input type="number" name="alt_port" min="1" max="65535" value="443"></label>
+              <input type="hidden" name="alt_ca_pem" value="">
+              <div style="grid-column:1 / -1;display:flex;justify-content:flex-end">
+                <button type="button" class="btn-quiet btn-sm" data-remove-alt-endpoint>移除此入口</button>
+              </div>
+            </div>
+          </template>
+          <div><button type="button" class="btn-quiet btn-sm" data-add-alt-endpoint>{{icon "plus"}}添加备用入口</button></div>
+        </div>
+      </details>
     </div>
     <div class="modal-footer">
       <button type="button" class="btn-quiet" data-modal-close>取消</button>

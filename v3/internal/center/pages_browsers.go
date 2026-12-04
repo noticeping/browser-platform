@@ -158,6 +158,10 @@ func (s *Server) browserSummary(browser sqlstore.CenterBrowserRecord, node sqlst
 		proxySummary = "直连 (Direct)"
 	}
 	proxyName := s.resolveBrowserProxyName(browser, proxySummary)
+	proxyRouteSummary := ""
+	if _, decision, hasGlobal := s.resolveBrowserRuntimeProxy(browser, browser.OwnerNodeID); hasGlobal {
+		proxyRouteSummary = decision.Summary
+	}
 	cacheMode := snapshot.CacheMode
 	if cacheMode == "" {
 		cacheMode = "local_cached"
@@ -295,7 +299,7 @@ func (s *Server) browserSummary(browser sqlstore.CenterBrowserRecord, node sqlst
 		EngineVersion: snapshot.EngineVersion, DisplayDriver: displayDriver, DisplayLabel: displayLabel,
 		RegionID: snapshot.RegionID, RegionName: regionName, OSPersona: osPersona, OSLabel: osLabel,
 		DisplayID: snapshot.DisplayID, DisplayModeName: snapshot.DisplayModeName, Resolution: resolution,
-		FingerprintText: regionName + " · " + osLabel, ProxySummary: proxySummary, ProxyName: proxyName,
+		FingerprintText: regionName + " · " + osLabel, ProxySummary: proxySummary, ProxyName: proxyName, ProxyRouteSummary: proxyRouteSummary,
 		CacheMode: cacheMode, CacheLabel: cacheLabel, LeasePolicy: browser.LeasePolicy, LeaseLabel: leaseLabel(browser.LeasePolicy),
 		OwnerEpoch: browser.OwnerEpoch, LatestStateSeq: browser.LatestStateSeq, ConfigRev: browser.ConfigRev,
 		RunState: runState, IsRunning: isRunning, StateLabel: state, StateTone: tone, FilterState: filter,

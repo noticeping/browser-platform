@@ -846,6 +846,74 @@ func TestAlternateEndpointsMultiProbeAndNonPollutingStartOverride(t *testing.T) 
 		t.Fatalf("affinity node selection = %#v, %v", picked, selErr)
 	}
 
+	// Verify /proxies UI form saving alternate endpoints and rendering route summaries on /proxies & /browsers/<id>.
+	client, csrf := test.login(t)
+	saveFormResp := postForm(t, client, panel.URL+"/presets/proxies", url.Values{
+		"csrf":         {csrf},
+		"id":           {"proxy-ui-alt"},
+		"name":         {"UI Alt Proxy"},
+		"protocol":     {"http"},
+		"auth":         {"none"},
+		"host":         {defHost},
+		"port":         {strconv.Itoa(defPort)},
+		"exit_ip_mode": {"dynamic"},
+		"state":        {"active"},
+		"route_mode":   {"auto"},
+		"alt_id":       {"ep-hk"},
+		"alt_name":     {"HK-Fast"},
+		"alt_protocol": {"http"},
+		"alt_host":     {altHost},
+		"alt_port":     {strconv.Itoa(altPort)},
+	})
+	saveFormResp.Body.Close()
+	if saveFormResp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("POST /presets/proxies with alternates = %d", saveFormResp.StatusCode)
+	}
+	altMetaMap, err := service.proxyMetadataMap()
+	if err != nil {
+		t.Fatal(err)
+	}
+	altMeta := altMetaMap["proxy-ui-alt"]
+	altMeta.EndpointProbes = map[string]map[string]ProxyProbeResult{
+		enrollment.NodeID: {
+			DefaultProxyEndpointID: {OK: true, DialMs: 420, LatencyMs: 520, NodeID: enrollment.NodeID, NodeName: "RouteNode", EndpointID: DefaultProxyEndpointID, ObservedAt: 100},
+			"ep-hk":                {OK: true, DialMs: 55, LatencyMs: 95, NodeID: enrollment.NodeID, NodeName: "RouteNode", EndpointID: "ep-hk", EndpointName: "HK-Fast", ObservedAt: 100},
+		},
+	}
+	altMeta.NodeProbes = map[string]ProxyProbeResult{
+		enrollment.NodeID: altMeta.EndpointProbes[enrollment.NodeID][DefaultProxyEndpointID],
+	}
+	altMetaMap["proxy-ui-alt"] = altMeta
+	if err := service.saveProxyMetadataMap(altMetaMap); err != nil {
+		t.Fatal(err)
+	}
+	proxiesResp, err := client.Get(panel.URL + "/proxies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxiesHTMLBytes, _ := io.ReadAll(proxiesResp.Body)
+	proxiesResp.Body.Close()
+	proxiesHTML := string(proxiesHTMLBytes)
+	if !strings.Contains(proxiesHTML, "备用入口 1") || !strings.Contains(proxiesHTML, "RouteNode · HK-Fast 95 ms") ||
+		!strings.Contains(proxiesHTML, "备用 HK-Fast：95 ms") {
+		t.Fatalf("missing alternate route badges on /proxies HTML")
+	}
+	if _, err := service.CreateManagedBrowser(ManagedBrowserConfig{
+		BrowserID: "browser-ui-route", OwnerNodeID: enrollment.NodeID,
+		Engine: "chromix", RegionID: "region-us", DisplayID: "auto", GlobalProxyID: "proxy-ui-alt",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	detailResp, err := client.Get(panel.URL + "/browsers/browser-ui-route")
+	if err != nil {
+		t.Fatal(err)
+	}
+	detailBytes, _ := io.ReadAll(detailResp.Body)
+	detailResp.Body.Close()
+	if detailResp.StatusCode != http.StatusOK || !strings.Contains(string(detailBytes), "自动选路 · HK-Fast 55 ms（较默认省 365 ms）") {
+		t.Fatalf("browser detail page missing route summary: status=%d", detailResp.StatusCode)
+	}
+
 	// Modifying AlternateEndpoints clears old probes.
 	altChanged := proxyInput
 	altChanged.Password = ""

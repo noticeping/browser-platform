@@ -120,6 +120,11 @@ func (s *Server) renderProxies(w http.ResponseWriter, csrf string, flash centerS
 		if rec.ExitIPMode == "fixed" {
 			exitLabel = "固定 IP"
 		}
+		routeMode := normalizeProxyRouteMode(rec.RouteMode)
+		routeModeLabel := "自动择优"
+		if routeMode == ProxyRouteDirectOnly {
+			routeModeLabel = "仅默认入口"
+		}
 		row := GlobalProxyRowView{
 			ID: rec.ID, Name: rec.Name, Protocol: rec.Protocol, ProtocolLabel: protoLabel,
 			Auth: rec.Auth, AuthLabel: authLabel, Host: rec.Host, Port: rec.Port, Server: rec.Server,
@@ -127,14 +132,31 @@ func (s *Server) renderProxies(w http.ResponseWriter, csrf string, flash centerS
 			ExitIPModeLabel: exitLabel, ExitCountry: rec.ExitCountry,
 			UsernameSuffixMode: rec.UsernameSuffixMode, IsStickyResin: rec.UsernameSuffixMode == "dot",
 			CAPEM: rec.CAPEM, State: rec.State, IsActive: rec.State != "disabled",
+			RouteMode: routeMode, RouteModeLabel: routeModeLabel, AlternateEndpoints: rec.AlternateEndpoints,
 			UpdatedText:         time.Unix(rec.UpdatedAt, 0).UTC().Format("2006-01-02 15:04"),
 			ReferencingBrowsers: rec.ReferencingBrowsers,
 		}
-		nodeProbes := make([]ProxyNodeProbeView, 0, len(rec.NodeProbes))
+		probedNodeIDs := make(map[string]struct{}, len(rec.NodeProbes)+len(rec.EndpointProbes))
+		for nodeID := range rec.NodeProbes {
+			probedNodeIDs[nodeID] = struct{}{}
+		}
+		for nodeID := range rec.EndpointProbes {
+			probedNodeIDs[nodeID] = struct{}{}
+		}
+		nodeProbes := make([]ProxyNodeProbeView, 0, len(probedNodeIDs))
 		var latestSummary *ProxyProbeResult
-		for nodeID, probe := range rec.NodeProbes {
+		for nodeID := range probedNodeIDs {
 			nodeName, exists := nodeNameByID[nodeID]
 			if !exists {
+				continue
+			}
+			decision := ResolveProxyRoute(rec, nodeID, nil)
+			byEndpoint := nodeEndpointProbeMap(rec, nodeID)
+			probe, hasSelected := byEndpoint[decision.SelectedEndpointID]
+			if !hasSelected {
+				probe, hasSelected = byEndpoint[DefaultProxyEndpointID]
+			}
+			if !hasSelected {
 				continue
 			}
 			tone := ""
@@ -151,11 +173,17 @@ func (s *Server) renderProxies(w http.ResponseWriter, csrf string, flash centerS
 			if probe.ObservedAt > 0 {
 				timeText = time.Unix(probe.ObservedAt, 0).UTC().Format("01-02 15:04")
 			}
+			selectedName := ""
+			if decision.SelectedEndpointID != DefaultProxyEndpointID {
+				selectedName = decision.SelectedName
+			}
+			detailTitle := buildProxyNodeDetailTitle(nodeName, decision, probe, rec, byEndpoint, timeText)
 			nodeProbes = append(nodeProbes, ProxyNodeProbeView{
 				NodeID: nodeID, NodeName: nodeName, OK: probe.OK, DialMs: probe.DialMs,
-				LatencyMs: probe.LatencyMs, Tone: tone, ExitIP: probe.ExitIP,
-				DetectedCountry: probe.DetectedCountry, CountryMismatch: probe.CountryMismatch,
-				TimeText: timeText, Error: probe.Error,
+				LatencyMs: probe.LatencyMs, Tone: tone, SelectedName: selectedName,
+				RouteReason: decision.Reason, RouteSummary: decision.Summary, DetailTitle: detailTitle,
+				ExitIP: probe.ExitIP, DetectedCountry: probe.DetectedCountry,
+				CountryMismatch: probe.CountryMismatch, TimeText: timeText, Error: probe.Error,
 			})
 			if latestSummary == nil || (probe.OK && !latestSummary.OK) || (probe.OK == latestSummary.OK && probe.ObservedAt >= latestSummary.ObservedAt) {
 				copied := probe
@@ -265,6 +293,99 @@ func (s *Server) saveCustomDisplayAction(w http.ResponseWriter, r *http.Request,
 	http.Redirect(w, r, "/fingerprints?tab=displays", http.StatusSeeOther)
 }
 
+func buildProxyNodeDetailTitle(nodeName string, decision ProxyRouteDecision, selected ProxyProbeResult, rec StructuredProxy, byEndpoint map[string]ProxyProbeResult, timeText string) string {
+	lines := make([]string, 0, 2+len(rec.AlternateEndpoints))
+	if selected.OK {
+		line := fmt.Sprintf("节点 %s · %s · 端到端 %d ms · 纯建连 %d ms", nodeName, decision.Summary, selected.LatencyMs, selected.DialMs)
+		if selected.ExitIP != "" {
+			line += " · 出口 " + selected.ExitIP
+		}
+		if timeText != "" {
+			line += " · " + timeText
+		}
+		lines = append(lines, line)
+	}
+	if !selected.OK {
+		line := fmt.Sprintf("节点 %s · 测通失败：%s", nodeName, selected.Error)
+		if timeText != "" {
+			line += " · " + timeText
+		}
+		lines = append(lines, line)
+	}
+	if len(rec.AlternateEndpoints) == 0 {
+		return strings.Join(lines, "\n")
+	}
+	if defProbe, ok := byEndpoint[DefaultProxyEndpointID]; ok {
+		if defProbe.OK {
+			lines = append(lines, fmt.Sprintf("默认入口：%d ms（纯建连 %d ms）", defProbe.LatencyMs, defProbe.DialMs))
+		}
+		if !defProbe.OK {
+			lines = append(lines, fmt.Sprintf("默认入口：失败（%s）", defProbe.Error))
+		}
+	}
+	for _, alt := range rec.AlternateEndpoints {
+		altProbe, ok := byEndpoint[alt.ID]
+		if !ok {
+			continue
+		}
+		name := endpointDisplayName(alt)
+		if altProbe.OK {
+			lines = append(lines, fmt.Sprintf("备用 %s：%d ms（纯建连 %d ms）", name, altProbe.LatencyMs, altProbe.DialMs))
+		}
+		if !altProbe.OK {
+			lines = append(lines, fmt.Sprintf("备用 %s：失败（%s）", name, altProbe.Error))
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func parseAlternateEndpointsForm(r *http.Request) []ProxyEndpoint {
+	ids := r.Form["alt_id"]
+	names := r.Form["alt_name"]
+	protocols := r.Form["alt_protocol"]
+	hosts := r.Form["alt_host"]
+	ports := r.Form["alt_port"]
+	cas := r.Form["alt_ca_pem"]
+	count := len(hosts)
+	if len(names) > count {
+		count = len(names)
+	}
+	if len(protocols) > count {
+		count = len(protocols)
+	}
+	if len(ports) > count {
+		count = len(ports)
+	}
+	if count == 0 {
+		return nil
+	}
+	fieldAt := func(values []string, index int) string {
+		if index >= len(values) {
+			return ""
+		}
+		return strings.TrimSpace(values[index])
+	}
+	endpoints := make([]ProxyEndpoint, 0, count)
+	for index := 0; index < count; index++ {
+		host := fieldAt(hosts, index)
+		name := fieldAt(names, index)
+		portText := fieldAt(ports, index)
+		if host == "" && name == "" && portText == "" {
+			continue
+		}
+		port, _ := strconv.Atoi(portText)
+		endpoints = append(endpoints, ProxyEndpoint{
+			ID:       fieldAt(ids, index),
+			Name:     name,
+			Protocol: strings.ToLower(fieldAt(protocols, index)),
+			Host:     host,
+			Port:     port,
+			CAPEM:    fieldAt(cas, index),
+		})
+	}
+	return endpoints
+}
+
 func (s *Server) saveGlobalProxy(w http.ResponseWriter, r *http.Request, sessionID string) {
 	input := StructuredProxyInput{
 		ID:                 strings.TrimSpace(r.FormValue("id")),
@@ -279,6 +400,8 @@ func (s *Server) saveGlobalProxy(w http.ResponseWriter, r *http.Request, session
 		UsernameSuffixMode: strings.TrimSpace(r.FormValue("username_suffix_mode")),
 		CAPEM:              strings.TrimSpace(r.FormValue("ca_pem")),
 		State:              strings.TrimSpace(r.FormValue("state")),
+		RouteMode:          strings.TrimSpace(r.FormValue("route_mode")),
+		AlternateEndpoints: parseAlternateEndpointsForm(r),
 	}
 	input.Port, _ = strconv.Atoi(strings.TrimSpace(r.FormValue("port")))
 	if rawServer := strings.TrimSpace(r.FormValue("server")); rawServer != "" && input.Host == "" {
@@ -325,9 +448,13 @@ func (s *Server) testSingleProxyAction(w http.ResponseWriter, r *http.Request, s
 		}
 		okCount, failCount := 0, 0
 		hasMismatch := false
+		nodeSeen := make(map[string]struct{}, len(results))
 		var fastest *ProxyProbeResult
 		for index := range results {
 			item := &results[index]
+			if item.NodeID != "" {
+				nodeSeen[item.NodeID] = struct{}{}
+			}
 			if !item.OK {
 				failCount++
 				continue
@@ -341,8 +468,15 @@ func (s *Server) testSingleProxyAction(w http.ResponseWriter, r *http.Request, s
 			}
 		}
 		summary := fmt.Sprintf("全在线节点测通完成：共 %d 台，成功 %d 台，失败 %d 台", len(results), okCount, failCount)
+		if len(nodeSeen) > 0 && len(results) > len(nodeSeen) {
+			summary = fmt.Sprintf("全在线节点测通完成：共 %d 台 %d 条入口，成功 %d，失败 %d", len(nodeSeen), len(results), okCount, failCount)
+		}
 		if fastest != nil {
-			summary += fmt.Sprintf("（最快 %s %d ms · 建连 %d ms）", fastest.NodeName, fastest.LatencyMs, fastest.DialMs)
+			label := fastest.NodeName
+			if fastest.EndpointName != "" && fastest.EndpointID != DefaultProxyEndpointID {
+				label += "·" + fastest.EndpointName
+			}
+			summary += fmt.Sprintf("（最快 %s %d ms · 建连 %d ms）", label, fastest.LatencyMs, fastest.DialMs)
 		}
 		tone := "success"
 		if okCount == 0 {
@@ -352,6 +486,35 @@ func (s *Server) testSingleProxyAction(w http.ResponseWriter, r *http.Request, s
 			tone = "warning"
 		}
 		s.setFlash(sessionID, summary, tone)
+		http.Redirect(w, r, "/proxies", http.StatusSeeOther)
+		return
+	}
+	if proxy, err := s.GetStructuredProxy(proxyID); err == nil && len(proxy.AlternateEndpoints) > 0 {
+		results, probeErr := s.TestProxyAllEndpointsViaNode(r.Context(), proxyID, nodeID)
+		if probeErr != nil {
+			s.setFlash(sessionID, "代理多入口测通失败："+probeErr.Error(), "danger")
+			http.Redirect(w, r, "/proxies", http.StatusSeeOther)
+			return
+		}
+		okCount, failCount := 0, 0
+		for _, item := range results {
+			if item.OK {
+				okCount++
+			}
+			if !item.OK {
+				failCount++
+			}
+		}
+		refreshed, _ := s.GetStructuredProxy(proxyID)
+		decision := ResolveProxyRoute(refreshed, nodeID, nil)
+		tone := "success"
+		if okCount == 0 {
+			tone = "danger"
+		}
+		if okCount > 0 && failCount > 0 {
+			tone = "warning"
+		}
+		s.setFlash(sessionID, fmt.Sprintf("多入口测通完成（共 %d 入口，成功 %d，失败 %d）：%s", len(results), okCount, failCount, decision.Summary), tone)
 		http.Redirect(w, r, "/proxies", http.StatusSeeOther)
 		return
 	}
