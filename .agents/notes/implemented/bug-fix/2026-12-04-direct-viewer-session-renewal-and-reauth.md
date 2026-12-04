@@ -23,7 +23,8 @@ Status: implemented
    - 节点 `handleViewer` 对无有效会话的顶层 HTML 导航请求（`GET`、`subpath` 为空或 `index.html`、非 WebSocket 且 `Accept` 包含 `text/html`）返回 `Cache-Control: no-store` 与 `303 See Other` 跳转至 `<center_origin>/view/<browser_id>/?direct=1`；API、静态子资源、`_bp/*`、WebSocket 与非 `GET` 请求一律保持 `401`。
 3. **中心 `GET /view/<id>/?direct=1` 无感重签与安全护栏**：
    - `bp-center` 将直连票据内嵌 `IssueCredToken` 及节点 `directCredMeta` 同步对齐至 12 小时，并将直连 handoff 表单的 `ticket` 统一改为 POST 隐藏域提交（不暴露在查询串或日志中）。
-   - 中心 `handleCenterView` 处理已通过管理员会话校验的 `GET /view/<id>/?direct=1`：实例运行中且节点仍配置 `direct_origin` 时，直接签发 45s 一次性票据并渲染自动提交的 `RenderHandoff` 页面无缝回到直连看屏（若节点已清空 `direct_origin` 则自然回落至中心转发看屏）；实例已停止时仅 `303` 跳转至 `/browsers/<id>`，**严禁在 `GET` 请求上自动启动浏览器**；未登录管理员仍跳转 `/login`。
+   - 中心 `handleCenterView` 处理已通过管理员会话校验的 `GET /view/<id>/?direct=1`：实例运行中且节点仍配置 `direct_origin` 时，直接签发 45s 一次性票据并渲染自动提交的 `RenderHandoff` 页面无缝回到直连看屏（若节点已清空 `direct_origin` 则自然回落至中心转发看屏）；实例已停止时仅 `303` 跳转至 `/browsers/<id>`，**严禁在 `GET` 请求上自动启动浏览器**。
+   - **中心登录 `next` 回跳补齐**：`handleCenterView` 与 `handleAdminSessionRoute` 对未登录的顶层看屏页导航（`/view/<id>/`、`/view/<id>/?direct=1`、`/sessions/<sid>/view/`，不含子资源/API/WS）统一跳转 `/login?next=<encoded>`；`GET /login` 与失败重试的 `renderLogin` 经 `safeNextPath` 校验（拦截外域、`//`、换行及 `/login`/`/logout` 回环）后将合法 `next` 透传进隐藏表单域，使中心管理员会话过期重新登录后自动回到原看屏页面（同时修复 OAuth 授权跳转丢失 `next` 的缺口）。
 
 ## Alternatives considered
 

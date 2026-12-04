@@ -2300,16 +2300,77 @@ func TestDirectViewReauthRoundTripAndStoppedGuard(t *testing.T) {
 		}
 	}
 
-	// Unauthenticated /view/<id>/?direct=1 redirects to /login.
+	// Unauthenticated top-level view redirects to /login?next=... and preserves next across login & retries.
 	unauthClient := panel.Client()
 	unauthClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	wantLoginNext := "/login?next=" + url.QueryEscape("/view/browser-one/?direct=1")
 	unauthResp, err := unauthClient.Get(panel.URL + "/view/browser-one/?direct=1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	unauthResp.Body.Close()
-	if unauthResp.StatusCode != http.StatusSeeOther || unauthResp.Header.Get("Location") != "/login" {
-		t.Fatalf("unauthenticated direct reauth = %d %q", unauthResp.StatusCode, unauthResp.Header.Get("Location"))
+	if unauthResp.StatusCode != http.StatusSeeOther || unauthResp.Header.Get("Location") != wantLoginNext {
+		t.Fatalf("unauthenticated direct reauth = %d %q, want %q", unauthResp.StatusCode, unauthResp.Header.Get("Location"), wantLoginNext)
+	}
+	for _, viewPath := range []string{"/view/browser-one/", "/sessions/sess-1/view/"} {
+		resp, getErr := unauthClient.Get(panel.URL + viewPath)
+		if getErr != nil {
+			t.Fatal(getErr)
+		}
+		resp.Body.Close()
+		want := "/login?next=" + url.QueryEscape(viewPath)
+		if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != want {
+			t.Fatalf("unauthenticated %s = %d %q, want %q", viewPath, resp.StatusCode, resp.Header.Get("Location"), want)
+		}
+	}
+	for _, nonRootPath := range []string{"/view/browser-one/_bp/collab", "/view/browser-one/app.js", "/sessions/sess-1/view/app.js"} {
+		resp, getErr := unauthClient.Get(panel.URL + nonRootPath)
+		if getErr != nil {
+			t.Fatal(getErr)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/login" {
+			t.Fatalf("unauthenticated non-root %s = %d %q, want /login", nonRootPath, resp.StatusCode, resp.Header.Get("Location"))
+		}
+	}
+	loginPageResp, err := unauthClient.Get(panel.URL + wantLoginNext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loginPageBody, err := io.ReadAll(loginPageResp.Body)
+	loginPageResp.Body.Close()
+	if err != nil || loginPageResp.StatusCode != http.StatusOK || loginPageResp.Header.Get("Cache-Control") != "no-store" ||
+		!strings.Contains(string(loginPageBody), `name="next" value="/view/browser-one/?direct=1"`) {
+		t.Fatalf("login page did not preserve next: status=%d cache=%q body=%s err=%v", loginPageResp.StatusCode, loginPageResp.Header.Get("Cache-Control"), loginPageBody, err)
+	}
+	badLoginResp, err := unauthClient.PostForm(panel.URL+"/login", url.Values{"password": {"wrong"}, "next": {"/view/browser-one/?direct=1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	badLoginBody, err := io.ReadAll(badLoginResp.Body)
+	badLoginResp.Body.Close()
+	if err != nil || badLoginResp.StatusCode != http.StatusOK ||
+		!strings.Contains(string(badLoginBody), `name="next" value="/view/browser-one/?direct=1"`) {
+		t.Fatalf("failed login lost next input: status=%d body=%s err=%v", badLoginResp.StatusCode, badLoginBody, err)
+	}
+	for _, unsafeNext := range []string{"https://evil.example/p", "//evil.example/p", "/logout", "/login?x=1"} {
+		unsafeResp, getErr := unauthClient.Get(panel.URL + "/login?next=" + url.QueryEscape(unsafeNext))
+		if getErr != nil {
+			t.Fatal(getErr)
+		}
+		unsafeBody, _ := io.ReadAll(unsafeResp.Body)
+		unsafeResp.Body.Close()
+		if !strings.Contains(string(unsafeBody), `name="next" value=""`) {
+			t.Fatalf("unsafe next %q was reflected in login form: %s", unsafeNext, unsafeBody)
+		}
+	}
+	okLoginResp, err := unauthClient.PostForm(panel.URL+"/login", url.Values{"password": {"center-test-password"}, "next": {"/view/browser-one/?direct=1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	okLoginResp.Body.Close()
+	if okLoginResp.StatusCode != http.StatusSeeOther || okLoginResp.Header.Get("Location") != "/view/browser-one/?direct=1" {
+		t.Fatalf("login with next redirected to %d %q", okLoginResp.StatusCode, okLoginResp.Header.Get("Location"))
 	}
 
 	// Authenticated center client + direct TLS client sharing a real cookie jar.

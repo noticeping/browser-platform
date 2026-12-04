@@ -433,7 +433,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
-		s.renderLogin(w, "")
+		s.renderLogin(w, safeNextPath(r.URL.Query().Get("next")), "")
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -449,9 +449,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
 	if err := r.ParseForm(); err != nil {
 		s.failRateLimitKey(r, ip, "login_denied", "invalid_form", now)
-		s.renderLogin(w, "登录请求无效")
+		s.renderLogin(w, "/", "登录请求无效")
 		return
 	}
+	next := safeNextPath(r.FormValue("next"))
 	hash, err := s.store.GetSetting("admin_password_hash")
 	if err != nil {
 		http.Error(w, "login unavailable", http.StatusServiceUnavailable)
@@ -459,12 +460,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	if !checkPassword(r.PostForm.Get("password"), hash) {
 		s.failRateLimitKey(r, ip, "login_denied", "invalid_password", now)
-		s.renderLogin(w, "密码错误，请重试")
+		s.renderLogin(w, next, "密码错误，请重试")
 		return
-	}
-	next := r.FormValue("next")
-	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") || strings.Contains(next, "\\") {
-		next = "/"
 	}
 	s.totpMu.Lock()
 	defer s.totpMu.Unlock()
@@ -518,7 +515,7 @@ func (s *Server) handleLoginTOTP(w http.ResponseWriter, r *http.Request) {
 			delete(s.pendingLogins, challenge)
 		}
 		s.failRateLimitKey(r, ip, "login_denied", "totp_expired", now)
-		s.renderLogin(w, "二次验证已超时，请重新登录")
+		s.renderLogin(w, "/", "二次验证已超时，请重新登录")
 		return
 	}
 	hash, err := s.store.GetSetting("admin_password_hash")
@@ -529,7 +526,7 @@ func (s *Server) handleLoginTOTP(w http.ResponseWriter, r *http.Request) {
 	if pending.passwordHash != hash {
 		delete(s.pendingLogins, challenge)
 		s.failRateLimitKey(r, ip, "login_denied", "credentials_changed", now)
-		s.renderLogin(w, "请重新登录")
+		s.renderLogin(w, safeNextPath(pending.next), "请重新登录")
 		return
 	}
 	code := r.PostForm.Get("code")
@@ -545,7 +542,7 @@ func (s *Server) handleLoginTOTP(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, errTOTPNotEnabled) {
 		delete(s.pendingLogins, challenge)
 		s.failRateLimitKey(r, ip, "login_denied", "credentials_changed", now)
-		s.renderLogin(w, "请重新登录")
+		s.renderLogin(w, safeNextPath(pending.next), "请重新登录")
 		return
 	}
 	if err != nil {
@@ -640,10 +637,31 @@ func (s *Server) renderLoginTOTP(w http.ResponseWriter, challenge, message strin
 	})
 }
 
-func (s *Server) renderLogin(w http.ResponseWriter, message string) {
+func safeNextPath(raw string) string {
+	if !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") || strings.ContainsAny(raw, "\\\r\n") ||
+		raw == "/login" || strings.HasPrefix(raw, "/login?") || strings.HasPrefix(raw, "/login/") ||
+		raw == "/logout" || strings.HasPrefix(raw, "/logout?") {
+		return "/"
+	}
+	return raw
+}
+
+func loginRedirectWithNext(r *http.Request) string {
+	next := safeNextPath(r.URL.RequestURI())
+	if next == "/" {
+		return "/login"
+	}
+	return "/login?next=" + url.QueryEscape(next)
+}
+
+func (s *Server) renderLogin(w http.ResponseWriter, next, message string) {
+	w.Header().Set("Cache-Control", "no-store")
+	if next == "/" {
+		next = ""
+	}
 	_ = uikit.RenderLogin(w, http.StatusOK, uikit.LoginView{
 		AppTitle: "Browser Platform", RoleTitle: "多节点管理中心", PageTitle: "登录",
-		Subtitle: "请输入中心管理员密码", ActionURL: "/login", ButtonLabel: "登录", Error: message,
+		Subtitle: "请输入中心管理员密码", ActionURL: "/login", Next: next, ButtonLabel: "登录", Error: message,
 		Palette: settingOr(s.store, "palette", "ocean"), Theme: settingOr(s.store, "theme", "light"),
 	})
 }

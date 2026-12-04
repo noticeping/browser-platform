@@ -1390,12 +1390,17 @@ func (s *Server) connectAutomationSession(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleAdminSessionRoute(w http.ResponseWriter, r *http.Request) {
+	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/sessions/"), "/")
 	sessionID, adminSession, ok := s.session(r)
 	if !ok {
-		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		target := "/login"
+		isViewRoot := len(parts) == 2 || (len(parts) == 3 && (parts[2] == "" || parts[2] == "index.html"))
+		if r.Method == http.MethodGet && !isCenterWebSocket(r) && len(parts) >= 2 && parts[0] != "" && parts[1] == "view" && isViewRoot {
+			target = loginRedirectWithNext(r)
+		}
+		http.Redirect(w, r, target, http.StatusSeeOther)
 		return
 	}
-	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/sessions/"), "/")
 	if len(parts) == 2 && parts[0] != "" && parts[1] == "stop" && r.Method == http.MethodPost {
 		r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
 		if r.ParseForm() != nil || r.FormValue("csrf") != adminSession.CSRF {

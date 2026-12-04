@@ -17,28 +17,32 @@ import (
 )
 
 func (s *Server) handleCenterView(w http.ResponseWriter, r *http.Request) {
+	parts := strings.SplitN(strings.TrimPrefix(r.URL.Path, "/view/"), "/", 2)
+	browserID := parts[0]
+	subpath := ""
+	if len(parts) == 2 {
+		subpath = parts[1]
+	}
 	sessionID, sessionState, ok := s.session(r)
 	if !ok {
-		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		target := "/login"
+		if r.Method == http.MethodGet && !isCenterWebSocket(r) && browserID != "" && validIdentity(browserID) && (subpath == "" || subpath == "index.html") {
+			target = loginRedirectWithNext(r)
+		}
+		http.Redirect(w, r, target, http.StatusSeeOther)
 		return
 	}
-	parts := strings.SplitN(strings.TrimPrefix(r.URL.Path, "/view/"), "/", 2)
-	if parts[0] == "" || !validIdentity(parts[0]) {
+	if browserID == "" || !validIdentity(browserID) {
 		http.NotFound(w, r)
 		return
 	}
 	if len(parts) == 1 {
-		target := "/view/" + parts[0] + "/"
+		target := "/view/" + browserID + "/"
 		if r.URL.RawQuery != "" {
 			target += "?" + r.URL.RawQuery
 		}
 		http.Redirect(w, r, target, http.StatusTemporaryRedirect)
 		return
-	}
-	browserID := parts[0]
-	subpath := ""
-	if len(parts) == 2 {
-		subpath = parts[1]
 	}
 	if strings.HasPrefix(subpath, "_bp/") {
 		s.handleCenterViewWidgetAPI(w, r, browserID, strings.TrimPrefix(subpath, "_bp/"))
