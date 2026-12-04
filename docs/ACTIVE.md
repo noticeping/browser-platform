@@ -1,18 +1,14 @@
-# 当前活跃任务：高延迟节点代理加速 Phase 2（纯标准库 HTTP/2 CONNECT 多路复用与自动选路引擎）
+# 当前活跃任务：待命（无进行中需求）
 
-- **目标与分支**：在 `main` 上交付 Phase 2：基于 Go 1.26 标准库 `net/http`（零新增外部依赖）实现 `v3/internal/localrelay` `HTTPS` ALPN 自动协商与 `HTTP/2 CONNECT` 单连接多路复用（含 `Reset`/`strict_lease` 强一致断流与 HTTP/1.1 预热池自动回退）；在 `bp-center` 落地多接入入口（`AlternateEndpoints`）、纯函数自动选路引擎 `ResolveProxyRoute`（纯 `DialMs` 优先 + 25%/40ms 迟滞防震荡 + 故障容灾 + 预留 Phase 3 跳板槽）、启动时无污染 `runtime_proxy` 注入（绝不写入 `node.db` 或 `.bpbundle`）与 `/api/v1/sessions` 低延迟节点亲和；在 `/proxies` 与 `/browsers/<id>` 透明展示备用入口与自动选路结果。
-- **环境安全边界**：全部单测与实测仅使用独立临时目录与回环套接字，绝不触碰 `/srv/browser-platform*` 生产目录，保留 `agent-development-workflow-templates/` 原样不动，公开记录零凭据。
+- **目标与分支**：暂无进行中需求（当前基线位于 `main`，在 `v3.1` 全平台原生桌面扩展基线上已完整交付高延迟节点代理加速 Phase 1 + Phase 2：含 `v3/internal/localrelay` 零外部依赖纯标准库 `HTTP/2 CONNECT` ALPN 自动协商多路复用、代际隔离按需预热握手池、`HTTPS` 实例级 TLS 会话缓存与分级超时、`probeProxy` 纯建连 `DialMs` 与端到端 `LatencyMs` 统一口径、`bp-center` 并发安全带 `ConfigVersion` 防覆写的多节点/多入口测速矩阵、纯函数 `ResolveProxyRoute` 自动选路引擎（迟滞防震荡 + 故障容灾 + 预留 Phase 3 跳板槽）、启动时无污染 `runtime_proxy` 注入、`/api/v1/sessions` 低延迟节点亲和，以及 `/proxies` 备用入口管理与 `/browsers/<id>` 自动选路展示）。
+- **环境安全边界**：所有新任务单测与隔离实测继续使用独立临时目录与回环端口，未经用户明确指令不触碰 `/srv/browser-platform*` 生产目录，保留 `agent-development-workflow-templates/` 原样不动，公开记录零凭据。
 
 ## 切片进度表
 
 | 切片 | 范围 | 负责人 | 状态 | 验证命令 |
 | :--- | :--- | :--- | :--- | :--- |
-| S1 | `v3/internal/localrelay` 纯标准库 `HTTP/2 CONNECT` 多路复用与 ALPN 自动协商 | Leader | `DONE` | `cd v3 && go test -race -timeout 30s -count=1 ./internal/localrelay/... ./cmd/bp-relay/...`（全绿） |
-| S2 | 多接入入口、`ResolveProxyRoute` 自动选路、启动无污染 `runtime_proxy` 注入与临时会话低延迟亲和 | Leader | `DONE` | `cd v3 && go test -race -count=1 ./internal/noderuntime/... ./internal/nodeweb/... ./internal/center/...`（全绿） |
-| S3 | `/proxies` 备用入口编辑与延迟对比展示 + `/browsers/<id>` 自动选路摘要 | Leader | `IN_PROGRESS` | `cd v3 && go test -race -count=1 ./internal/center/...` |
-| S4 | 常青文档、`.agents/notes/` 取舍笔记、全量 CI 验收与施工板重置 | Leader | `PENDING` | `./scripts/ci-check.sh && npm run verify-notes` |
+| — | 待确认新需求 | — | `IDLE` | `./scripts/ci-check.sh` |
 
 ## 当前检查点与资源处置
 
-- S1 (`c2d27be0`) 与 S2 已通过 `-race` 与零 `else`/`any` 门禁，正在实现前端 S3。
-- 复用临时可写模块缓存 `/tmp/bp-p2-gopath`（S4 收尾时统一清理）。
+- 无未收口任务，无临时测试容器、临时 QA 镜像、临时浏览器实例或构建缓存残留。
