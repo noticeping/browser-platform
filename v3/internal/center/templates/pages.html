@@ -2579,13 +2579,13 @@
       <button type="button" class="btn-primary" data-modal-open="create-global-proxy">{{icon "plus"}}添加全局代理</button>
     </div>
   </div>
-  {{if and .Proxies .Nodes}}
+  {{if and .Proxies .OnlineNodes}}
   <form id="proxy-batch-form" class="batch-bar" method="post" action="/proxies/verify-batch">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600">
-      <span>巡检节点</span>
+      <span>巡检在线节点</span>
       <select class="filter-select" name="node_id" required>
-        {{range .Nodes}}<option value="{{.ID}}">{{.Name}} ({{if .TunnelOnline}}实时在线{{else}}{{.FreshnessText}}{{end}})</option>{{end}}
+        {{range .OnlineNodes}}<option value="{{.ID}}">{{.Name}} (实时在线)</option>{{end}}
       </select>
     </label>
     <span class="batch-count tabular" data-batch-count></span>
@@ -2602,7 +2602,7 @@
           <th>代理名称</th>
           <th>协议与出口配置</th>
           <th>使用中浏览器</th>
-          <th>最近连通性</th>
+          <th>节点延迟与连通性</th>
           <th>状态</th>
           <th>操作</th>
         </tr>
@@ -2636,17 +2636,18 @@
             {{else}}<span class="cell-sub">未被引用</span>{{end}}
           </td>
           <td>
-            {{if .HasProbe}}
-              {{if .ProbeOK}}
-              <div class="inline-chips">
-                <span class="badge success"><span class="badge-dot"></span>连通 {{.ProbeLatencyMs}} ms</span>
-                {{if .ProbeCountry}}<span class="badge{{if .ProbeMismatch}} warning{{end}}">{{.ProbeCountry}}{{if .ProbeMismatch}} ⚠ 不一致{{end}}</span>{{end}}
-              </div>
-              <span class="cell-sub mono">{{if .ProbeExitIP}}{{.ProbeExitIP}} · {{end}}{{.ProbeNodeName}} · {{.ProbeTimeText}}</span>
-              {{else}}
-              <span class="badge danger" title="{{.ProbeError}}"><span class="badge-dot"></span>测通失败</span>
-              <span class="cell-sub">{{.ProbeNodeName}} · {{.ProbeTimeText}}</span>
+            {{if .NodeProbes}}
+            <div class="inline-chips">
+              {{range .NodeProbes}}
+                {{if .OK}}
+                <span class="badge{{if .Tone}} {{.Tone}}{{end}}" title="节点 {{.NodeName}} · 端到端 {{.LatencyMs}} ms · 纯建连 {{.DialMs}} ms{{if .ExitIP}} · 出口 {{.ExitIP}}{{end}}{{if .TimeText}} · {{.TimeText}}{{end}}"><span class="badge-dot"></span>{{.NodeName}} {{.LatencyMs}} ms</span>
+                {{else}}
+                <span class="badge danger" title="节点 {{.NodeName}} · 测通失败：{{.Error}}{{if .TimeText}} · {{.TimeText}}{{end}}"><span class="badge-dot"></span>{{.NodeName}} 失败</span>
+                {{end}}
               {{end}}
+              {{if .ProbeCountry}}<span class="badge{{if .ProbeMismatch}} warning{{end}}">{{.ProbeCountry}}{{if .ProbeMismatch}} ⚠ 不一致{{end}}</span>{{end}}
+            </div>
+            <span class="cell-sub mono">{{if .ProbeExitIP}}{{.ProbeExitIP}} · {{end}}{{if .ProbeTimeText}}{{.ProbeTimeText}}{{end}}</span>
             {{else}}<span class="cell-sub">尚未检测</span>{{end}}
           </td>
           <td>
@@ -2746,20 +2747,26 @@
               <form class="modal-shell stack-form" method="post" action="/presets/proxies/{{.ID}}/test">
                 <input type="hidden" name="csrf" value="{{$.CSRF}}">
                 <div class="modal-header">
-                  <h2 id="test-proxy-title-{{.ID}}">连通性与出口 IP 测通 · {{.Name}}</h2>
+                  <h2 id="test-proxy-title-{{.ID}}">连通性与多节点延迟测通 · {{.Name}}</h2>
                   <button type="button" class="btn-quiet btn-sm" data-modal-close>关闭</button>
                 </div>
                 <div class="modal-body stack-form">
-                  <p class="field-help">中心将通过反向 <code>mTLS</code> 通道通知所选节点实测代理握手延迟与出口 IP，并自动核对 GeoIP 国家。</p>
-                  <label>选择执行测通的节点
+                  <p class="field-help">中心将通过反向 <code>mTLS</code> 通道通知在线节点实测纯建连 RTT、代理握手总延迟与出口 IP，并自动核对 GeoIP 国家。</p>
+                  {{if $.OnlineNodes}}
+                  <label>选择执行测通的在线节点
                     <select name="node_id" required>
-                      {{range $.Nodes}}<option value="{{.ID}}">{{.Name}} ({{if .TunnelOnline}}实时在线{{else}}{{.FreshnessText}}{{end}})</option>{{end}}
+                      <option value="{{$.AllOnlineNodesID}}">全部在线节点（对比延迟 · {{len $.OnlineNodes}} 台）</option>
+                      {{range $.OnlineNodes}}<option value="{{.ID}}">{{.Name}} (实时在线)</option>{{end}}
+                      {{range $.Nodes}}{{if not .TunnelOnline}}<option value="{{.ID}}" disabled>{{.Name}} ({{.FreshnessText}} · 离线)</option>{{end}}{{end}}
                     </select>
                   </label>
+                  {{else}}
+                  <p class="notice warning">当前暂无实时在线节点，请先确认至少一台 <code>bp-node</code> 已建立反向 <code>mTLS</code> 连接后再测通。</p>
+                  {{end}}
                 </div>
                 <div class="modal-footer">
                   <button type="button" class="btn-quiet" data-modal-close>取消</button>
-                  <button type="submit" class="btn-primary">{{icon "refresh"}}立即开始测通</button>
+                  <button type="submit" class="btn-primary"{{if not $.OnlineNodes}} disabled{{end}}>{{icon "refresh"}}立即开始测通</button>
                 </div>
               </form>
             </dialog>

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -90,12 +91,20 @@ func (s *Server) renderProxies(w http.ResponseWriter, csrf string, flash centerS
 	}
 	nodes, _ := s.store.ListNodes()
 	nodeRows := make([]NodeSummaryRow, 0, len(nodes))
+	onlineNodeRows := make([]NodeSummaryRow, 0, len(nodes))
+	nodeNameByID := make(map[string]string, len(nodes))
 	for _, n := range nodes {
-		nodeRows = append(nodeRows, s.nodeSummary(n, 0))
+		summary := s.nodeSummary(n, 0)
+		nodeRows = append(nodeRows, summary)
+		nodeNameByID[n.ID] = summary.Name
+		if summary.TunnelOnline {
+			onlineNodeRows = append(onlineNodeRows, summary)
+		}
 	}
 	geoEnabled, geoSource, geoDefault := s.GeoIPStatus()
 	view := ProxiesPageView{
-		CSRF: csrf, Nodes: nodeRows, GeoIPEnabled: geoEnabled, GeoIPSource: geoSource,
+		CSRF: csrf, Nodes: nodeRows, OnlineNodes: onlineNodeRows, AllOnlineNodesID: AllOnlineNodesID,
+		GeoIPEnabled: geoEnabled, GeoIPSource: geoSource,
 		GeoIPDefault: geoDefault, CountryOptions: proxyCountryOptions(),
 	}
 	for _, rec := range records {
@@ -121,18 +130,65 @@ func (s *Server) renderProxies(w http.ResponseWriter, csrf string, flash centerS
 			UpdatedText:         time.Unix(rec.UpdatedAt, 0).UTC().Format("2006-01-02 15:04"),
 			ReferencingBrowsers: rec.ReferencingBrowsers,
 		}
-		if rec.LatestProbe != nil {
-			row.HasProbe = true
-			row.ProbeOK = rec.LatestProbe.OK
-			row.ProbeLatencyMs = rec.LatestProbe.LatencyMs
-			row.ProbeExitIP = rec.LatestProbe.ExitIP
-			row.ProbeCountry = rec.LatestProbe.DetectedCountry
-			row.ProbeMismatch = rec.LatestProbe.CountryMismatch
-			row.ProbeNodeName = rec.LatestProbe.NodeName
-			if rec.LatestProbe.ObservedAt > 0 {
-				row.ProbeTimeText = time.Unix(rec.LatestProbe.ObservedAt, 0).UTC().Format("01-02 15:04")
+		nodeProbes := make([]ProxyNodeProbeView, 0, len(rec.NodeProbes))
+		var latestSummary *ProxyProbeResult
+		for nodeID, probe := range rec.NodeProbes {
+			nodeName, exists := nodeNameByID[nodeID]
+			if !exists {
+				continue
 			}
-			row.ProbeError = rec.LatestProbe.Error
+			tone := ""
+			if !probe.OK {
+				tone = "danger"
+			}
+			if probe.OK && probe.LatencyMs < 120 {
+				tone = "success"
+			}
+			if probe.OK && probe.LatencyMs >= 250 {
+				tone = "warning"
+			}
+			timeText := ""
+			if probe.ObservedAt > 0 {
+				timeText = time.Unix(probe.ObservedAt, 0).UTC().Format("01-02 15:04")
+			}
+			nodeProbes = append(nodeProbes, ProxyNodeProbeView{
+				NodeID: nodeID, NodeName: nodeName, OK: probe.OK, DialMs: probe.DialMs,
+				LatencyMs: probe.LatencyMs, Tone: tone, ExitIP: probe.ExitIP,
+				DetectedCountry: probe.DetectedCountry, CountryMismatch: probe.CountryMismatch,
+				TimeText: timeText, Error: probe.Error,
+			})
+			if latestSummary == nil || (probe.OK && !latestSummary.OK) || (probe.OK == latestSummary.OK && probe.ObservedAt >= latestSummary.ObservedAt) {
+				copied := probe
+				copied.NodeName = nodeName
+				latestSummary = &copied
+			}
+		}
+		sort.Slice(nodeProbes, func(i, j int) bool {
+			if nodeProbes[i].OK != nodeProbes[j].OK {
+				return nodeProbes[i].OK
+			}
+			if nodeProbes[i].OK && nodeProbes[i].LatencyMs != nodeProbes[j].LatencyMs {
+				return nodeProbes[i].LatencyMs < nodeProbes[j].LatencyMs
+			}
+			if nodeProbes[i].NodeName != nodeProbes[j].NodeName {
+				return nodeProbes[i].NodeName < nodeProbes[j].NodeName
+			}
+			return nodeProbes[i].NodeID < nodeProbes[j].NodeID
+		})
+		row.NodeProbes = nodeProbes
+		if latestSummary != nil {
+			row.HasProbe = true
+			row.ProbeOK = latestSummary.OK
+			row.ProbeDialMs = latestSummary.DialMs
+			row.ProbeLatencyMs = latestSummary.LatencyMs
+			row.ProbeExitIP = latestSummary.ExitIP
+			row.ProbeCountry = latestSummary.DetectedCountry
+			row.ProbeMismatch = latestSummary.CountryMismatch
+			row.ProbeNodeName = latestSummary.NodeName
+			if latestSummary.ObservedAt > 0 {
+				row.ProbeTimeText = time.Unix(latestSummary.ObservedAt, 0).UTC().Format("01-02 15:04")
+			}
+			row.ProbeError = latestSummary.Error
 		}
 		view.Proxies = append(view.Proxies, row)
 	}
@@ -260,6 +316,45 @@ func (s *Server) testSingleProxyAction(w http.ResponseWriter, r *http.Request, s
 		http.Redirect(w, r, "/proxies", http.StatusSeeOther)
 		return
 	}
+	if nodeID == AllOnlineNodesID {
+		results, err := s.TestProxyAcrossOnlineNodes(r.Context(), proxyID)
+		if err != nil {
+			s.setFlash(sessionID, "全在线节点测通失败："+err.Error(), "danger")
+			http.Redirect(w, r, "/proxies", http.StatusSeeOther)
+			return
+		}
+		okCount, failCount := 0, 0
+		hasMismatch := false
+		var fastest *ProxyProbeResult
+		for index := range results {
+			item := &results[index]
+			if !item.OK {
+				failCount++
+				continue
+			}
+			okCount++
+			if item.CountryMismatch {
+				hasMismatch = true
+			}
+			if fastest == nil || item.LatencyMs < fastest.LatencyMs {
+				fastest = item
+			}
+		}
+		summary := fmt.Sprintf("全在线节点测通完成：共 %d 台，成功 %d 台，失败 %d 台", len(results), okCount, failCount)
+		if fastest != nil {
+			summary += fmt.Sprintf("（最快 %s %d ms · 建连 %d ms）", fastest.NodeName, fastest.LatencyMs, fastest.DialMs)
+		}
+		tone := "success"
+		if okCount == 0 {
+			tone = "danger"
+		}
+		if okCount > 0 && (failCount > 0 || hasMismatch) {
+			tone = "warning"
+		}
+		s.setFlash(sessionID, summary, tone)
+		http.Redirect(w, r, "/proxies", http.StatusSeeOther)
+		return
+	}
 	res, err := s.TestProxyViaNode(r.Context(), proxyID, nodeID)
 	if err != nil {
 		s.setFlash(sessionID, "代理测通请求失败："+err.Error(), "danger")
@@ -271,7 +366,7 @@ func (s *Server) testSingleProxyAction(w http.ResponseWriter, r *http.Request, s
 		http.Redirect(w, r, "/proxies", http.StatusSeeOther)
 		return
 	}
-	detail := fmt.Sprintf("代理测通成功（%d ms", res.LatencyMs)
+	detail := fmt.Sprintf("代理测通成功（%d ms · 建连 %d ms", res.LatencyMs, res.DialMs)
 	if res.ExitIP != "" {
 		detail += " · 出口 " + res.ExitIP
 	}

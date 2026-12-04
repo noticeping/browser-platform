@@ -480,6 +480,130 @@ func TestProxyMultiNodeProbeMatrixConfigVersionAndGuards(t *testing.T) {
 	}
 }
 
+func TestProxiesPageRendersSortedNodeMatrixAndAllOnlineAction(t *testing.T) {
+	panel := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	service, err := New(Config{Dir: filepath.Join(t.TempDir(), "center"), PanelOrigin: panel.URL,
+		AdminPassword: "center-test-password", RecoveryPassphrase: "center proxies ui recovery passphrase"})
+	if err != nil {
+		panel.Close()
+		t.Fatal(err)
+	}
+	panel.Config.Handler = service
+	tlsConfig, err := service.NodeTLSConfig()
+	if err != nil {
+		service.Close()
+		panel.Close()
+		t.Fatal(err)
+	}
+	mtls := httptest.NewUnstartedServer(service)
+	mtls.TLS = tlsConfig
+	mtls.StartTLS()
+	t.Cleanup(func() {
+		mtls.Close()
+		panel.Close()
+		if err := service.Close(); err != nil {
+			t.Errorf("close center: %v", err)
+		}
+	})
+	test := &centerTest{server: service, http: panel, client: panel.Client(), now: time.Now()}
+	online := test.enroll(t, "node-fast", "")
+	startCenterTunnelNode(t, panel.URL, mtls.URL, online, true)
+	if !waitForNodeTunnels(t, service, online.NodeID) {
+		t.Fatal("online node did not establish mTLS tunnel")
+	}
+	if err := service.store.UpsertNode(online.NodeID, "NodeFast", online.CertSerial, nil, "{}", test.now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.store.UpsertNode("node-slow", "NodeSlow", "serial-slow", nil, "{}", test.now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.store.UpsertNode("node-fail", "NodeFail", "serial-fail", nil, "{}", test.now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	proxyListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxyListener.Close()
+	go func() {
+		for {
+			conn, acceptErr := proxyListener.Accept()
+			if acceptErr != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				_, _ = bufio.NewReader(conn).ReadString('\n')
+				_, _ = io.WriteString(conn, "HTTP/1.1 200 Connection established\r\n\r\n")
+			}()
+		}
+	}()
+	host, portText, _ := net.SplitHostPort(proxyListener.Addr().String())
+	port, _ := strconv.Atoi(portText)
+	if _, err := service.SaveStructuredProxy(StructuredProxyInput{
+		ID: "proxy-ui", Name: "UI Matrix Proxy", Protocol: "http", Auth: "none",
+		Host: host, Port: port, ExitIPMode: "dynamic", State: "active",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	metaMap, err := service.proxyMetadataMap()
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := metaMap["proxy-ui"]
+	meta.NodeProbes = map[string]ProxyProbeResult{
+		"node-slow":    {OK: true, DialMs: 110, LatencyMs: 280, NodeID: "node-slow", NodeName: "OldSlowName", ObservedAt: 100},
+		online.NodeID:  {OK: true, DialMs: 12, LatencyMs: 35, ExitIP: "198.51.100.10", NodeID: online.NodeID, NodeName: "NodeFast", ObservedAt: 101},
+		"node-fail":    {OK: false, NodeID: "node-fail", NodeName: "NodeFail", ObservedAt: 102, Error: "dial timeout"},
+		"node-deleted": {OK: true, DialMs: 5, LatencyMs: 10, NodeID: "node-deleted", NodeName: "GhostNode", ObservedAt: 103},
+	}
+	metaMap["proxy-ui"] = meta
+	if err := service.saveProxyMetadataMap(metaMap); err != nil {
+		t.Fatal(err)
+	}
+
+	client, csrf := test.login(t)
+	pageResponse, err := client.Get(panel.URL + "/proxies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodyBytes, _ := io.ReadAll(pageResponse.Body)
+	pageResponse.Body.Close()
+	html := string(bodyBytes)
+	if pageResponse.StatusCode != http.StatusOK {
+		t.Fatalf("GET /proxies status = %d", pageResponse.StatusCode)
+	}
+	fastPos := strings.Index(html, "NodeFast 35 ms")
+	slowPos := strings.Index(html, "NodeSlow 280 ms")
+	failPos := strings.Index(html, "NodeFail 失败")
+	if fastPos < 0 || slowPos < 0 || failPos < 0 || !(fastPos < slowPos && slowPos < failPos) {
+		t.Fatalf("unexpected node latency badge order: fast=%d slow=%d fail=%d", fastPos, slowPos, failPos)
+	}
+	if strings.Contains(html, "GhostNode") {
+		t.Fatal("deleted node probe leaked into /proxies HTML")
+	}
+	if !strings.Contains(html, "纯建连 12 ms") || !strings.Contains(html, `value="__all_online__"`) {
+		t.Fatal("missing DialMs tooltip or all-online option in /proxies HTML")
+	}
+
+	actionResp := postForm(t, client, panel.URL+"/presets/proxies/proxy-ui/test", url.Values{
+		"csrf": {csrf}, "node_id": {AllOnlineNodesID},
+	})
+	actionResp.Body.Close()
+	if actionResp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("all-online proxy test redirect = %d", actionResp.StatusCode)
+	}
+	afterResp, err := client.Get(panel.URL + "/proxies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterBytes, _ := io.ReadAll(afterResp.Body)
+	afterResp.Body.Close()
+	if !strings.Contains(string(afterBytes), "全在线节点测通完成：共 1 台，成功 1 台") {
+		t.Fatalf("missing all-online flash summary in /proxies HTML")
+	}
+}
+
 func TestTagScopedMCPCallAuditAndOAuthPKCEFlow(t *testing.T) {
 	for _, testCase := range []struct {
 		name  string

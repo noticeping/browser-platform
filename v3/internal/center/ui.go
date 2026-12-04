@@ -386,6 +386,20 @@ type FingerprintsPageView struct {
 	Displays    []fptemplates.DisplayTemplate
 }
 
+type ProxyNodeProbeView struct {
+	NodeID          string
+	NodeName        string
+	OK              bool
+	DialMs          int64
+	LatencyMs       int64
+	Tone            string
+	ExitIP          string
+	DetectedCountry string
+	CountryMismatch bool
+	TimeText        string
+	Error           string
+}
+
 type GlobalProxyRowView struct {
 	ID                  string
 	Name                string
@@ -409,6 +423,7 @@ type GlobalProxyRowView struct {
 	UpdatedText         string
 	HasProbe            bool
 	ProbeOK             bool
+	ProbeDialMs         int64
 	ProbeLatencyMs      int64
 	ProbeExitIP         string
 	ProbeCountry        string
@@ -416,17 +431,20 @@ type GlobalProxyRowView struct {
 	ProbeNodeName       string
 	ProbeTimeText       string
 	ProbeError          string
+	NodeProbes          []ProxyNodeProbeView
 	ReferencingBrowsers []PresetChoice
 }
 
 type ProxiesPageView struct {
-	CSRF           string
-	Proxies        []GlobalProxyRowView
-	Nodes          []NodeSummaryRow
-	GeoIPEnabled   bool
-	GeoIPSource    string
-	GeoIPDefault   string
-	CountryOptions []PresetChoice
+	CSRF             string
+	Proxies          []GlobalProxyRowView
+	Nodes            []NodeSummaryRow
+	OnlineNodes      []NodeSummaryRow
+	AllOnlineNodesID string
+	GeoIPEnabled     bool
+	GeoIPSource      string
+	GeoIPDefault     string
+	CountryOptions   []PresetChoice
 }
 
 type TokenBrowserCheck struct {
