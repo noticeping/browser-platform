@@ -265,6 +265,221 @@ func TestStructuredProxyCRUDProbeBatchAndGeoIPFallback(t *testing.T) {
 	}
 }
 
+func TestProxyMultiNodeProbeMatrixConfigVersionAndGuards(t *testing.T) {
+	panel := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	service, err := New(Config{Dir: filepath.Join(t.TempDir(), "center"), PanelOrigin: panel.URL,
+		AdminPassword: "center-test-password", RecoveryPassphrase: "center multi probe recovery passphrase"})
+	if err != nil {
+		panel.Close()
+		t.Fatal(err)
+	}
+	panel.Config.Handler = service
+	tlsConfig, err := service.NodeTLSConfig()
+	if err != nil {
+		service.Close()
+		panel.Close()
+		t.Fatal(err)
+	}
+	mtls := httptest.NewUnstartedServer(service)
+	mtls.TLS = tlsConfig
+	mtls.StartTLS()
+	t.Cleanup(func() {
+		mtls.Close()
+		panel.Close()
+		if err := service.Close(); err != nil {
+			t.Errorf("close center: %v", err)
+		}
+	})
+	test := &centerTest{server: service, http: panel, client: panel.Client(), now: time.Now()}
+	nodeA := test.enroll(t, "node-alpha", "")
+	nodeB := test.enroll(t, "node-beta", "")
+	startCenterTunnelNode(t, panel.URL, mtls.URL, nodeA, true)
+	startCenterTunnelNode(t, panel.URL, mtls.URL, nodeB, true)
+	if !waitForNodeTunnels(t, service, nodeA.NodeID) || !waitForNodeTunnels(t, service, nodeB.NodeID) {
+		t.Fatal("online nodes did not establish mTLS tunnels")
+	}
+	if err := service.store.UpsertNode(nodeA.NodeID, "Alpha", nodeA.CertSerial, nil, "{}", test.now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.store.UpsertNode(nodeB.NodeID, "Beta", nodeB.CertSerial, nil, "{}", test.now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.store.UpsertNode("node-offline", "Offline", "serial-off", nil, "{}", test.now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+
+	proxyListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxyListener.Close()
+	go func() {
+		for {
+			conn, acceptErr := proxyListener.Accept()
+			if acceptErr != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				_, _ = bufio.NewReader(conn).ReadString('\n')
+				_, _ = io.WriteString(conn, "HTTP/1.1 200 Connection established\r\n\r\n")
+			}()
+		}
+	}()
+	host, portText, _ := net.SplitHostPort(proxyListener.Addr().String())
+	port, _ := strconv.Atoi(portText)
+	input := StructuredProxyInput{ID: "proxy-matrix", Name: "Matrix proxy", Protocol: "http", Auth: "username_password",
+		Host: host, Port: port, Username: "u1", Password: "p1", ExitIPMode: "dynamic", ExitCountry: "US", State: "active"}
+	if _, err := service.SaveStructuredProxy(input); err != nil {
+		t.Fatal(err)
+	}
+
+	results, err := service.TestProxyAcrossOnlineNodes(context.Background(), input.ID)
+	if err != nil || len(results) != 2 {
+		t.Fatalf("all-online probe = %#v, %v", results, err)
+	}
+	for _, item := range results {
+		if !item.OK || item.DialMs < 0 || item.ObservedAt == 0 {
+			t.Fatalf("unexpected online probe result: %#v", item)
+		}
+	}
+	stored, err := service.GetStructuredProxy(input.ID)
+	if err != nil || len(stored.NodeProbes) != 2 || stored.LatestProbe == nil {
+		t.Fatalf("stored node probes = %#v, %v", stored, err)
+	}
+	if !stored.NodeProbes[nodeA.NodeID].OK || !stored.NodeProbes[nodeB.NodeID].OK {
+		t.Fatalf("missing node probe entries: %#v", stored.NodeProbes)
+	}
+
+	// Non-connection edits (Name, ExitCountry, State) preserve NodeProbes and recompute CountryMismatch.
+	seededMap, err := service.proxyMetadataMap()
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := seededMap[input.ID]
+	entryA := meta.NodeProbes[nodeA.NodeID]
+	entryA.DetectedCountry = "DE"
+	meta.NodeProbes[nodeA.NodeID] = entryA
+	seededMap[input.ID] = meta
+	if err := service.saveProxyMetadataMap(seededMap); err != nil {
+		t.Fatal(err)
+	}
+	sameConn := input
+	sameConn.Password = ""
+	sameConn.Name = "Matrix proxy renamed"
+	sameConn.ExitCountry = "US"
+	if _, err := service.SaveStructuredProxy(sameConn); err != nil {
+		t.Fatal(err)
+	}
+	renamed, err := service.GetStructuredProxy(input.ID)
+	if err != nil || len(renamed.NodeProbes) != 2 || !renamed.NodeProbes[nodeA.NodeID].CountryMismatch {
+		t.Fatalf("country mismatch recompute failed: %#v, %v", renamed.NodeProbes, err)
+	}
+	if err := service.SetStructuredProxyState(input.ID, "disabled"); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.SetStructuredProxyState(input.ID, "active"); err != nil {
+		t.Fatal(err)
+	}
+	afterToggle, err := service.GetStructuredProxy(input.ID)
+	if err != nil || len(afterToggle.NodeProbes) != 2 {
+		t.Fatalf("state toggle lost node probes: %#v, %v", afterToggle.NodeProbes, err)
+	}
+
+	// Editing proxy credentials during an in-flight probe increments ConfigVersion and blocks stale overwrite.
+	gateEntered := make(chan struct{}, 1)
+	releaseGate := make(chan struct{})
+	slowListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slowListener.Close()
+	go func() {
+		conn, acceptErr := slowListener.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = bufio.NewReader(conn).ReadString('\n')
+		select {
+		case gateEntered <- struct{}{}:
+		default:
+		}
+		<-releaseGate
+		_, _ = io.WriteString(conn, "HTTP/1.1 200 Connection established\r\n\r\n")
+	}()
+	slowHost, slowPortText, _ := net.SplitHostPort(slowListener.Addr().String())
+	slowPort, _ := strconv.Atoi(slowPortText)
+	slowInput := input
+	slowInput.Host = slowHost
+	slowInput.Port = slowPort
+	if _, err := service.SaveStructuredProxy(slowInput); err != nil {
+		t.Fatal(err)
+	}
+	afterHostChange, err := service.GetStructuredProxy(input.ID)
+	if err != nil || len(afterHostChange.NodeProbes) != 0 || afterHostChange.LatestProbe != nil {
+		t.Fatalf("host change did not clear old probes: %#v, %v", afterHostChange, err)
+	}
+	probeDone := make(chan error, 1)
+	go func() {
+		_, probeErr := service.TestProxyViaNode(context.Background(), input.ID, nodeA.NodeID)
+		probeDone <- probeErr
+	}()
+	select {
+	case <-gateEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("in-flight probe did not reach proxy listener")
+	}
+	pwChanged := slowInput
+	pwChanged.Password = "p2-rotated"
+	if _, err := service.SaveStructuredProxy(pwChanged); err != nil {
+		t.Fatal(err)
+	}
+	close(releaseGate)
+	if probeErr := <-probeDone; probeErr != nil {
+		t.Fatalf("in-flight probe error: %v", probeErr)
+	}
+	afterStaleProbe, err := service.GetStructuredProxy(input.ID)
+	if err != nil || len(afterStaleProbe.NodeProbes) != 0 || afterStaleProbe.LatestProbe != nil {
+		t.Fatalf("stale probe overwrote updated proxy metadata: %#v, %v", afterStaleProbe, err)
+	}
+
+	// Legacy LatestProbe-only metadata folds cleanly into NodeProbes.
+	legacyMeta := map[string]proxyMetadata{
+		input.ID: {
+			Protocol: "http", Auth: "username_password", Host: slowHost, Port: slowPort,
+			ExitIPMode: "dynamic", State: "active",
+			LatestProbe: &ProxyProbeResult{OK: true, LatencyMs: 42, NodeID: nodeB.NodeID, NodeName: "Beta", ObservedAt: 100},
+		},
+	}
+	if err := service.saveProxyMetadataMap(legacyMeta); err != nil {
+		t.Fatal(err)
+	}
+	folded, err := service.GetStructuredProxy(input.ID)
+	if err != nil || len(folded.NodeProbes) != 1 || folded.NodeProbes[nodeB.NodeID].LatencyMs != 42 {
+		t.Fatalf("legacy probe folding failed: %#v, %v", folded.NodeProbes, err)
+	}
+
+	// Batch guardrails and canceled context handling.
+	if _, err := service.BatchTestProxiesViaNode(context.Background(), AllOnlineNodesID, nil); err == nil {
+		t.Fatal("batch probe accepted AllOnlineNodesID")
+	}
+	if _, err := service.BatchTestProxiesViaNode(context.Background(), "node-offline", nil); err == nil {
+		t.Fatal("batch probe accepted offline node")
+	}
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	canceledResults, err := service.TestProxyAcrossOnlineNodes(canceledCtx, input.ID)
+	if err != nil || len(canceledResults) != 2 {
+		t.Fatalf("canceled all-online probe = %#v, %v", canceledResults, err)
+	}
+	for _, item := range canceledResults {
+		if item.OK || item.Error == "" {
+			t.Fatalf("canceled probe unexpectedly succeeded: %#v", item)
+		}
+	}
+}
+
 func TestTagScopedMCPCallAuditAndOAuthPKCEFlow(t *testing.T) {
 	for _, testCase := range []struct {
 		name  string

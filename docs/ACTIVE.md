@@ -8,11 +8,11 @@
 | 切片 | 范围 | 负责人 | 状态 | 验证命令 |
 | :--- | :--- | :--- | :--- | :--- |
 | S1 | `v3/internal/localrelay` 传输接口 + 代际预热池 + 超时分级；`v3/internal/nodeweb` `DialMs` / `LatencyMs` 统一口径 | `codex`（Leader 审查） | `DONE` | `cd v3 && go test -race -count=1 ./internal/localrelay/... ./internal/nodeweb/... ./cmd/bp-relay/...`（全绿） |
-| S2 | `v3/internal/center/proxies.go` 多节点测速矩阵、`ConfigVersion` 防覆盖与 `TestProxyAcrossOnlineNodes` | `codex`（Leader 审查） | `IN_PROGRESS` | `cd v3 && go test -race -count=1 ./internal/center/...` |
-| S3 | `/proxies` 控制台多节点延迟胶囊排序展示与「全部在线节点」测通交互 | Leader | `PENDING` | `cd v3 && go test -race -count=1 ./internal/center/...` |
+| S2 | `v3/internal/center/proxies.go` 多节点测速矩阵、`ConfigVersion` 防覆盖与 `TestProxyAcrossOnlineNodes` | Leader（`codex -p casa` 两次启动无响应兜底） | `DONE` | `cd v3 && go test -race -count=1 ./internal/center/... -run 'TestStructuredProxy\|TestProxyMultiNode'`（全绿） |
+| S3 | `/proxies` 控制台多节点延迟胶囊排序展示与「全部在线节点」测通交互 | Leader | `IN_PROGRESS` | `cd v3 && go test -race -count=1 ./internal/center/...` |
 | S4 | 常青文档、`.agents/notes/` 取舍笔记、全量 CI 验收与施工板重置 | Leader | `PENDING` | `./scripts/ci-check.sh && npm run verify-notes` |
 
 ## 当前检查点与资源处置
 
-- S1 已审查精修并通过 `-race` 与零 `else`/`any` 门禁，正在推进 S2。
+- S1 (`807bc1b5`) 与 S2 已通过 `-race` 与零 `else`/`any` 门禁，正在实现前端 S3。
 - 复用临时可写模块缓存 `/tmp/bp-s1-gopath`（S4 收尾时统一清理）。
