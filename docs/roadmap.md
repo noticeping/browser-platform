@@ -11,6 +11,10 @@
 
 ## 后续可选演进边界（按真实需求驱动 · 暂未排期）
 
+- **双内核指纹真实度与区分度专项（Chromix + Camoufox）**：
+  - **`Chromix`（Chromium 157）一致性补齐**：保留内核原生 `--fingerprint=<seed>`、`--fingerprint-gpu-backend=native` 与种子化像素/音频噪点，按实例 `Seed` 与地区/OS 模板确定性补充 `--fingerprint-platform-version`（OS 小版本）、`--fingerprint-taskbar-height`（真实 `availHeight` 差值）、跨 OS 时的 `--fingerprint-windows-font-metrics` / `--fingerprint-font-policy`、按地区对齐的 `--fingerprint-keyboard-layout` / `--fingerprint-sapi-voices`，以及可选的代理出口联动 `--fingerprint-geolocation` / `--fingerprint-webrtc-ip`（GPU 扩展仅采纳与目标 OS/ANGLE 能力实测一致的真机参数白名单，不破坏底层一致性）；
+  - **`Camoufox`（Firefox 159）真实硬件画像池**：顺应上游 `156–159` 移除 `canvas:seed` / `fonts:spacing_seed` / `audio:seed` 后转向真实设备画像注入的路线，在纯 Go `CamoufoxPlugin` 中内置按 `OSPersona + Seed` 确定性抽签且跨重启固定的真实设备画像池（`webGl:vendor/renderer/parameters/extensions/shaderPrecisionFormats`、`AudioContext:*`、`mediaDevices:*`、`cpu:arch/manufacturer`、`fonts`、`voices`），并清理历史旧版 Camoufox 遗留种子字段；
+  - **FP5 实测验证闭环**：扩展 `/fingerprints/health` FP5 探针覆盖高熵 `platformVersion`、`screen.availHeight`、WebGL 显卡特征、AudioContext 与媒体外设，确保全部画像项在真实内核中可观测、跨重启一致且无矛盾破绽；
 - **浏览器扩展（Extensions）集中托管与批量分发**：在管理中心维护统一扩展仓库（上传 `.crx`/`.xpi` 或解包目录并做哈希校验），支持按浏览器或标签一键启用/同步常用扩展（钱包、翻译、业务插件等），避免逐实例手工维护并防止 `.bpbundle` 胶囊体量膨胀；
 - **轻量多成员协作（RBAC + 标签隔离）**：在单管理员基础上扩展「管理员 + 运营成员」角色模型，复用标签作用域控制成员可见与看屏/使用范围，禁止普通成员导出 `.bpbundle`、删除实例或读取代理明文，并在操作记录与审计日志中精确归因到具体操作人；
 - **Windows App-Bound Encryption (`v20`) 离线兜底演进**：当前受控停机与 MCP 动作镜像已通过回环 CDP 完整捕获全部明文 Cookie，用户直接点窗口 `❌` 关闭时仅同用户经典 `v10` DPAPI 记录可离线解密；后续若上游 `Chromix` 引入免系统特权的可移植密钥开关，可在不引入提权服务的前提下补齐关窗瞬间的 `v20` 离线提取；
