@@ -656,6 +656,7 @@ func (s *Server) centerTestProxy(w http.ResponseWriter, r *http.Request) {
 
 type proxyTestResponse struct {
 	OK        bool   `json:"ok"`
+	DialMs    int64  `json:"dial_ms"`
 	LatencyMs int64  `json:"latency_ms"`
 	ExitIP    string `json:"exit_ip"`
 	Error     string `json:"error"`
@@ -664,13 +665,15 @@ type proxyTestResponse struct {
 func probeProxy(protocol, host string, port int, username, password, usernameSuffixMode, caPEM string) proxyTestResponse {
 	started := time.Now()
 	address := net.JoinHostPort(host, strconv.Itoa(port))
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	dialer := &net.Dialer{Timeout: 6 * time.Second}
+	dialer := &net.Dialer{Timeout: 8 * time.Second}
+	dialStarted := time.Now()
 	connection, err := dialer.DialContext(ctx, "tcp", address)
 	if err != nil {
 		return proxyTestResponse{Error: err.Error()}
 	}
+	dialMs := time.Since(dialStarted).Milliseconds()
 	defer connection.Close()
 	deadline, _ := ctx.Deadline()
 	_ = connection.SetDeadline(deadline)
@@ -680,11 +683,11 @@ func probeProxy(protocol, host string, port int, username, password, usernameSuf
 			roots = x509.NewCertPool()
 		}
 		if caPEM != "" && !roots.AppendCertsFromPEM([]byte(caPEM)) {
-			return proxyTestResponse{Error: "invalid proxy CA certificate"}
+			return proxyTestResponse{DialMs: dialMs, LatencyMs: time.Since(started).Milliseconds(), Error: "invalid proxy CA certificate"}
 		}
 		tlsConnection := tls.Client(connection, &tls.Config{ServerName: host, RootCAs: roots, MinVersion: tls.VersionTLS12})
 		if err := tlsConnection.HandshakeContext(ctx); err != nil {
-			return proxyTestResponse{LatencyMs: time.Since(started).Milliseconds(), Error: err.Error()}
+			return proxyTestResponse{DialMs: dialMs, LatencyMs: time.Since(started).Milliseconds(), Error: err.Error()}
 		}
 		connection = tlsConnection
 	}
@@ -692,21 +695,20 @@ func probeProxy(protocol, host string, port int, username, password, usernameSuf
 	if usernameSuffixMode == "dot" && username != "" && !strings.Contains(username, ".") {
 		probeUsername += ".probe"
 	}
-	result := proxyTestResponse{OK: true}
+	result := proxyTestResponse{OK: true, DialMs: dialMs}
 	if protocol == "socks5" {
 		if err := socks5ProxyHandshake(connection, probeUsername, password); err != nil {
-			return proxyTestResponse{LatencyMs: time.Since(started).Milliseconds(), Error: err.Error()}
+			return proxyTestResponse{DialMs: dialMs, LatencyMs: time.Since(started).Milliseconds(), Error: err.Error()}
 		}
-		result.LatencyMs = time.Since(started).Milliseconds()
 		if err := socks5ProxyConnect(connection, probeExitTarget); err != nil {
-			return result
+			return proxyTestResponse{OK: false, DialMs: dialMs, LatencyMs: time.Since(started).Milliseconds(), Error: err.Error()}
 		}
 		result.LatencyMs = time.Since(started).Milliseconds()
 	}
 	if protocol == "http" || protocol == "https" {
 		connection, err = httpProxyHandshake(connection, probeUsername, password)
 		if err != nil {
-			return proxyTestResponse{LatencyMs: time.Since(started).Milliseconds(), Error: err.Error()}
+			return proxyTestResponse{DialMs: dialMs, LatencyMs: time.Since(started).Milliseconds(), Error: err.Error()}
 		}
 		result.LatencyMs = time.Since(started).Milliseconds()
 	}

@@ -3,6 +3,7 @@ package localrelay
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/pem"
@@ -15,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -97,20 +99,34 @@ func TestHTTPSRelayWithCustomCAAndResinSuffix(t *testing.T) {
 }
 
 type fakeSOCKS struct {
-	listener net.Listener
-	target   string
-	users    chan string
-	requests chan string
-	wg       sync.WaitGroup
+	listener             net.Listener
+	target               string
+	users                chan string
+	requests             chan string
+	stepDelay            time.Duration
+	idleCloseAfterAuth   time.Duration
+	authDelay            time.Duration
+	connectResponseDelay time.Duration
+	rejectConnect        byte
+	authCount            atomic.Int32
+	connectCount         atomic.Int32
+	wg                   sync.WaitGroup
 }
 
-func startFakeSOCKS(t *testing.T, target string) *fakeSOCKS {
+func startFakeSOCKS(t *testing.T, target string, options ...fakeSOCKSOptions) *fakeSOCKS {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	fake := &fakeSOCKS{listener: listener, target: target, users: make(chan string, 16), requests: make(chan string, 16)}
+	fake := &fakeSOCKS{listener: listener, target: target, users: make(chan string, 32), requests: make(chan string, 32)}
+	if len(options) > 0 {
+		fake.stepDelay = options[0].stepDelay
+		fake.idleCloseAfterAuth = options[0].idleCloseAfterAuth
+		fake.authDelay = options[0].authDelay
+		fake.connectResponseDelay = options[0].connectResponseDelay
+		fake.rejectConnect = options[0].rejectConnect
+	}
 	fake.wg.Add(1)
 	go func() {
 		defer fake.wg.Done()
@@ -133,6 +149,20 @@ func startFakeSOCKS(t *testing.T, target string) *fakeSOCKS {
 	return fake
 }
 
+type fakeSOCKSOptions struct {
+	stepDelay            time.Duration
+	idleCloseAfterAuth   time.Duration
+	authDelay            time.Duration
+	connectResponseDelay time.Duration
+	rejectConnect        byte
+}
+
+func (fake *fakeSOCKS) pause() {
+	if fake.stepDelay > 0 {
+		time.Sleep(fake.stepDelay)
+	}
+}
+
 func (fake *fakeSOCKS) handle(conn net.Conn) {
 	defer conn.Close()
 	var greeting [2]byte
@@ -143,6 +173,7 @@ func (fake *fakeSOCKS) handle(conn net.Conn) {
 	if _, err := io.ReadFull(conn, methods); err != nil {
 		return
 	}
+	fake.pause()
 	if _, err := conn.Write([]byte{5, 2}); err != nil {
 		return
 	}
@@ -162,13 +193,21 @@ func (fake *fakeSOCKS) handle(conn net.Conn) {
 	if _, err := io.ReadFull(conn, password); err != nil {
 		return
 	}
+	if fake.authDelay > 0 {
+		time.Sleep(fake.authDelay)
+	}
+	fake.authCount.Add(1)
 	fake.users <- string(username)
 	if string(password) != "upstream-secret" {
 		conn.Write([]byte{1, 1})
 		return
 	}
+	fake.pause()
 	if _, err := conn.Write([]byte{1, 0}); err != nil {
 		return
+	}
+	if fake.idleCloseAfterAuth > 0 {
+		_ = conn.SetReadDeadline(time.Now().Add(fake.idleCloseAfterAuth))
 	}
 	var request [4]byte
 	if _, err := io.ReadFull(conn, request[:]); err != nil || request[0] != 5 || request[1] != 1 {
@@ -190,7 +229,17 @@ func (fake *fakeSOCKS) handle(conn net.Conn) {
 	if _, err := io.ReadFull(conn, port[:]); err != nil {
 		return
 	}
+	_ = conn.SetReadDeadline(time.Time{})
+	fake.connectCount.Add(1)
 	fake.requests <- host
+	fake.pause()
+	if fake.connectResponseDelay > 0 {
+		time.Sleep(fake.connectResponseDelay)
+	}
+	if fake.rejectConnect != 0 {
+		_, _ = conn.Write([]byte{5, fake.rejectConnect, 0, 1, 0, 0, 0, 0, 0, 0})
+		return
+	}
 	if host != "echo.test" {
 		conn.Write([]byte{5, 4, 0, 1, 0, 0, 0, 0, 0, 0})
 		return
@@ -243,10 +292,20 @@ func startEcho(t *testing.T) string {
 
 func startTestRelay(t *testing.T, fake *fakeSOCKS) *Relay {
 	t.Helper()
-	relay, err := New(Config{
+	return startTestRelayWithConfig(t, fake, Config{
 		Mode: ModeSOCKS5, UpstreamAddr: fake.listener.Addr().String(), Username: "base-user",
 		Password: "upstream-secret", UsernameSuffixMode: "dot",
 	})
+}
+
+func startTestRelayWithConfig(t *testing.T, fake *fakeSOCKS, config Config) *Relay {
+	t.Helper()
+	config.Mode = ModeSOCKS5
+	config.UpstreamAddr = fake.listener.Addr().String()
+	config.Username = "base-user"
+	config.Password = "upstream-secret"
+	config.UsernameSuffixMode = "dot"
+	relay, err := New(config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,6 +368,366 @@ func TestSOCKSRelayUsesAuthenticatedRemoteDNS(t *testing.T) {
 	if got := <-fake.users; got != "base-user.account-a" {
 		t.Fatalf("upstream auth user %q", got)
 	}
+}
+
+func TestSOCKSWarmPoolReusesAuthenticatedConnection(t *testing.T) {
+	echoAddr := startPrefixedTCPEcho(t, "warm:")
+	fake := startFakeSOCKS(t, echoAddr, fakeSOCKSOptions{stepDelay: 35 * time.Millisecond, authDelay: 120 * time.Millisecond})
+	relay := startTestRelayWithConfig(t, fake, Config{DialTimeout: 2 * time.Second, WarmPoolSize: 1})
+	target := net.JoinHostPort("echo.test", "443")
+	started := time.Now()
+	if got := socksRoundTrip(t, relay.Addr().String(), target, "cold\n"); got != "warm:cold\n" {
+		t.Fatalf("cold round trip = %q", got)
+	}
+	coldDuration := time.Since(started)
+	waitForIdlePool(t, relay, 1)
+	baselineAuths := fake.authCount.Load()
+	started = time.Now()
+	if got := socksRoundTrip(t, relay.Addr().String(), target, "warm\n"); got != "warm:warm\n" {
+		t.Fatalf("warm round trip = %q", got)
+	}
+	warmDuration := time.Since(started)
+	if warmDuration >= coldDuration*3/4 {
+		t.Fatalf("warm request was not materially faster: cold=%s warm=%s", coldDuration, warmDuration)
+	}
+	if got := fake.authCount.Load(); got != baselineAuths {
+		t.Fatalf("warm request repeated SOCKS authentication: before=%d after=%d", baselineAuths, got)
+	}
+}
+
+func TestSOCKSWarmPoolRetriesOnlyConfirmedIdleClose(t *testing.T) {
+	echoAddr := startPrefixedTCPEcho(t, "retry")
+	fake := startFakeSOCKS(t, echoAddr, fakeSOCKSOptions{idleCloseAfterAuth: 75 * time.Millisecond})
+	relay := startTestRelayWithConfig(t, fake, Config{DialTimeout: 2 * time.Second, WarmPoolSize: 1})
+	target := net.JoinHostPort("echo.test", "443")
+	if got := socksRoundTrip(t, relay.Addr().String(), target, "first\n"); got != "retryfirst\n" {
+		t.Fatalf("initial round trip = %q", got)
+	}
+	waitForIdlePool(t, relay, 1)
+	time.Sleep(100 * time.Millisecond)
+	before := fake.connectCount.Load()
+	if got := socksRoundTrip(t, relay.Addr().String(), target, "fallback\n"); got != "retryfallback\n" {
+		t.Fatalf("fallback round trip = %q", got)
+	}
+	if got := fake.connectCount.Load() - before; got != 1 {
+		t.Fatalf("fresh CONNECT attempts after stale idle connection = %d, want 1", got)
+	}
+}
+
+func TestSOCKSWarmPoolDoesNotRetryRejectionOrTimeout(t *testing.T) {
+	t.Run("SOCKS rejection", func(t *testing.T) {
+		fake := startFakeSOCKS(t, "", fakeSOCKSOptions{rejectConnect: 5})
+		relay := startTestRelayWithConfig(t, fake, Config{DialTimeout: time.Second, WarmPoolSize: 1})
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		_, err := relay.transport.Connect(ctx, "echo.test:443", "base-user.account-a")
+		cancel()
+		if err == nil {
+			t.Fatal("SOCKS CONNECT rejection was accepted")
+		}
+		waitForIdlePool(t, relay, 1)
+		before := fake.connectCount.Load()
+		ctx, cancel = context.WithTimeout(context.Background(), time.Second)
+		_, err = relay.transport.Connect(ctx, "echo.test:443", "base-user.account-a")
+		cancel()
+		if err == nil || fake.connectCount.Load()-before != 1 {
+			t.Fatalf("SOCKS rejection retry count=%d err=%v", fake.connectCount.Load()-before, err)
+		}
+	})
+
+	t.Run("HTTP 403", func(t *testing.T) {
+		var requests atomic.Int32
+		proxy := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+			requests.Add(1)
+			response.WriteHeader(http.StatusForbidden)
+		}))
+		defer proxy.Close()
+		relay, err := New(Config{Mode: ModeHTTP, UpstreamAddr: strings.TrimPrefix(proxy.URL, "http://"), WarmPoolSize: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer relay.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		_, err = relay.transport.Connect(ctx, "example.com:443", "")
+		cancel()
+		if err == nil {
+			t.Fatal("HTTP 403 was accepted")
+		}
+		waitForIdlePool(t, relay, 1)
+		before := requests.Load()
+		ctx, cancel = context.WithTimeout(context.Background(), time.Second)
+		_, err = relay.transport.Connect(ctx, "example.com:443", "")
+		cancel()
+		if err == nil || requests.Load()-before != 1 {
+			t.Fatalf("HTTP 403 retry count=%d err=%v", requests.Load()-before, err)
+		}
+	})
+
+	t.Run("response timeout", func(t *testing.T) {
+		echoAddr := startEcho(t)
+		fake := startFakeSOCKS(t, echoAddr, fakeSOCKSOptions{connectResponseDelay: 350 * time.Millisecond})
+		relay := startTestRelayWithConfig(t, fake, Config{DialTimeout: time.Second, WarmPoolSize: 1})
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		conn, err := relay.transport.Connect(ctx, "echo.test:443", "base-user.account-a")
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+		waitForIdlePool(t, relay, 1)
+		before := fake.connectCount.Load()
+		ctx, cancel = context.WithTimeout(context.Background(), 80*time.Millisecond)
+		_, err = relay.transport.Connect(ctx, "echo.test:443", "base-user.account-a")
+		cancel()
+		if err == nil || fake.connectCount.Load()-before != 1 {
+			t.Fatalf("timed out CONNECT retry count=%d err=%v", fake.connectCount.Load()-before, err)
+		}
+	})
+}
+
+func TestHTTPSWarmPoolUsesSessionCache(t *testing.T) {
+	resumed := make(chan bool, 8)
+	proxy := httptest.NewUnstartedServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		resumed <- request.TLS.DidResume
+		client, buffered, err := response.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		defer client.Close()
+		_, _ = io.WriteString(buffered, "HTTP/1.1 200 Connection established\r\n\r\n")
+		_ = buffered.Flush()
+		_, _ = io.Copy(io.Discard, buffered)
+	}))
+	proxy.TLS = &tls.Config{MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS12}
+	proxy.StartTLS()
+	defer proxy.Close()
+	caPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: proxy.Certificate().Raw}))
+	relay, err := New(Config{Mode: ModeHTTPS, UpstreamAddr: strings.TrimPrefix(proxy.URL, "https://"), CAPEM: caPEM, WarmPoolSize: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer relay.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	if err := relay.ProbeUpstream(ctx); err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	cancel()
+	if relay.transport.(*pooledProxyTransport).tlsConfig.ClientSessionCache == nil {
+		t.Fatal("HTTPS session cache was not configured")
+	}
+	<-resumed
+	ctx, cancel = context.WithTimeout(context.Background(), time.Second)
+	conn, err := relay.transport.Connect(ctx, "example.com:443", "")
+	cancel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	firstResume := <-resumed
+	waitForIdlePool(t, relay, 1)
+	ctx, cancel = context.WithTimeout(context.Background(), time.Second)
+	conn, err = relay.transport.Connect(ctx, "example.com:443", "")
+	cancel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	secondResume := <-resumed
+	if !firstResume && !secondResume {
+		t.Fatal("HTTPS proxy connections did not resume a TLS session")
+	}
+}
+
+func TestWarmPoolGenerationResetOnRoundAndLeaseExpiry(t *testing.T) {
+	t.Run("round switch", func(t *testing.T) {
+		echoAddr := startPrefixedTCPEcho(t, "new!!")
+		fake := startFakeSOCKS(t, echoAddr, fakeSOCKSOptions{stepDelay: 80 * time.Millisecond})
+		relay := startTestRelayWithConfig(t, fake, Config{DialTimeout: 3 * time.Second, WarmPoolSize: 1})
+		relay.mu.Lock()
+		version := relay.stateVersion
+		relay.mu.Unlock()
+		result := make(chan error, 1)
+		go func() {
+			conn, err := relay.connectTarget("echo.test:443", version)
+			if conn != nil {
+				relay.dropConnection(conn)
+			}
+			result <- err
+		}()
+		waitForInFlightPool(t, relay)
+		relay.SetRound(2, true, "round-2", "account-b")
+		if err := <-result; err == nil {
+			t.Fatal("old-round connection was registered")
+		}
+		waitForInFlightPoolCount(t, relay, 0)
+		if idle := idlePoolCount(relay); idle != 0 {
+			t.Fatalf("old-round warm connections remained in pool: %d", idle)
+		}
+		if got := socksRoundTrip(t, relay.Addr().String(), net.JoinHostPort("echo.test", "443"), "new\n"); got != "new!!new\n" {
+			t.Fatalf("new-round request = %q", got)
+		}
+		foundNewUser := false
+		for len(fake.users) > 0 {
+			if <-fake.users == "base-user.account-b" {
+				foundNewUser = true
+			}
+		}
+		if !foundNewUser {
+			t.Fatal("new round did not authenticate with the new username suffix")
+		}
+	})
+
+	t.Run("strict lease expiry", func(t *testing.T) {
+		echoAddr := startEcho(t)
+		fake := startFakeSOCKS(t, echoAddr, fakeSOCKSOptions{stepDelay: 150 * time.Millisecond})
+		relay := startTestRelayWithConfig(t, fake, Config{DialTimeout: 3 * time.Second, WarmPoolSize: 1})
+		if err := relay.EnableStrictLease(120 * time.Millisecond); err != nil {
+			t.Fatal(err)
+		}
+		relay.mu.Lock()
+		version := relay.stateVersion
+		relay.mu.Unlock()
+		result := make(chan error, 1)
+		go func() {
+			conn, err := relay.connectTarget("echo.test:443", version)
+			if conn != nil {
+				relay.dropConnection(conn)
+			}
+			result <- err
+		}()
+		waitForInFlightPool(t, relay)
+		select {
+		case <-relay.LeaseExpired():
+		case <-time.After(time.Second):
+			t.Fatal("strict lease did not expire")
+		}
+		if err := <-result; err == nil {
+			t.Fatal("expired-lease connection was registered")
+		}
+		waitForInFlightPoolCount(t, relay, 0)
+		if idle := idlePoolCount(relay); idle != 0 {
+			t.Fatalf("expired-lease warm connections remained in pool: %d", idle)
+		}
+		if err := relay.RenewLease(time.Second); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestClientDeadlineCoversUpstreamDialBudget(t *testing.T) {
+	echoAddr := startPrefixedTCPEcho(t, "time:")
+	proxy := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		time.Sleep(250 * time.Millisecond)
+		if request.Host == "example.com:443" {
+			response.WriteHeader(http.StatusOK)
+			return
+		}
+		upstream, err := net.Dial("tcp", request.Host)
+		if err != nil {
+			http.Error(response, "target unavailable", http.StatusBadGateway)
+			return
+		}
+		defer upstream.Close()
+		client, buffered, err := response.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		defer client.Close()
+		_, _ = io.WriteString(buffered, "HTTP/1.1 200 Connection established\r\n\r\n")
+		_ = buffered.Flush()
+		done := make(chan struct{})
+		go func() {
+			_, _ = io.Copy(upstream, buffered)
+			close(done)
+		}()
+		_, _ = io.Copy(client, upstream)
+		_ = client.Close()
+		_ = upstream.Close()
+		<-done
+	}))
+	defer proxy.Close()
+	relay, err := New(Config{Mode: ModeHTTP, UpstreamAddr: strings.TrimPrefix(proxy.URL, "http://"), DialTimeout: 400 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay.SetRound(1, true, "slow-upstream", "")
+	if err := relay.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer relay.Close()
+	started := time.Now()
+	if got := socksRoundTrip(t, relay.Addr().String(), echoAddr, "reply\n"); got != "time:reply\n" {
+		t.Fatalf("slow-upstream response = %q", got)
+	}
+	if time.Since(started) < 250*time.Millisecond {
+		t.Fatal("test proxy did not delay the upstream CONNECT")
+	}
+}
+
+func TestConfigDefaultsAndWarmPoolDisable(t *testing.T) {
+	relay, err := New(Config{Mode: ModeDirect})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if relay.cfg.DialTimeout != 10*time.Second || relay.cfg.WarmPoolSize != 3 || relay.cfg.DisableWarmPool {
+		t.Fatalf("default relay config = %#v", relay.cfg)
+	}
+	configured, err := New(Config{Mode: ModeDirect, DialTimeout: 350 * time.Millisecond, WarmPoolSize: -1, DisableWarmPool: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if configured.cfg.DialTimeout != 350*time.Millisecond || configured.cfg.WarmPoolSize != 3 || !configured.cfg.DisableWarmPool {
+		t.Fatalf("explicit relay config = %#v", configured.cfg)
+	}
+}
+
+func waitForIdlePool(t *testing.T, relay *Relay, size int) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if idlePoolCount(relay) >= size {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("warm pool did not reach %d idle connections; got %d", size, idlePoolCount(relay))
+}
+
+func waitForInFlightPool(t *testing.T, relay *Relay) {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		relay.transport.(*pooledProxyTransport).poolMu.Lock()
+		inFlight := relay.transport.(*pooledProxyTransport).inFlight
+		relay.transport.(*pooledProxyTransport).poolMu.Unlock()
+		if inFlight > 0 {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("warm refill did not enter flight")
+}
+
+func waitForInFlightPoolCount(t *testing.T, relay *Relay, count int) {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		relay.transport.(*pooledProxyTransport).poolMu.Lock()
+		inFlight := relay.transport.(*pooledProxyTransport).inFlight
+		relay.transport.(*pooledProxyTransport).poolMu.Unlock()
+		if inFlight == count {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("warm refill count did not reach %d", count)
+}
+
+func idlePoolCount(relay *Relay) int {
+	transport := relay.transport.(*pooledProxyTransport)
+	transport.poolMu.Lock()
+	defer transport.poolMu.Unlock()
+	return len(transport.idle)
 }
 
 func TestSetRoundClosesExistingTunnel(t *testing.T) {

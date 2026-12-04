@@ -2,11 +2,8 @@ package localrelay
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"strconv"
@@ -33,11 +30,13 @@ type Config struct {
 	UsernameSuffixMode string
 	CAPEM              string
 	DialTimeout        time.Duration
+	DisableWarmPool    bool `json:"disable_warm_pool,omitempty"`
+	WarmPoolSize       int  `json:"warm_pool_size,omitempty"`
 }
 
 type Relay struct {
 	cfg                Config
-	tlsConfig          *tls.Config
+	transport          upstreamTransport
 	mu                 sync.Mutex
 	listener           net.Listener
 	conns              map[net.Conn]struct{}
@@ -67,26 +66,11 @@ func New(config Config) (*Relay, error) {
 	if config.Mode != ModeDirect && config.Mode != ModeSOCKS5 && config.Mode != ModeHTTP && config.Mode != ModeHTTPS {
 		return nil, errors.New("invalid upstream mode")
 	}
-	var tlsConfig *tls.Config
 	if config.Mode != ModeDirect {
 		host, portText, err := net.SplitHostPort(config.UpstreamAddr)
 		port, portErr := strconv.Atoi(portText)
 		if err != nil || host == "" || portErr != nil || port < 1 || port > 65535 {
 			return nil, errors.New("invalid upstream proxy address")
-		}
-		if config.Mode == ModeHTTPS {
-			var roots *x509.CertPool
-			if config.CAPEM != "" {
-				var poolErr error
-				roots, poolErr = x509.SystemCertPool()
-				if poolErr != nil || roots == nil {
-					roots = x509.NewCertPool()
-				}
-				if !roots.AppendCertsFromPEM([]byte(config.CAPEM)) {
-					return nil, errors.New("invalid upstream proxy CA certificate")
-				}
-			}
-			tlsConfig = &tls.Config{ServerName: host, RootCAs: roots, MinVersion: tls.VersionTLS12}
 		}
 	}
 	if (config.Username == "") != (config.Password == "") || len(config.Username) > 255 || len(config.Password) > 255 {
@@ -96,9 +80,20 @@ func New(config Config) (*Relay, error) {
 		return nil, errors.New("invalid username suffix mode")
 	}
 	if config.DialTimeout <= 0 {
-		config.DialTimeout = 5 * time.Second
+		config.DialTimeout = 10 * time.Second
 	}
-	return &Relay{cfg: config, tlsConfig: tlsConfig, conns: make(map[net.Conn]struct{}), leaseExpired: make(chan struct{})}, nil
+	if config.WarmPoolSize <= 0 {
+		config.WarmPoolSize = 3
+	}
+	relay := &Relay{cfg: config, conns: make(map[net.Conn]struct{}), leaseExpired: make(chan struct{})}
+	if config.Mode != ModeDirect {
+		transport, err := newPooledProxyTransport(relay, config)
+		if err != nil {
+			return nil, err
+		}
+		relay.transport = transport
+	}
+	return relay, nil
 }
 
 func (r *Relay) Start() error {
@@ -157,6 +152,9 @@ func (r *Relay) Close() error {
 	cancel := r.cancel
 	connections := r.takeConnectionsLocked()
 	r.mu.Unlock()
+	if r.transport != nil {
+		_ = r.transport.Close()
+	}
 	if cancel != nil {
 		cancel()
 	}
@@ -171,46 +169,7 @@ func (r *Relay) ProbeUpstream(ctx context.Context) error {
 	if r.cfg.Mode == ModeDirect {
 		return nil
 	}
-	conn, err := r.dialUpstream(ctx)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	if deadline, ok := ctx.Deadline(); ok {
-		conn.SetDeadline(deadline)
-	}
-	if r.cfg.Mode == ModeSOCKS5 {
-		return r.socksHandshake(conn, r.usernameFor(r.currentAccountKey()))
-	}
-	_, err = fmt.Fprintf(conn, "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n%s\r\n", r.proxyAuthHeader())
-	if err != nil {
-		return err
-	}
-	statusLine, resinError, err := readHTTPConnectResponse(conn)
-	if err != nil {
-		return err
-	}
-	statusCode, detail := httpStatusDetail(statusLine, resinError)
-	if statusCode < 200 || statusCode >= 300 {
-		return fmt.Errorf("HTTP proxy CONNECT probe failed (%s)", detail)
-	}
-	return nil
-}
-
-func (r *Relay) dialUpstream(ctx context.Context) (net.Conn, error) {
-	connection, err := (&net.Dialer{Timeout: r.cfg.DialTimeout}).DialContext(ctx, "tcp", r.cfg.UpstreamAddr)
-	if err != nil {
-		return nil, err
-	}
-	if r.cfg.Mode != ModeHTTPS {
-		return connection, nil
-	}
-	tlsConnection := tls.Client(connection, r.tlsConfig.Clone())
-	if err := tlsConnection.HandshakeContext(ctx); err != nil {
-		connection.Close()
-		return nil, err
-	}
-	return tlsConnection, nil
+	return r.transport.Probe(ctx, r.currentUsername())
 }
 
 func (r *Relay) SetRound(seq uint64, active bool, roundID, accountKey string) {
@@ -221,6 +180,9 @@ func (r *Relay) SetRound(seq uint64, active bool, roundID, accountKey string) {
 		r.stateVersion++
 		connections := r.takeConnectionsLocked()
 		r.mu.Unlock()
+		if r.transport != nil {
+			r.transport.Reset()
+		}
 		closeConnections(connections)
 		return
 	}
@@ -247,9 +209,12 @@ func (r *Relay) RenewLease(ttl time.Duration) error {
 		r.mu.Unlock()
 		return errors.New("strict lease is not enabled")
 	}
-	connections, _ := r.expireLeaseLocked()
+	connections, expired := r.expireLeaseLocked()
 	r.leaseDeadline = time.Now().Add(ttl)
 	r.mu.Unlock()
+	if expired && r.transport != nil {
+		r.transport.Reset()
+	}
 	closeConnections(connections)
 	return nil
 }
@@ -274,6 +239,9 @@ func (r *Relay) acceptConnection(conn net.Conn) (uint64, bool) {
 	connections, expired := r.expireLeaseLocked()
 	if !r.active || r.closed || expired {
 		r.mu.Unlock()
+		if expired && r.transport != nil {
+			r.transport.Reset()
+		}
 		closeConnections(connections)
 		return 0, false
 	}
@@ -285,7 +253,7 @@ func (r *Relay) acceptConnection(conn net.Conn) (uint64, bool) {
 
 func (r *Relay) handleClient(client net.Conn, version uint64) {
 	defer r.dropConnection(client)
-	client.SetDeadline(time.Now().Add(10 * time.Second))
+	client.SetDeadline(time.Now().Add(5 * time.Second))
 	if err := clientHandshake(client); err != nil {
 		return
 	}
@@ -297,6 +265,7 @@ func (r *Relay) handleClient(client net.Conn, version uint64) {
 		writeReply(client, 1)
 		return
 	}
+	client.SetDeadline(time.Now().Add(r.cfg.DialTimeout + 2*time.Second))
 	upstream, err := r.connectTarget(target, version)
 	if err != nil {
 		writeReply(client, 1)
@@ -307,11 +276,12 @@ func (r *Relay) handleClient(client net.Conn, version uint64) {
 		writeReply(client, 1)
 		return
 	}
-	client.SetDeadline(time.Time{})
 	if err := writeReply(client, 0); err != nil {
 		r.dropConnection(upstream)
 		return
 	}
+	client.SetDeadline(time.Time{})
+	upstream.SetDeadline(time.Time{})
 	r.tunnel(client, upstream)
 }
 
@@ -384,49 +354,20 @@ func (r *Relay) connectTarget(target string, version uint64) (net.Conn, error) {
 		}
 		return conn, nil
 	}
-	conn, err := r.dialUpstream(ctx)
+	username, ok := r.usernameForVersion(version)
+	if !ok {
+		return nil, errors.New("relay round changed")
+	}
+	conn, err := r.transport.Connect(ctx, target, username)
 	if err != nil {
 		return nil, err
 	}
 	if !r.registerConnection(version, conn) {
 		conn.Close()
+		r.transport.Reset()
 		return nil, errors.New("relay round changed")
 	}
-	conn.SetDeadline(time.Now().Add(r.cfg.DialTimeout))
-	if r.cfg.Mode == ModeSOCKS5 {
-		err = r.socksConnect(conn, target, r.currentUsername())
-	}
-	if r.cfg.Mode == ModeHTTP || r.cfg.Mode == ModeHTTPS {
-		err = r.httpConnect(conn, target)
-	}
-	if err != nil {
-		r.dropConnection(conn)
-		return nil, err
-	}
-	conn.SetDeadline(time.Time{})
 	return conn, nil
-}
-
-func (r *Relay) socksConnect(conn net.Conn, target, username string) error {
-	if err := r.socksHandshake(conn, username); err != nil {
-		return err
-	}
-	host, portText, err := net.SplitHostPort(target)
-	if err != nil {
-		return err
-	}
-	port, err := strconv.Atoi(portText)
-	if err != nil {
-		return err
-	}
-	request, err := buildSocksConnectRequest(host, port)
-	if err != nil {
-		return err
-	}
-	if _, err := conn.Write(request); err != nil {
-		return err
-	}
-	return readSocksReply(conn)
 }
 
 func buildSocksConnectRequest(host string, port int) ([]byte, error) {
@@ -493,22 +434,6 @@ func (r *Relay) socksHandshake(conn net.Conn, username string) error {
 	return nil
 }
 
-func (r *Relay) httpConnect(conn net.Conn, target string) error {
-	_, err := fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n%s\r\n", target, target, r.proxyAuthHeader())
-	if err != nil {
-		return err
-	}
-	statusLine, resinError, err := readHTTPConnectResponse(conn)
-	if err != nil {
-		return err
-	}
-	statusCode, detail := httpStatusDetail(statusLine, resinError)
-	if statusCode < 200 || statusCode >= 300 {
-		return fmt.Errorf("upstream HTTP proxy CONNECT failed (%s)", detail)
-	}
-	return nil
-}
-
 func readHTTPConnectResponse(reader io.Reader) (string, string, error) {
 	statusLine, err := readHTTPLine(reader)
 	if err != nil {
@@ -549,8 +474,7 @@ func httpStatusDetail(statusLine, resinError string) (int, string) {
 	return statusCode, detail
 }
 
-func (r *Relay) proxyAuthHeader() string {
-	username := r.currentUsername()
+func (r *Relay) proxyAuthHeader(username string) string {
 	if username == "" {
 		return ""
 	}
@@ -577,6 +501,9 @@ func (r *Relay) stateValid(version uint64) bool {
 	connections, expired := r.expireLeaseLocked()
 	valid := r.active && !r.closed && r.stateVersion == version && !expired
 	r.mu.Unlock()
+	if expired && r.transport != nil {
+		r.transport.Reset()
+	}
 	closeConnections(connections)
 	return valid
 }
@@ -586,6 +513,9 @@ func (r *Relay) registerConnection(version uint64, conn net.Conn) bool {
 	connections, expired := r.expireLeaseLocked()
 	if !r.active || r.closed || r.stateVersion != version || expired {
 		r.mu.Unlock()
+		if expired && r.transport != nil {
+			r.transport.Reset()
+		}
 		closeConnections(connections)
 		return false
 	}
@@ -608,10 +538,21 @@ func (r *Relay) currentUsername() string {
 	return r.usernameFor(accountKey)
 }
 
-func (r *Relay) currentAccountKey() string {
+func (r *Relay) usernameForVersion(version uint64) (string, bool) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.accountKey
+	connections, expired := r.expireLeaseLocked()
+	if !r.active || r.closed || r.stateVersion != version || expired {
+		r.mu.Unlock()
+		if expired && r.transport != nil {
+			r.transport.Reset()
+		}
+		closeConnections(connections)
+		return "", false
+	}
+	accountKey := r.accountKey
+	r.mu.Unlock()
+	closeConnections(connections)
+	return r.usernameFor(accountKey), true
 }
 
 func (r *Relay) usernameFor(accountKey string) string {
@@ -636,8 +577,11 @@ func (r *Relay) leaseLoop(ctx context.Context) {
 
 func (r *Relay) expireLease() {
 	r.mu.Lock()
-	connections, _ := r.expireLeaseLocked()
+	connections, expired := r.expireLeaseLocked()
 	r.mu.Unlock()
+	if expired && r.transport != nil {
+		r.transport.Reset()
+	}
 	closeConnections(connections)
 }
 

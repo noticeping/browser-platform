@@ -464,6 +464,129 @@ func TestCenterProxyHTTPSExitIPAndResinSuffix(t *testing.T) {
 	}
 }
 
+func TestCenterProxySOCKS5ExitIPReportsDialAndLatency(t *testing.T) {
+	node := startTestNode(t)
+	exitServer := httptest.NewTLSServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		io.WriteString(response, "203.0.113.8\n")
+	}))
+	defer exitServer.Close()
+	exitCertificate, err := x509.ParseCertificate(exitServer.TLS.Certificates[0].Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	exitRoots := x509.NewCertPool()
+	exitRoots.AddCert(exitCertificate)
+	previousServerName, previousRoots := probeExitServerName, probeExitRoots
+	probeExitServerName, probeExitRoots = "example.com", exitRoots
+	t.Cleanup(func() {
+		probeExitServerName, probeExitRoots = previousServerName, previousRoots
+	})
+	proxyAddress := startSOCKS5ProxyForProbe(t, exitServer.Listener.Addr().String(), false, 60*time.Millisecond)
+	proxyHost, portText, err := net.SplitHostPort(proxyAddress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxyPort, _ := strconv.Atoi(portText)
+	body := fmt.Sprintf(`{"protocol":"socks5","host":%q,"port":%d}`, proxyHost, proxyPort)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/_center/proxies/test", strings.NewReader(body))
+	node.internalTunnelHandler().ServeHTTP(recorder, request)
+	var result proxyTestResponse
+	if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &result) != nil || !result.OK || result.ExitIP != "203.0.113.8" {
+		t.Fatalf("SOCKS5 proxy exit probe = %d %s", recorder.Code, recorder.Body.String())
+	}
+	if !strings.Contains(recorder.Body.String(), `"dial_ms":`) {
+		t.Fatalf("SOCKS5 probe omitted dial_ms: %s", recorder.Body.String())
+	}
+	if result.DialMs < 0 || result.LatencyMs < 50 || result.DialMs >= result.LatencyMs {
+		t.Fatalf("SOCKS5 probe timing dial=%dms total=%dms", result.DialMs, result.LatencyMs)
+	}
+}
+
+func TestCenterProxySOCKS5ConnectRejectionIsFailure(t *testing.T) {
+	node := startTestNode(t)
+	proxyAddress := startSOCKS5ProxyForProbe(t, "", true, 0)
+	proxyHost, portText, err := net.SplitHostPort(proxyAddress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxyPort, _ := strconv.Atoi(portText)
+	body := fmt.Sprintf(`{"protocol":"socks5","host":%q,"port":%d}`, proxyHost, proxyPort)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/_center/proxies/test", strings.NewReader(body))
+	node.internalTunnelHandler().ServeHTTP(recorder, request)
+	var result proxyTestResponse
+	if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &result) != nil || result.OK || result.Error == "" || result.DialMs < 0 {
+		t.Fatalf("rejected SOCKS5 proxy probe = %d %s", recorder.Code, recorder.Body.String())
+	}
+	if !strings.Contains(recorder.Body.String(), `"dial_ms":`) {
+		t.Fatalf("rejected SOCKS5 probe omitted dial_ms: %s", recorder.Body.String())
+	}
+}
+
+func startSOCKS5ProxyForProbe(t *testing.T, exitAddress string, reject bool, delay time.Duration) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		connection, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer connection.Close()
+		var greeting [2]byte
+		if _, err := io.ReadFull(connection, greeting[:]); err != nil {
+			return
+		}
+		methods := make([]byte, greeting[1])
+		if _, err := io.ReadFull(connection, methods); err != nil {
+			return
+		}
+		time.Sleep(delay)
+		if _, err := connection.Write([]byte{5, 0}); err != nil {
+			return
+		}
+		var requestHeader [4]byte
+		if _, err := io.ReadFull(connection, requestHeader[:]); err != nil {
+			return
+		}
+		if requestHeader[3] == 3 {
+			var length [1]byte
+			if _, err := io.ReadFull(connection, length[:]); err != nil {
+				return
+			}
+			if _, err := io.CopyN(io.Discard, connection, int64(length[0])+2); err != nil {
+				return
+			}
+		}
+		if reject {
+			_, _ = connection.Write([]byte{5, 5, 0, 1, 0, 0, 0, 0, 0, 0})
+			return
+		}
+		upstream, err := net.Dial("tcp", exitAddress)
+		if err != nil {
+			return
+		}
+		defer upstream.Close()
+		if _, err := connection.Write([]byte{5, 0, 0, 1, 127, 0, 0, 1, 0, 0}); err != nil {
+			return
+		}
+		done := make(chan struct{})
+		go func() {
+			_, _ = io.Copy(upstream, connection)
+			close(done)
+		}()
+		_, _ = io.Copy(connection, upstream)
+		_ = connection.Close()
+		_ = upstream.Close()
+		<-done
+	}()
+	return listener.Addr().String()
+}
+
 func TestCenterProxyConnectRejectionIncludesResinError(t *testing.T) {
 	node := startTestNode(t)
 	proxy := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
