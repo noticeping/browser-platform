@@ -206,6 +206,14 @@ func (s *Server) nodeSummary(node sqlstore.CenterNodeRecord, browserCount int) N
 		"看屏策略：" + viewModeLabel,
 		fmt.Sprintf("心跳：%ds（%s）", effectiveHeartbeatSeconds, heartbeatSource),
 	}
+	_, jumpReady := s.jumpNodeEndpoint(node, directCfg)
+	if directCfg.AllowProxyJump {
+		jumpState := "已开启（待内置 TLS 就绪）"
+		if jumpReady {
+			jumpState = "已就绪（HTTP/2 CONNECT）"
+		}
+		contactLines = append(contactLines, "代理跳板："+jumpState)
+	}
 	if capabilities.RemoteIP != "" {
 		contactLines = append(contactLines, "来源 IP："+capabilities.RemoteIP)
 	}
@@ -227,7 +235,7 @@ func (s *Server) nodeSummary(node sqlstore.CenterNodeRecord, browserCount int) N
 		PendingCertSerial: node.PendingCertSerial, CertStatusText: certStatusText, CertStatusTone: certStatusTone,
 		CertNotAfterText: certNotAfterText, CertWarning: certWarning,
 		FreshnessText: freshness, FreshnessTone: tone, ContactDetails: strings.Join(contactLines, "\n"),
-		DirectOrigin: directOrigin, PreferDirect: directCfg.PreferDirect, DirectMode: directMode,
+		DirectOrigin: directOrigin, PreferDirect: directCfg.PreferDirect, AllowProxyJump: directCfg.AllowProxyJump, ProxyJumpReady: jumpReady, DirectMode: directMode,
 		DNSLabel: directCfg.DNSLabel, DefaultDNSLabel: nodedns.DefaultNodeLabel(node.ID), ManagedFQDN: managedFQDN,
 		PublicIPv4: directCfg.PublicIPv4, PublicIPv6: directCfg.PublicIPv6,
 		ResolvedIPv4: resolvedAddressText(resolvedIPv4), ResolvedIPv6: resolvedAddressText(resolvedIPv6),
@@ -489,6 +497,7 @@ func (s *Server) saveNodeDirect(w http.ResponseWriter, r *http.Request, sessionI
 	}
 	origin := strings.TrimRight(strings.TrimSpace(r.FormValue("direct_origin")), "/")
 	prefer := r.FormValue("prefer_direct") == "1"
+	allowJump := r.FormValue("allow_proxy_jump") == "1"
 	var err error
 	if r.Form.Has("direct_mode") {
 		tlsPort := 0
@@ -505,7 +514,7 @@ func (s *Server) saveNodeDirect(w http.ResponseWriter, r *http.Request, sessionI
 			MaxEphemeralSessions: settings.MaxEphemeralSessions,
 			DirectMode:           strings.TrimSpace(r.FormValue("direct_mode")), DNSLabel: strings.TrimSpace(r.FormValue("dns_label")),
 			PublicIPv4: strings.TrimSpace(r.FormValue("public_ipv4")), PublicIPv6: strings.TrimSpace(r.FormValue("public_ipv6")),
-			TLSPort: tlsPort,
+			TLSPort: tlsPort, AllowProxyJump: allowJump,
 		})
 	}
 	if !r.Form.Has("direct_mode") {
@@ -523,8 +532,28 @@ func (s *Server) saveNodeDirect(w http.ResponseWriter, r *http.Request, sessionI
 			return
 		}
 	}
-	s.setFlash(sessionID, "节点配置（名称、看屏与心跳策略）已更新", "success")
+	if allowJump {
+		_, _ = s.RefreshJumpProbes(r.Context(), false)
+	}
+	s.setFlash(sessionID, "节点配置（名称、看屏、跳板与心跳策略）已更新", "success")
 	http.Redirect(w, r, "/nodes", http.StatusSeeOther)
+}
+
+func (s *Server) refreshJumpProbesAction(w http.ResponseWriter, r *http.Request, sessionID string) {
+	next := safeReturnPath(r.FormValue("return"), "/nodes")
+	count, err := s.RefreshJumpProbes(r.Context(), true)
+	if err != nil {
+		s.setFlash(sessionID, "刷新节点间跳板延迟失败："+err.Error(), "danger")
+		http.Redirect(w, r, next, http.StatusSeeOther)
+		return
+	}
+	if count == 0 {
+		s.setFlash(sessionID, "当前暂无可测通的在线跳板链路（请先为在线且内置 TLS 就绪的节点开启「代理跳板」）", "info")
+		http.Redirect(w, r, next, http.StatusSeeOther)
+		return
+	}
+	s.setFlash(sessionID, fmt.Sprintf("已刷新节点间跳板延迟（完成 %d 条链路实测）", count), "success")
+	http.Redirect(w, r, next, http.StatusSeeOther)
 }
 
 func (s *Server) saveNodeDNSAction(w http.ResponseWriter, r *http.Request, sessionID string) {

@@ -1389,6 +1389,7 @@
                   <span class="badge-dot"></span>{{if .TunnelOnline}}实时在线{{else}}{{.FreshnessText}}{{end}} ⓘ
                 </button>
                 <span class="spec-tag">{{if .PreferDirect}}优先直连{{else}}中心转发{{end}}</span>
+                {{if .AllowProxyJump}}<span class="spec-tag {{if .ProxyJumpReady}}accent{{else}}warn{{end}}" title="{{if .ProxyJumpReady}}代理跳板已就绪（复用内置 HTTPS 端口 HTTP/2 CONNECT 多路复用）{{else}}已开启代理跳板，等待在线及内置 HTTPS 证书就绪{{end}}">{{if .ProxyJumpReady}}跳板就绪{{else}}跳板待就绪{{end}}</span>{{end}}
               </div>
               <div id="contact-{{.ID}}" class="node-contact-popover" role="tooltip" popover>{{.ContactDetails}}</div>
               <span class="status-sub{{if eq .CertStatusTone "danger"}} danger{{else if eq .CertStatusTone "warning"}} warn{{end}}" title="{{if .CertNotAfterText}}到期 {{.CertNotAfterText}} · {{end}}序列号 {{.CertSerial}}">
@@ -1452,6 +1453,10 @@
                 <form method="post" action="/nodes/{{.ID}}/report">
                   <input type="hidden" name="csrf" value="{{$.CSRF}}">
                   <button type="submit" class="row-menu-item" role="menuitem"{{if not .TunnelOnline}} disabled{{end}}>{{icon "refresh"}}立即刷新上报</button>
+                </form>
+                <form method="post" action="/nodes/jump-probes">
+                  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                  <button type="submit" class="row-menu-item" role="menuitem">{{icon "proxy"}}刷新节点间跳板延迟</button>
                 </form>
                 <form method="post" action="/nodes/{{.ID}}/renew-cert">
                   <input type="hidden" name="csrf" value="{{$.CSRF}}">
@@ -1558,6 +1563,10 @@
                   <label class="check-label">
                     <input type="checkbox" name="prefer_direct" value="1" {{if .PreferDirect}}checked{{end}}>
                     <span>点击主列表「打开」时默认优先走此节点直连（不勾选则默认走中心转发，「更多 ⋯」菜单仍可随时切换）</span>
+                  </label>
+                  <label class="check-label">
+                    <input type="checkbox" name="allow_proxy_jump" value="1" {{if .AllowProxyJump}}checked{{end}}>
+                    <span>允许作为集群代理跳板节点（仅「内置自动 HTTPS」或直连 HTTPS 节点支持；慢节点访问高延迟代理时将自动经此节点 HTTP/2 复用中转，零新端口且不写入胶囊）</span>
                   </label>
                 </div>
                 <div class="modal-footer">

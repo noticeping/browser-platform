@@ -1048,7 +1048,16 @@ func (s *Server) saveNodeDirectSettings(nodeID string, settings NodeDirectSettin
 	if !s.HasNodeTunnel(nodeID) {
 		return nil
 	}
-	return s.syncNodeDefaultsAndDirect(nodeID, settings, nodeRemoteIP(node))
+	if err := s.syncNodeDefaultsAndDirect(nodeID, settings, nodeRemoteIP(node)); err != nil {
+		return err
+	}
+	if settings.AllowProxyJump || settings.AllowProxyJump != previous.AllowProxyJump {
+		jumpCtx, jumpCancel := context.WithTimeout(context.Background(), 8*time.Second)
+		jumpErr := s.pushNodeJumpConfig(jumpCtx, nodeID, settings.AllowProxyJump)
+		jumpCancel()
+		return jumpErr
+	}
+	return nil
 }
 
 func (s *Server) persistNodeDirectSettings(nodeID string, settings NodeDirectSettings) error {
@@ -1107,10 +1116,7 @@ func (s *Server) syncNodeDefaultsAndDirect(nodeID string, settings NodeDirectSet
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return errors.New("node direct origin sync failed")
 	}
-	jumpCtx, jumpCancel := context.WithTimeout(context.Background(), 8*time.Second)
-	jumpErr := s.pushNodeJumpConfig(jumpCtx, nodeID, settings.AllowProxyJump)
-	jumpCancel()
-	return jumpErr
+	return nil
 }
 
 func (s *Server) EffectiveNodeHeartbeatSeconds(nodeID string) int {

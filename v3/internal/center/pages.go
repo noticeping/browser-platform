@@ -246,6 +246,9 @@ func (s *Server) handlePagePost(w http.ResponseWriter, r *http.Request, sessionI
 	case "/nodes/tokens":
 		s.mintEnrollToken(w, r, sessionID)
 		return
+	case "/nodes/jump-probes":
+		s.refreshJumpProbesAction(w, r, sessionID)
+		return
 	case "/tokens":
 		s.mintMCPToken(w, r, sessionID)
 		return

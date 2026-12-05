@@ -150,7 +150,7 @@ func (s *Server) renderProxies(w http.ResponseWriter, csrf string, flash centerS
 			if !exists {
 				continue
 			}
-			decision := ResolveProxyRoute(rec, nodeID, nil)
+			decision := s.resolveProxyRouteForNode(rec, nodeID)
 			byEndpoint := nodeEndpointProbeMap(rec, nodeID)
 			probe, hasSelected := byEndpoint[decision.SelectedEndpointID]
 			if !hasSelected {
@@ -159,14 +159,22 @@ func (s *Server) renderProxies(w http.ResponseWriter, csrf string, flash centerS
 			if !hasSelected {
 				continue
 			}
+			displayOK := probe.OK
+			displayDial := probe.DialMs
+			displayLatency := probe.LatencyMs
+			if decision.JumpNodeID != "" && decision.HasMetrics {
+				displayOK = decision.SelectedOK
+				displayDial = decision.SelectedMs
+				displayLatency = decision.SelectedMs
+			}
 			tone := ""
-			if !probe.OK {
+			if !displayOK {
 				tone = "danger"
 			}
-			if probe.OK && probe.LatencyMs < 120 {
+			if displayOK && displayLatency < 120 {
 				tone = "success"
 			}
-			if probe.OK && probe.LatencyMs >= 250 {
+			if displayOK && displayLatency >= 250 {
 				tone = "warning"
 			}
 			timeText := ""
@@ -177,10 +185,20 @@ func (s *Server) renderProxies(w http.ResponseWriter, csrf string, flash centerS
 			if decision.SelectedEndpointID != DefaultProxyEndpointID {
 				selectedName = decision.SelectedName
 			}
+			if decision.JumpNodeID != "" {
+				jumpName := nodeNameByID[decision.JumpNodeID]
+				if jumpName == "" {
+					jumpName = decision.JumpNodeID
+				}
+				selectedName = "跳板 " + jumpName
+				if decision.SelectedEndpointID != DefaultProxyEndpointID && decision.SelectedName != "" {
+					selectedName += "/" + decision.SelectedName
+				}
+			}
 			detailTitle := buildProxyNodeDetailTitle(nodeName, decision, probe, rec, byEndpoint, timeText)
 			nodeProbes = append(nodeProbes, ProxyNodeProbeView{
-				NodeID: nodeID, NodeName: nodeName, OK: probe.OK, DialMs: probe.DialMs,
-				LatencyMs: probe.LatencyMs, Tone: tone, SelectedName: selectedName,
+				NodeID: nodeID, NodeName: nodeName, OK: displayOK, DialMs: displayDial,
+				LatencyMs: displayLatency, Tone: tone, SelectedName: selectedName,
 				RouteReason: decision.Reason, RouteSummary: decision.Summary, DetailTitle: detailTitle,
 				ExitIP: probe.ExitIP, DetectedCountry: probe.DetectedCountry,
 				CountryMismatch: probe.CountryMismatch, TimeText: timeText, Error: probe.Error,
@@ -295,7 +313,17 @@ func (s *Server) saveCustomDisplayAction(w http.ResponseWriter, r *http.Request,
 
 func buildProxyNodeDetailTitle(nodeName string, decision ProxyRouteDecision, selected ProxyProbeResult, rec StructuredProxy, byEndpoint map[string]ProxyProbeResult, timeText string) string {
 	lines := make([]string, 0, 2+len(rec.AlternateEndpoints))
-	if selected.OK {
+	if decision.JumpNodeID != "" {
+		line := fmt.Sprintf("节点 %s · %s", nodeName, decision.Summary)
+		if selected.ExitIP != "" {
+			line += " · 出口 " + selected.ExitIP
+		}
+		if timeText != "" {
+			line += " · " + timeText
+		}
+		lines = append(lines, line)
+	}
+	if decision.JumpNodeID == "" && selected.OK {
 		line := fmt.Sprintf("节点 %s · %s · 端到端 %d ms · 纯建连 %d ms", nodeName, decision.Summary, selected.LatencyMs, selected.DialMs)
 		if selected.ExitIP != "" {
 			line += " · 出口 " + selected.ExitIP
@@ -305,7 +333,7 @@ func buildProxyNodeDetailTitle(nodeName string, decision ProxyRouteDecision, sel
 		}
 		lines = append(lines, line)
 	}
-	if !selected.OK {
+	if decision.JumpNodeID == "" && !selected.OK {
 		line := fmt.Sprintf("节点 %s · 测通失败：%s", nodeName, selected.Error)
 		if timeText != "" {
 			line += " · " + timeText
@@ -506,7 +534,7 @@ func (s *Server) testSingleProxyAction(w http.ResponseWriter, r *http.Request, s
 			}
 		}
 		refreshed, _ := s.GetStructuredProxy(proxyID)
-		decision := ResolveProxyRoute(refreshed, nodeID, nil)
+		decision := s.resolveProxyRouteForNode(refreshed, nodeID)
 		tone := "success"
 		if okCount == 0 {
 			tone = "danger"

@@ -218,6 +218,45 @@ func TestProxyJumpEndToEndProbeRoutingGrantSelfHealAndRevocation(t *testing.T) {
 		t.Fatalf("expected auto_jump decision via jump node, got %+v (hasGlobal=%v)", decision, hasGlobal)
 	}
 
+	// Verify /nodes, /proxies, /browsers/<id>, and POST /nodes/jump-probes UI rendering.
+	adminClient, csrf := test.login(t)
+	nodesResp, err := adminClient.Get(panel.URL + "/nodes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodesBody, _ := io.ReadAll(nodesResp.Body)
+	nodesResp.Body.Close()
+	if nodesResp.StatusCode != http.StatusOK || !strings.Contains(string(nodesBody), "跳板就绪") || !strings.Contains(string(nodesBody), `name="allow_proxy_jump"`) {
+		t.Fatalf("/nodes did not render jump badge and checkbox: status=%d", nodesResp.StatusCode)
+	}
+	proxiesResp, err := adminClient.Get(panel.URL + "/proxies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxiesBody, _ := io.ReadAll(proxiesResp.Body)
+	proxiesResp.Body.Close()
+	if proxiesResp.StatusCode != http.StatusOK || !strings.Contains(string(proxiesBody), "Slow Bero · 跳板 Fast Hostdzire") {
+		t.Fatalf("/proxies did not render auto_jump badge: status=%d", proxiesResp.StatusCode)
+	}
+	browserPageResp, err := adminClient.Get(panel.URL + "/browsers/browser-jump-e2e")
+	if err != nil {
+		t.Fatal(err)
+	}
+	browserPageBody, _ := io.ReadAll(browserPageResp.Body)
+	browserPageResp.Body.Close()
+	if browserPageResp.StatusCode != http.StatusOK || !strings.Contains(string(browserPageBody), "跳板 Fast Hostdzire") {
+		t.Fatalf("/browsers/<id> did not render auto_jump summary: status=%d", browserPageResp.StatusCode)
+	}
+	adminClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	jumpProbePost, err := adminClient.PostForm(panel.URL+"/nodes/jump-probes", url.Values{"csrf": {csrf}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jumpProbePost.Body.Close()
+	if jumpProbePost.StatusCode != http.StatusSeeOther || jumpProbePost.Header.Get("Location") != "/nodes" {
+		t.Fatalf("POST /nodes/jump-probes = %d %q", jumpProbePost.StatusCode, jumpProbePost.Header.Get("Location"))
+	}
+
 	// Starting the browser provisions a real jump grant on jumpNode and uses it via RuntimeProxyOverride
 	// without mutating slowStore's persisted upstream proxy config.
 	if _, err := service.StartManagedBrowser("browser-jump-e2e", ""); err != nil {

@@ -157,6 +157,8 @@ type NodeSummaryRow struct {
 	ContactDetails            string
 	DirectOrigin              string
 	PreferDirect              bool
+	AllowProxyJump            bool
+	ProxyJumpReady            bool
 	DirectMode                string
 	DNSLabel                  string
 	DefaultDNSLabel           string

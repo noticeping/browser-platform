@@ -467,11 +467,14 @@ func (s *Server) centerJumpConfig(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid jump config request", http.StatusBadRequest)
 		return
 	}
+	changed := req.AllowProxyJump != s.jump.Enabled()
 	if err := s.applyProxyJumpEnabled(req.AllowProxyJump); err != nil {
 		http.Error(w, "failed to persist jump config", http.StatusInternalServerError)
 		return
 	}
-	s.notifyCenterSync()
+	if changed {
+		s.notifyCenterSync()
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
