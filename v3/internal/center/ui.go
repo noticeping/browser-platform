@@ -674,6 +674,7 @@ type CenterSettingsView struct {
 	SystemUpgrade             selfupdate.UpgradeStatus
 	LatestRelease             selfupdate.ReleaseInfo
 	LatestReleaseNotes        []ReleaseNoteLine
+	LatestReleaseSizeRows     []ReleaseNoteLine
 	AllReleasesURL            string
 	CenterUpdateAvailable     bool
 	CenterManualUpgradeCmd    string

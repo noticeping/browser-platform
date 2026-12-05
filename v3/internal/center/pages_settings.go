@@ -180,12 +180,14 @@ func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, sessionI
 	if repo := strings.TrimSpace(latestRelease.Repo); repo != "" {
 		allReleasesURL = "https://github.com/" + repo + "/releases"
 	}
+	releaseNotes, releaseSizeRows := parseReleaseNoteLines(latestRelease.Notes)
 	view := CenterSettingsView{
 		CSRF:                      csrf,
 		SystemCaps:                systemCaps,
 		SystemUpgrade:             s.CenterUpgradeStatus(),
 		LatestRelease:             latestRelease,
-		LatestReleaseNotes:        parseReleaseNoteLines(latestRelease.Notes),
+		LatestReleaseNotes:        releaseNotes,
+		LatestReleaseSizeRows:     releaseSizeRows,
 		AllReleasesURL:            allReleasesURL,
 		CenterUpdateAvailable:     buildinfo.IsOutdated(systemCaps.Version, latestRelease.Tag),
 		CenterManualUpgradeCmd:    buildManualUpgradeCommand("center", systemCaps.DeployMode, systemCaps.BinDir, systemCaps.GOOS, systemCaps.GOARCH, latestRelease.Tag),
@@ -581,17 +583,24 @@ func isMarkdownTableSeparator(cells []string) bool {
 	return true
 }
 
-func parseReleaseNoteLines(raw string) []ReleaseNoteLine {
+func isDetailsWrapperLine(line string) bool {
+	lower := strings.ToLower(strings.TrimSpace(line))
+	return lower == "<details>" || lower == "</details>" ||
+		(strings.HasPrefix(lower, "<summary>") && strings.HasSuffix(lower, "</summary>"))
+}
+
+func parseReleaseNoteLines(raw string) ([]ReleaseNoteLine, []ReleaseNoteLine) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return nil
+		return nil, nil
 	}
 	lines := strings.Split(trimmed, "\n")
-	out := make([]ReleaseNoteLine, 0, len(lines))
+	notes := make([]ReleaseNoteLine, 0, len(lines))
+	sizeRows := make([]ReleaseNoteLine, 0, 8)
 	inTable := false
 	for _, line := range lines {
 		s := strings.TrimSpace(line)
-		if s == "" {
+		if s == "" || isDetailsWrapperLine(s) {
 			inTable = false
 			continue
 		}
@@ -609,23 +618,27 @@ func parseReleaseNoteLines(raw string) []ReleaseNoteLine {
 				kind = "table_head"
 				inTable = true
 			}
-			out = append(out, ReleaseNoteLine{Kind: kind, Cells: cells})
+			sizeRows = append(sizeRows, ReleaseNoteLine{Kind: kind, Cells: cells})
 			continue
 		}
 		inTable = false
 		if strings.HasPrefix(s, ">") {
-			out = append(out, ReleaseNoteLine{Kind: "callout", Text: cleanReleaseInline(strings.TrimPrefix(s, ">"))})
+			notes = append(notes, ReleaseNoteLine{Kind: "callout", Text: cleanReleaseInline(strings.TrimPrefix(s, ">"))})
 			continue
 		}
 		if strings.HasPrefix(s, "#") {
-			out = append(out, ReleaseNoteLine{Kind: "heading", Text: cleanReleaseInline(strings.TrimLeft(s, "#"))})
+			heading := cleanReleaseInline(strings.TrimLeft(s, "#"))
+			if strings.Contains(heading, "体积速览") {
+				continue
+			}
+			notes = append(notes, ReleaseNoteLine{Kind: "heading", Text: heading})
 			continue
 		}
 		if strings.HasPrefix(s, "- ") || strings.HasPrefix(s, "* ") {
-			out = append(out, ReleaseNoteLine{Kind: "bullet", Text: cleanReleaseInline(s[2:])})
+			notes = append(notes, ReleaseNoteLine{Kind: "bullet", Text: cleanReleaseInline(s[2:])})
 			continue
 		}
-		out = append(out, ReleaseNoteLine{Kind: "text", Text: cleanReleaseInline(s)})
+		notes = append(notes, ReleaseNoteLine{Kind: "text", Text: cleanReleaseInline(s)})
 	}
-	return out
+	return notes, sizeRows
 }

@@ -399,7 +399,7 @@ func TestSystemSettingsRendersTargetReleaseNotesOpenOrCollapsed(t *testing.T) {
 	t.Cleanup(func() { buildinfo.Version = original })
 
 	test := newCenterTest(t)
-	releaseBody := "> **升级建议**：仅需升级 `bp-center`。\n\n### 新功能\n- feat(proxy): multi-node probe\n\n| 组件 | amd64 | arm64 |\n| :--- | :---: | :---: |\n| bp-node | `9.3 MiB` | `8.5 MiB` |"
+	releaseBody := "> **升级建议**：仅需升级 `bp-center`。\n\n### 新功能\n- feat(proxy): multi-node probe\n\n<details>\n<summary>本版程序包与镜像体积速览（压缩下载）</summary>\n\n| 组件 | amd64 | arm64 |\n| :--- | :---: | :---: |\n| bp-node | `9.3 MiB` | `8.5 MiB` |\n\n</details>"
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/repos/owner/repo/releases/latest" {
 			http.NotFound(w, r)
@@ -441,6 +441,8 @@ func TestSystemSettingsRendersTargetReleaseNotesOpenOrCollapsed(t *testing.T) {
 	outdatedHTML := getSettingsHTML()
 	for _, token := range []string{
 		`<details class="sys-notes-card" open>`,
+		`<details class="sys-notes-sizes">`,
+		"本版程序包与镜像体积速览（压缩下载）",
 		"目标版本 v3.9.5 更新说明",
 		"升级建议：仅需升级 bp-center。",
 		"feat(proxy): multi-node probe",
@@ -451,6 +453,9 @@ func TestSystemSettingsRendersTargetReleaseNotesOpenOrCollapsed(t *testing.T) {
 		if !strings.Contains(outdatedHTML, token) {
 			t.Fatalf("outdated /settings?tab=system missing %q", token)
 		}
+	}
+	if strings.Contains(outdatedHTML, "&lt;details&gt;") || strings.Contains(outdatedHTML, "&lt;summary&gt;") {
+		t.Fatalf("raw details/summary HTML leaked into release notes body")
 	}
 
 	buildinfo.Version = "v3.9.5"

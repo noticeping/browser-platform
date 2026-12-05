@@ -302,7 +302,9 @@ def build_release_notes(archives: dict[str, int], images: dict[str, dict[str, in
             lines.append("")
 
     lines.extend([
-        "### 本版程序包与镜像体积速览（压缩下载）",
+        "<details>",
+        "<summary>本版程序包与镜像体积速览（压缩下载）</summary>",
+        "",
         "| 组件 / 形态 | `amd64` | `arm64` |",
         "| :--- | :---: | :---: |",
         f"| 管理中心 `bp-center`（Linux 原生 / 镜像） | `{fmt_mib(arc('bp-center-linux-amd64.tar.gz'))}` / `{fmt_mib(img('bp-center', 'amd64'))}` | `{fmt_mib(arc('bp-center-linux-arm64.tar.gz'))}` / `{fmt_mib(img('bp-center', 'arm64'))}` |",
@@ -310,6 +312,8 @@ def build_release_notes(archives: dict[str, int], images: dict[str, dict[str, in
         f"| 节点 macOS / Windows 原生桌面 | `{fmt_mib(arc('bp-node-darwin-amd64.tar.gz'))}` / `{fmt_mib(arc('bp-node-windows-amd64.tar.gz'))}` | `{fmt_mib(arc('bp-node-darwin-arm64.tar.gz'))}` / — |",
         f"| 节点 AIO 单容器（`xvnc` / `selkies`） | `{fmt_mib(img('bp-node-aio:xvnc', 'amd64'))}` / `{fmt_mib(img('bp-node-aio:selkies', 'amd64'))}` | `{fmt_mib(img('bp-node-aio:xvnc', 'arm64'))}` / `{fmt_mib(img('bp-node-aio:selkies', 'arm64'))}` |",
         f"| 节点 Docker DooD 三镜像合计（`xvnc` / `selkies`） | `{fmt_mib(dood_xvnc_amd64)}` / `{fmt_mib(dood_selkies_amd64)}` | `{fmt_mib(img('bp-node', 'arm64') + img('bp-relay', 'arm64') + img('bp-worker:xvnc', 'arm64'))}` / `{fmt_mib(img('bp-node', 'arm64') + img('bp-relay', 'arm64') + img('bp-worker:selkies', 'arm64'))}` |",
+        "",
+        "</details>",
         "",
     ])
     if prev_tag:

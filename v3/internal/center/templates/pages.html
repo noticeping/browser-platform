@@ -4956,7 +4956,7 @@
         </div>
       </div>
 
-      {{if .LatestReleaseNotes}}
+      {{if or .LatestReleaseNotes .LatestReleaseSizeRows}}
       <details class="sys-notes-card"{{if .CenterUpdateAvailable}} open{{end}}>
         <summary class="sys-notes-summary">
           <span>{{if .CenterUpdateAvailable}}目标版本 {{.LatestRelease.Tag}} 更新说明{{else}}查看 {{.LatestRelease.Tag}} 版本更新说明{{end}}</span>
@@ -4967,9 +4967,18 @@
             {{if eq .Kind "callout"}}<div class="sys-notes-callout">{{.Text}}</div>{{end}}
             {{if eq .Kind "heading"}}<div class="sys-notes-heading">{{.Text}}</div>{{end}}
             {{if eq .Kind "bullet"}}<div class="sys-notes-bullet">{{.Text}}</div>{{end}}
-            {{if eq .Kind "table_head"}}<div class="sys-notes-row is-head">{{range .Cells}}<span>{{.}}</span>{{end}}</div>{{end}}
-            {{if eq .Kind "table_row"}}<div class="sys-notes-row">{{range .Cells}}<span>{{.}}</span>{{end}}</div>{{end}}
             {{if eq .Kind "text"}}<div class="sys-notes-text">{{.Text}}</div>{{end}}
+          {{end}}
+          {{if .LatestReleaseSizeRows}}
+          <details class="sys-notes-sizes">
+            <summary>本版程序包与镜像体积速览（压缩下载）</summary>
+            <div class="sys-notes-sizes-body">
+              {{range .LatestReleaseSizeRows}}
+                {{if eq .Kind "table_head"}}<div class="sys-notes-row is-head">{{range .Cells}}<span>{{.}}</span>{{end}}</div>{{end}}
+                {{if eq .Kind "table_row"}}<div class="sys-notes-row">{{range .Cells}}<span>{{.}}</span>{{end}}</div>{{end}}
+              {{end}}
+            </div>
+          </details>
           {{end}}
           <div class="sys-notes-foot">
             {{if .LatestRelease.ReleaseURL}}<a href="{{.LatestRelease.ReleaseURL}}" target="_blank" rel="noopener noreferrer">查看 {{.LatestRelease.Tag}} 完整发布页 ↗</a>{{else}}<span></span>{{end}}

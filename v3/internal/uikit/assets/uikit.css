@@ -1495,6 +1495,23 @@ body.auth-page {
 .sys-notes-row span:not(:first-child) {
   font-family: var(--font-mono); font-variant-numeric: tabular-nums;
 }
+.sys-notes-sizes {
+  margin-top: 4px; border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle); background: var(--bg-surface-subtle); overflow: hidden;
+}
+.sys-notes-sizes > summary {
+  padding: 7px 10px; cursor: pointer; list-style: none;
+  font-size: 12px; font-weight: 600; color: var(--text-secondary);
+}
+.sys-notes-sizes > summary::-webkit-details-marker { display: none; }
+.sys-notes-sizes > summary::before {
+  content: "▸"; display: inline-block; margin-right: 6px; color: var(--text-muted);
+  transition: transform 0.14s ease;
+}
+.sys-notes-sizes[open] > summary::before { transform: rotate(90deg); }
+.sys-notes-sizes-body {
+  padding: 6px 8px; border-top: 1px solid var(--border-subtle); background: var(--bg-surface);
+}
 .sys-notes-foot {
   display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
   margin-top: 6px; padding-top: 8px; border-top: 1px dashed var(--border-subtle); font-size: 12px;
