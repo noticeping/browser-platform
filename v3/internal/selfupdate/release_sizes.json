@@ -1,47 +1,47 @@
 {
-  "version": "v3.1.7",
+  "version": "v3.1.8",
   "archives": {
-    "bp-center-linux-amd64.tar.gz": 7038994,
-    "bp-center-linux-arm64.tar.gz": 6416144,
-    "bp-center-darwin-arm64.tar.gz": 6546595,
-    "bp-center-darwin-amd64.tar.gz": 7026670,
-    "bp-center-windows-amd64.tar.gz": 7081320,
-    "bp-node-linux-amd64.tar.gz": 9803177,
-    "bp-node-linux-arm64.tar.gz": 8902365,
-    "bp-node-darwin-arm64.tar.gz": 5764456,
-    "bp-node-darwin-amd64.tar.gz": 6191719,
-    "bp-node-windows-amd64.tar.gz": 6249075,
-    "bp-docker-bins-linux-amd64.tar.gz": 7124925,
-    "bp-docker-bins-linux-arm64.tar.gz": 6467937
+    "bp-center-linux-amd64.tar.gz": 7042124,
+    "bp-center-linux-arm64.tar.gz": 6417100,
+    "bp-center-darwin-arm64.tar.gz": 6545536,
+    "bp-center-darwin-amd64.tar.gz": 7028198,
+    "bp-center-windows-amd64.tar.gz": 7081920,
+    "bp-node-linux-amd64.tar.gz": 9804302,
+    "bp-node-linux-arm64.tar.gz": 8904779,
+    "bp-node-darwin-arm64.tar.gz": 5767837,
+    "bp-node-darwin-amd64.tar.gz": 6195033,
+    "bp-node-windows-amd64.tar.gz": 6253172,
+    "bp-docker-bins-linux-amd64.tar.gz": 7124931,
+    "bp-docker-bins-linux-arm64.tar.gz": 6467936
   },
   "images": {
     "bp-center": {
-      "amd64": 7896156,
-      "arm64": 7326830
+      "amd64": 7897215,
+      "arm64": 7328037
     },
     "bp-node": {
-      "amd64": 37933555,
-      "arm64": 37158669
+      "amd64": 37934964,
+      "arm64": 37159728
     },
     "bp-relay": {
-      "amd64": 34260577,
-      "arm64": 33742929
+      "amd64": 34260578,
+      "arm64": 33742933
     },
     "bp-worker:xvnc": {
-      "amd64": 347667056,
-      "arm64": 338561259
+      "amd64": 347667664,
+      "arm64": 338561458
     },
     "bp-worker:selkies": {
-      "amd64": 382804407,
-      "arm64": 364680128
+      "amd64": 382803287,
+      "arm64": 364680043
     },
     "bp-node-aio:xvnc": {
-      "amd64": 349423024,
-      "arm64": 340170108
+      "amd64": 349424640,
+      "arm64": 340171073
     },
     "bp-node-aio:selkies": {
-      "amd64": 384559696,
-      "arm64": 366287172
+      "amd64": 384561334,
+      "arm64": 366288580
     }
   }
 }
