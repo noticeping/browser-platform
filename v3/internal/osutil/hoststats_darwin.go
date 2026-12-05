@@ -3,6 +3,9 @@
 package osutil
 
 import (
+	"bytes"
+	"os"
+	"os/exec"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -19,21 +22,27 @@ func HostStats(dir string) HostTelemetry {
 	if err != nil {
 		return stats
 	}
-	pageSize, err := unix.SysctlUint32("vm.pagesize")
-	if err != nil || pageSize == 0 {
+	stats.MemTotalMiB = totalBytes / bytesPerMiB
+	if out, vmErr := exec.Command("/usr/bin/vm_stat").Output(); vmErr == nil {
+		if usedMiB, ok := parseDarwinVMStat(bytes.NewReader(out), totalBytes); ok {
+			stats.MemUsedMiB = usedMiB
+			return stats
+		}
+	}
+	pageSize := uint64(os.Getpagesize())
+	if pageSize == 0 {
 		return stats
 	}
 	freePages, err := unix.SysctlUint32("vm.page_free_count")
 	if err != nil {
 		return stats
 	}
-	speculativePages, err := unix.SysctlUint32("vm.page_speculative_count")
-	if err != nil {
-		speculativePages = 0
-	}
-	totalPages := totalBytes / uint64(pageSize)
-	usedPages := totalPages - min(totalPages, uint64(freePages)+uint64(speculativePages))
-	stats.MemTotalMiB = totalBytes / bytesPerMiB
-	stats.MemUsedMiB = usedPages * uint64(pageSize) / bytesPerMiB
+	inactivePages, _ := unix.SysctlUint32("vm.page_inactive_count")
+	speculativePages, _ := unix.SysctlUint32("vm.page_speculative_count")
+	purgeablePages, _ := unix.SysctlUint32("vm.page_purgeable_count")
+	totalPages := totalBytes / pageSize
+	availPages := uint64(freePages) + uint64(inactivePages) + uint64(speculativePages) + uint64(purgeablePages)
+	usedPages := totalPages - min(totalPages, availPages)
+	stats.MemUsedMiB = min(stats.MemTotalMiB, usedPages*pageSize/bytesPerMiB)
 	return stats
 }
