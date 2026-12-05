@@ -582,8 +582,11 @@ func TestProxiesPageRendersSortedNodeMatrixAndAllOnlineAction(t *testing.T) {
 	if strings.Contains(html, "GhostNode") {
 		t.Fatal("deleted node probe leaked into /proxies HTML")
 	}
-	if !strings.Contains(html, "纯建连 12 ms") || !strings.Contains(html, `value="__all_online__"`) {
-		t.Fatal("missing DialMs tooltip or all-online option in /proxies HTML")
+	if !strings.Contains(html, "纯建连 12 ms") ||
+		!strings.Contains(html, `data-modal-open-tab="routing"`) ||
+		!strings.Contains(html, `data-proxy-route-probe="/presets/proxies/proxy-ui/test"`) ||
+		strings.Contains(html, `id="test-proxy-proxy-ui"`) {
+		t.Fatal("missing DialMs tooltip or merged routing probe controls in /proxies HTML")
 	}
 
 	actionResp := postForm(t, client, panel.URL+"/presets/proxies/proxy-ui/test", url.Values{
@@ -599,8 +602,8 @@ func TestProxiesPageRendersSortedNodeMatrixAndAllOnlineAction(t *testing.T) {
 	}
 	afterBytes, _ := io.ReadAll(afterResp.Body)
 	afterResp.Body.Close()
-	if !strings.Contains(string(afterBytes), "全在线节点测通完成：共 1 台，成功 1 台") {
-		t.Fatalf("missing all-online flash summary in /proxies HTML")
+	if !strings.Contains(string(afterBytes), "多节点测通完成：共 1 台，成功 1 台") {
+		t.Fatalf("missing multi-node probe flash summary in /proxies HTML")
 	}
 }
 

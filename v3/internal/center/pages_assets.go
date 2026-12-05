@@ -547,17 +547,68 @@ func (s *Server) saveGlobalProxy(w http.ResponseWriter, r *http.Request, session
 	http.Redirect(w, r, "/proxies", http.StatusSeeOther)
 }
 
+func parseSelectedNodeIDs(values []string) ([]string, bool) {
+	allOnline := false
+	ids := make([]string, 0, len(values))
+	for _, raw := range values {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if id == AllOnlineNodesID {
+			allOnline = true
+			continue
+		}
+		ids = append(ids, id)
+	}
+	return ids, allOnline
+}
+
 func (s *Server) testSingleProxyAction(w http.ResponseWriter, r *http.Request, sessionID, proxyID string) {
-	nodeID := strings.TrimSpace(r.FormValue("node_id"))
-	if nodeID == "" {
+	nodeIDs, allOnline := parseSelectedNodeIDs(r.Form["node_id"])
+	if wantsJSONResponse(r) {
+		if len(nodeIDs) == 0 && !allOnline {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请至少勾选一台在线节点"})
+			return
+		}
+		var draftOverrides map[string]string
+		hasDraft := r.FormValue("use_draft") == "1"
+		if hasDraft {
+			var parseErr error
+			draftOverrides, parseErr = parseNodeJumpOverridesForm(r)
+			if parseErr != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": parseErr.Error()})
+				return
+			}
+		}
+		targetNodes := nodeIDs
+		if allOnline {
+			targetNodes = nil
+		}
+		rows, err := s.ProbeProxyRoutingComparison(r.Context(), proxyID, targetNodes, strings.TrimSpace(r.FormValue("route_mode")), draftOverrides, hasDraft)
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, struct {
+			Results   []ProxyRouteProbeComparison `json:"results"`
+			CheckedAt string                      `json:"checked_at"`
+		}{Results: rows, CheckedAt: s.now().UTC().Format("15:04:05 UTC")})
+		return
+	}
+	if len(nodeIDs) == 0 && !allOnline {
 		s.setFlash(sessionID, "请选择执行连通性测通的在线节点", "danger")
 		http.Redirect(w, r, "/proxies", http.StatusSeeOther)
 		return
 	}
-	if nodeID == AllOnlineNodesID {
-		results, err := s.TestProxyAcrossOnlineNodes(r.Context(), proxyID)
+	if allOnline || len(nodeIDs) > 1 {
+		targetNodes := nodeIDs
+		if allOnline {
+			targetNodes = nil
+		}
+		results, err := s.TestProxyAcrossNodes(r.Context(), proxyID, targetNodes)
 		if err != nil {
-			s.setFlash(sessionID, "全在线节点测通失败："+err.Error(), "danger")
+			s.setFlash(sessionID, "多节点测通失败："+err.Error(), "danger")
 			http.Redirect(w, r, "/proxies", http.StatusSeeOther)
 			return
 		}
@@ -582,9 +633,9 @@ func (s *Server) testSingleProxyAction(w http.ResponseWriter, r *http.Request, s
 				fastest = item
 			}
 		}
-		summary := fmt.Sprintf("全在线节点测通完成：共 %d 台，成功 %d 台，失败 %d 台", len(results), okCount, failCount)
+		summary := fmt.Sprintf("多节点测通完成：共 %d 台，成功 %d 台，失败 %d 台", len(results), okCount, failCount)
 		if len(nodeSeen) > 0 && len(results) > len(nodeSeen) {
-			summary = fmt.Sprintf("全在线节点测通完成：共 %d 台 %d 条入口，成功 %d，失败 %d", len(nodeSeen), len(results), okCount, failCount)
+			summary = fmt.Sprintf("多节点测通完成：共 %d 台 %d 条入口，成功 %d，失败 %d", len(nodeSeen), len(results), okCount, failCount)
 		}
 		if fastest != nil {
 			label := fastest.NodeName
@@ -604,6 +655,7 @@ func (s *Server) testSingleProxyAction(w http.ResponseWriter, r *http.Request, s
 		http.Redirect(w, r, "/proxies", http.StatusSeeOther)
 		return
 	}
+	nodeID := nodeIDs[0]
 	if proxy, err := s.GetStructuredProxy(proxyID); err == nil && len(proxy.AlternateEndpoints) > 0 {
 		results, probeErr := s.TestProxyAllEndpointsViaNode(r.Context(), proxyID, nodeID)
 		if probeErr != nil {
@@ -662,9 +714,17 @@ func (s *Server) testSingleProxyAction(w http.ResponseWriter, r *http.Request, s
 }
 
 func (s *Server) batchTestProxiesAction(w http.ResponseWriter, r *http.Request, sessionID string) {
-	nodeID := strings.TrimSpace(r.FormValue("node_id"))
-	if nodeID == "" {
-		s.setFlash(sessionID, "请先选择用于巡检测通的节点", "danger")
+	nodeIDs, allOnline := parseSelectedNodeIDs(r.Form["node_id"])
+	if allOnline {
+		online, err := s.resolveOnlineProbeNodes(nil)
+		if err == nil {
+			for _, node := range online {
+				nodeIDs = append(nodeIDs, node.ID)
+			}
+		}
+	}
+	if len(nodeIDs) == 0 {
+		s.setFlash(sessionID, "请至少勾选一台在线节点执行巡检", "danger")
 		http.Redirect(w, r, "/proxies", http.StatusSeeOther)
 		return
 	}
@@ -672,7 +732,7 @@ func (s *Server) batchTestProxiesAction(w http.ResponseWriter, r *http.Request, 
 	if r.FormValue("scope") != "all" {
 		ids = r.Form["proxy_ids"]
 	}
-	results, err := s.BatchTestProxiesViaNode(r.Context(), nodeID, ids)
+	results, err := s.BatchTestProxiesAcrossNodes(r.Context(), nodeIDs, ids)
 	if err != nil {
 		s.setFlash(sessionID, "批量巡检失败："+err.Error(), "danger")
 		http.Redirect(w, r, "/proxies", http.StatusSeeOther)

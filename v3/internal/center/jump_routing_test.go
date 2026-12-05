@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
@@ -544,5 +545,158 @@ func TestPinnedNodeJumpOverridesAndFormSubmission(t *testing.T) {
 		NodeJumpOverrides: map[string]string{slowEnroll.NodeID: slowEnroll.NodeID},
 	}); err == nil {
 		t.Fatal("expected self-loop jump override to fail validation")
+	}
+}
+
+func TestUnifiedMultiNodeProxyProbeAndDraftJumpComparison(t *testing.T) {
+	// Offline loopback HTTP CONNECT proxy that answers probeExitIP cleanly with a deterministic IP.
+	upstreamListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upstreamListener.Close()
+	go func() {
+		for {
+			conn, acceptErr := upstreamListener.Accept()
+			if acceptErr != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				reader := bufio.NewReader(c)
+				reqLine, readErr := reader.ReadString('\n')
+				if readErr != nil || !strings.HasPrefix(reqLine, "CONNECT ") {
+					return
+				}
+				for {
+					line, hErr := reader.ReadString('\n')
+					if hErr != nil || line == "\r\n" || line == "\n" {
+						break
+					}
+				}
+				_, _ = io.WriteString(c, "HTTP/1.1 200 Connection established\r\n\r\n")
+			}(conn)
+		}
+	}()
+	upHost, upPortText, _ := net.SplitHostPort(upstreamListener.Addr().String())
+	upPort, _ := strconv.Atoi(upPortText)
+
+	test := newCenterTest(t)
+	service := test.server
+	panel := test.http
+	slowEnroll := test.enroll(t, "node-slow-u", "")
+	jumpEnroll := test.enroll(t, "node-jump-u", "")
+	if err := service.RenameNode(slowEnroll.NodeID, "Slow Bero"); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.RenameNode(jumpEnroll.NodeID, "Fast Jump"); err != nil {
+		t.Fatal(err)
+	}
+	mtlsServer, _ := startNodeMTLSServer(t, service, []enrollResponse{slowEnroll, jumpEnroll})
+	_, _, _, _ = startCenterTunnelNode(t, panel.URL, mtlsServer.URL, slowEnroll, false)
+	jumpNode, _, _, _ := startCenterTunnelNode(t, panel.URL, mtlsServer.URL, jumpEnroll, false)
+	if !waitForNodeTunnels(t, service, slowEnroll.NodeID, jumpEnroll.NodeID) {
+		t.Fatal("nodes did not connect over mTLS")
+	}
+
+	jumpTLS := httptest.NewUnstartedServer(jumpNode)
+	jumpTLS.EnableHTTP2 = true
+	jumpTLS.StartTLS()
+	t.Cleanup(jumpTLS.Close)
+	service.cfg.JumpCAPEM = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: jumpTLS.Certificate().Raw}))
+	if err := service.SaveNodeDirectSettings(jumpEnroll.NodeID, NodeDirectSettings{
+		DirectMode: DirectModeManual, DirectOrigin: jumpTLS.URL, PreferDirect: true, AllowProxyJump: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	proxyID, err := service.SaveStructuredProxy(StructuredProxyInput{
+		Name: "Unified Probe Proxy", Protocol: "http", Auth: "none",
+		Host: upHost, Port: upPort, ExitIPMode: "fixed", State: "active", RouteMode: ProxyRouteAuto,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Multi-node batch probe across both online nodes succeeds and populates both NodeProbes.
+	batchResults, err := service.BatchTestProxiesAcrossNodes(context.Background(), []string{slowEnroll.NodeID, jumpEnroll.NodeID}, []string{proxyID})
+	if err != nil || len(batchResults) != 2 || !batchResults[0].OK || !batchResults[1].OK {
+		t.Fatalf("multi-node batch probe = %+v, err=%v", batchResults, err)
+	}
+	// Work-item guardrail rejects > MaxBatchProxyProbeTasks (25 tasks = 13 proxies x 2 nodes).
+	tooManyProxies := make([]string, 13)
+	for i := range tooManyProxies {
+		tooManyProxies[i] = fmt.Sprintf("px-%d", i)
+	}
+	if _, err := service.BatchTestProxiesAcrossNodes(context.Background(), []string{slowEnroll.NodeID, jumpEnroll.NodeID}, tooManyProxies); err == nil {
+		t.Fatal("expected batch probe to enforce MaxBatchProxyProbeTasks")
+	}
+
+	// 2. Inline JSON draft probe in 「路由与跳板」 tests real end-to-end jump tunnel without mutating saved proxy.
+	adminClient, csrf := test.login(t)
+	form := url.Values{
+		"csrf":           {csrf},
+		"use_draft":      {"1"},
+		"route_mode":     {"auto"},
+		"node_id":        {slowEnroll.NodeID, jumpEnroll.NodeID},
+		"jump_from_node": {slowEnroll.NodeID},
+		"jump_to_node":   {jumpEnroll.NodeID},
+	}
+	req, err := http.NewRequest(http.MethodPost, panel.URL+"/presets/proxies/"+proxyID+"/test", strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("X-Requested-With", "fetch")
+	resp, err := adminClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("inline JSON probe = %d %s", resp.StatusCode, string(body))
+	}
+	var payload struct {
+		Results   []ProxyRouteProbeComparison `json:"results"`
+		CheckedAt string                      `json:"checked_at"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil || len(payload.Results) != 2 {
+		t.Fatalf("unexpected inline JSON probe payload: %s (%v)", string(body), err)
+	}
+	var slowRow ProxyRouteProbeComparison
+	for _, row := range payload.Results {
+		if row.NodeID == slowEnroll.NodeID {
+			slowRow = row
+		}
+	}
+	if !slowRow.DirectOK || slowRow.RouteReason != "pinned_jump" || !slowRow.JumpProbed || !slowRow.JumpOK ||
+		slowRow.JumpNodeName != "Fast Jump" || slowRow.JumpError != "" {
+		t.Fatalf("unexpected slow node jump comparison: %+v", slowRow)
+	}
+	// Verify ephemeral probe grant did not pollute activeJumpGrants or saved NodeJumpOverrides.
+	service.jumpMu.Lock()
+	activeCount := len(service.activeJumpGrants)
+	service.jumpMu.Unlock()
+	if activeCount != 0 {
+		t.Fatalf("ephemeral probe leaked %d activeJumpGrants", activeCount)
+	}
+	storedProxy, err := service.GetStructuredProxy(proxyID)
+	if err != nil || len(storedProxy.NodeJumpOverrides) != 0 {
+		t.Fatalf("draft probe mutated persisted NodeJumpOverrides: %+v %v", storedProxy.NodeJumpOverrides, err)
+	}
+
+	// 3. Verify merged /proxies UI: multi-node checkboxes, inline route probe button, and zero duplicate test-proxy dialog.
+	pageResp, err := adminClient.Get(panel.URL + "/proxies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pageBody, _ := io.ReadAll(pageResp.Body)
+	pageResp.Body.Close()
+	html := string(pageBody)
+	if pageResp.StatusCode != http.StatusOK || !strings.Contains(html, "data-proxy-route-probe") ||
+		!strings.Contains(html, `data-modal-open-tab="routing"`) || strings.Contains(html, `id="test-proxy-`) {
+		t.Fatalf("/proxies did not render unified probe UI cleanly: status=%d", pageResp.StatusCode)
 	}
 }

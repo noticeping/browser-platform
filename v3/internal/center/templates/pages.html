@@ -2656,12 +2656,12 @@
   {{if and .Proxies .OnlineNodes}}
   <form id="proxy-batch-form" class="batch-bar" method="post" action="/proxies/verify-batch">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600">
-      <span>巡检在线节点</span>
-      <select class="filter-select" name="node_id" required>
-        {{range .OnlineNodes}}<option value="{{.ID}}">{{.Name}} (实时在线)</option>{{end}}
-      </select>
-    </label>
+    <div class="node-check-group" role="group" aria-label="选择巡检在线节点">
+      <span class="node-check-label">巡检节点</span>
+      {{range .OnlineNodes}}
+      <label class="node-check-pill"><input type="checkbox" name="node_id" value="{{.ID}}" checked><span>{{.Name}}</span></label>
+      {{end}}
+    </div>
     <span class="batch-count tabular" data-batch-count></span>
     <button type="submit" name="scope" value="selected" class="btn-quiet btn-sm" data-batch-selected-btn disabled>{{icon "refresh"}}巡检已选</button>
     <button type="submit" name="scope" value="all" class="btn-primary btn-sm">{{icon "refresh"}}巡检全部启用代理</button>
@@ -2731,9 +2731,9 @@
           </td>
           <td>
             <div class="row-actions">
-              <button type="button" class="btn-quiet btn-sm" data-modal-open="edit-proxy-{{.ID}}">{{icon "edit"}}编辑</button>
-              {{if $.Nodes}}
-              <button type="button" class="btn-quiet btn-sm" data-modal-open="test-proxy-{{.ID}}">{{icon "refresh"}}测通</button>
+              <button type="button" class="btn-quiet btn-sm" data-modal-open="edit-proxy-{{.ID}}" data-modal-open-tab="basic">{{icon "edit"}}编辑</button>
+              {{if $.OnlineNodes}}
+              <button type="button" class="btn-quiet btn-sm" data-modal-open="edit-proxy-{{.ID}}" data-modal-open-tab="routing">{{icon "refresh"}}测通</button>
               {{end}}
               <form method="post" action="/presets/proxies/{{.ID}}/toggle" style="margin:0">
                 <input type="hidden" name="csrf" value="{{$.CSRF}}">
@@ -2874,6 +2874,27 @@
 
                     <div class="route-section">
                       <div class="route-section-head">
+                        <strong>多节点测通与跳板延时对比</strong>
+                        <span>按已保存的代理连接与上方当前路由/跳板草稿实测：勾选在线节点后将并发测通直连延迟，并对命中跳板的节点临时真实穿透测通对比端到端延时。</span>
+                      </div>
+                      {{if $.OnlineNodes}}
+                      <div class="node-check-group" role="group" aria-label="选择测通节点">
+                        {{range $.OnlineNodes}}
+                        <label class="node-check-pill"><input type="checkbox" value="{{.ID}}" data-probe-node checked><span>{{.Name}}</span></label>
+                        {{end}}
+                      </div>
+                      <div class="dr-action-bar">
+                        <button type="button" class="btn-quiet btn-sm" data-proxy-route-probe="/presets/proxies/{{.ID}}/test">{{icon "refresh"}}立即测通对比</button>
+                        <span class="field-help" data-proxy-probe-status></span>
+                      </div>
+                      <div class="probe-cmp-list" data-proxy-probe-results hidden></div>
+                      {{else}}
+                      <p class="field-help">当前暂无实时在线节点，请待至少一台节点建立反向 mTLS 通道后再测通。</p>
+                      {{end}}
+                    </div>
+
+                    <div class="route-section">
+                      <div class="route-section-head">
                         <strong>备用接入入口（可选，最多 8 个）</strong>
                         <span>适合同一代理的多地区接入 POP 或外部 HTTP/2 中转入口；启动浏览器时按所在节点自动择优（延迟低 25% 且至少省 40ms 才切换），绝不污染胶囊。</span>
                       </div>
@@ -2927,36 +2948,6 @@
                 </div>
               </form>
             </dialog>
-
-            {{if $.Nodes}}
-            <dialog id="test-proxy-{{.ID}}" aria-labelledby="test-proxy-title-{{.ID}}">
-              <form class="modal-shell stack-form" method="post" action="/presets/proxies/{{.ID}}/test">
-                <input type="hidden" name="csrf" value="{{$.CSRF}}">
-                <div class="modal-header">
-                  <h2 id="test-proxy-title-{{.ID}}">连通性与多节点延迟测通 · {{.Name}}</h2>
-                  <button type="button" class="btn-quiet btn-sm" data-modal-close>关闭</button>
-                </div>
-                <div class="modal-body stack-form">
-                  <p class="field-help">中心将通过反向 <code>mTLS</code> 通道通知在线节点实测纯建连 RTT、代理握手总延迟与出口 IP，并自动核对 GeoIP 国家。</p>
-                  {{if $.OnlineNodes}}
-                  <label>选择执行测通的在线节点
-                    <select name="node_id" required>
-                      <option value="{{$.AllOnlineNodesID}}">全部在线节点（对比延迟 · {{len $.OnlineNodes}} 台）</option>
-                      {{range $.OnlineNodes}}<option value="{{.ID}}">{{.Name}} (实时在线)</option>{{end}}
-                      {{range $.Nodes}}{{if not .TunnelOnline}}<option value="{{.ID}}" disabled>{{.Name}} ({{.FreshnessText}} · 离线)</option>{{end}}{{end}}
-                    </select>
-                  </label>
-                  {{else}}
-                  <p class="notice warning">当前暂无实时在线节点，请先确认至少一台 <code>bp-node</code> 已建立反向 <code>mTLS</code> 连接后再测通。</p>
-                  {{end}}
-                </div>
-                <div class="modal-footer">
-                  <button type="button" class="btn-quiet" data-modal-close>取消</button>
-                  <button type="submit" class="btn-primary"{{if not $.OnlineNodes}} disabled{{end}}>{{icon "refresh"}}立即开始测通</button>
-                </div>
-              </form>
-            </dialog>
-            {{end}}
 
             <dialog id="delete-proxy-{{.ID}}" aria-labelledby="delete-proxy-title-{{.ID}}">
               <form class="modal-shell stack-form" method="post" action="/presets/proxies/{{.ID}}/delete">

@@ -680,3 +680,226 @@ func (s *Server) pushNodeJumpConfig(ctx context.Context, nodeID string, allow bo
 	}
 	return nil
 }
+
+type ProxyRouteProbeComparison struct {
+	NodeID          string `json:"node_id"`
+	NodeName        string `json:"node_name"`
+	DirectOK        bool   `json:"direct_ok"`
+	DirectDialMs    int64  `json:"direct_dial_ms"`
+	DirectLatencyMs int64  `json:"direct_latency_ms"`
+	DirectExitIP    string `json:"direct_exit_ip,omitempty"`
+	DirectCountry   string `json:"direct_country,omitempty"`
+	DirectError     string `json:"direct_error,omitempty"`
+	RouteReason     string `json:"route_reason"`
+	RouteSummary    string `json:"route_summary"`
+	JumpNodeID      string `json:"jump_node_id,omitempty"`
+	JumpNodeName    string `json:"jump_node_name,omitempty"`
+	JumpProbed      bool   `json:"jump_probed,omitempty"`
+	JumpOK          bool   `json:"jump_ok,omitempty"`
+	JumpDialMs      int64  `json:"jump_dial_ms,omitempty"`
+	JumpLatencyMs   int64  `json:"jump_latency_ms,omitempty"`
+	JumpExitIP      string `json:"jump_exit_ip,omitempty"`
+	JumpCountry     string `json:"jump_country,omitempty"`
+	JumpError       string `json:"jump_error,omitempty"`
+	EndToEndDeltaMs int64  `json:"end_to_end_delta_ms,omitempty"`
+}
+
+func (s *Server) testProxyJumpViaNode(ctx context.Context, proxy StructuredProxy, password, fromNodeID string, decision ProxyRouteDecision) (ProxyProbeResult, error) {
+	if decision.JumpNodeID == "" || decision.Host == "" || decision.Port < 1 {
+		return ProxyProbeResult{}, errors.New("jump target is not configured")
+	}
+	jumpUpstream := ResolveProxyRoute(proxy, decision.JumpNodeID, nil)
+	if jumpUpstream.Host == "" || jumpUpstream.Port < 1 {
+		return ProxyProbeResult{}, errors.New("jump upstream endpoint unavailable")
+	}
+	grantToken, err := randomToken(12)
+	if err != nil {
+		return ProxyProbeResult{}, err
+	}
+	secret, err := randomToken(24)
+	if err != nil {
+		return ProxyProbeResult{}, err
+	}
+	ephemeralGrant := centerJumpGrant{
+		OwnerKey:    "probe:" + fromNodeID + ":" + grantToken,
+		JumpNodeID:  decision.JumpNodeID,
+		JumpAddress: net.JoinHostPort(decision.Host, strconv.Itoa(decision.Port)),
+		GrantID:     "jp" + grantToken,
+		Secret:      secret,
+		ExpiresAt:   s.now().Add(time.Minute).Unix(),
+		Upstream: jumpUpstreamPayload{
+			Protocol:           jumpUpstream.Protocol,
+			Host:               jumpUpstream.Host,
+			Port:               jumpUpstream.Port,
+			Username:           proxy.Username,
+			Password:           password,
+			UsernameSuffixMode: proxy.UsernameSuffixMode,
+			CAPEM:              jumpUpstream.CAPEM,
+		},
+	}
+	pushCtx, pushCancel := context.WithTimeout(ctx, 6*time.Second)
+	err = s.pushJumpGrant(pushCtx, ephemeralGrant)
+	pushCancel()
+	if err != nil {
+		return ProxyProbeResult{}, err
+	}
+	defer s.deleteJumpGrantBestEffort(ephemeralGrant)
+
+	encoded, err := json.Marshal(struct {
+		Protocol           string `json:"protocol"`
+		Host               string `json:"host"`
+		Port               int    `json:"port"`
+		Username           string `json:"username"`
+		Password           string `json:"password"`
+		UsernameSuffixMode string `json:"username_suffix_mode"`
+		CAPEM              string `json:"ca_pem"`
+	}{
+		Protocol:           "https",
+		Host:               decision.Host,
+		Port:               decision.Port,
+		Username:           ephemeralGrant.GrantID,
+		Password:           ephemeralGrant.Secret,
+		UsernameSuffixMode: proxy.UsernameSuffixMode,
+		CAPEM:              s.cfg.JumpCAPEM,
+	})
+	if err != nil {
+		return ProxyProbeResult{}, err
+	}
+	probeCtx, probeCancel := context.WithTimeout(ctx, 12*time.Second)
+	defer probeCancel()
+	resp, err := s.nodeTunnelRequest(probeCtx, fromNodeID, http.MethodPost, "/_center/proxies/test", bytes.NewReader(encoded), jsonHeader())
+	if err != nil {
+		return ProxyProbeResult{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ProxyProbeResult{}, nodeTunnelHTTPError("node jump proxy test", resp)
+	}
+	var remote struct {
+		OK        bool   `json:"ok"`
+		DialMs    int64  `json:"dial_ms"`
+		LatencyMs int64  `json:"latency_ms"`
+		ExitIP    string `json:"exit_ip"`
+		Error     string `json:"error"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&remote); err != nil {
+		return ProxyProbeResult{}, err
+	}
+	return ProxyProbeResult{
+		OK:              remote.OK,
+		DialMs:          remote.DialMs,
+		LatencyMs:       remote.LatencyMs,
+		ExitIP:          remote.ExitIP,
+		DetectedCountry: s.Country(remote.ExitIP),
+		NodeID:          fromNodeID,
+		ObservedAt:      s.now().Unix(),
+		Error:           remote.Error,
+	}, nil
+}
+
+func (s *Server) ProbeProxyRoutingComparison(ctx context.Context, proxyID string, nodeIDs []string, draftRouteMode string, draftOverrides map[string]string, hasDraft bool) ([]ProxyRouteProbeComparison, error) {
+	selectedNodes, err := s.resolveOnlineProbeNodes(nodeIDs)
+	if err != nil {
+		return nil, err
+	}
+	var normalizedOverrides map[string]string
+	if hasDraft {
+		normalizedOverrides, err = validateAndNormalizeNodeJumpOverrides(draftOverrides)
+		if err != nil {
+			return nil, err
+		}
+	}
+	// Run fresh direct/alternate probes on selected nodes (and ensure jump RTT matrix is warm).
+	if _, err := s.TestProxyAcrossNodes(ctx, proxyID, nodeIDs); err != nil {
+		return nil, err
+	}
+	proxy, err := s.GetStructuredProxy(proxyID)
+	if err != nil {
+		return nil, err
+	}
+	_, password, err := s.store.GetGlobalProxy(proxyID)
+	if err != nil {
+		return nil, err
+	}
+	if hasDraft {
+		if draftRouteMode != "" {
+			proxy.RouteMode = normalizeProxyRouteMode(draftRouteMode)
+		}
+		proxy.NodeJumpOverrides = normalizedOverrides
+	}
+
+	sort.Slice(selectedNodes, func(i, j int) bool {
+		if selectedNodes[i].Name != selectedNodes[j].Name {
+			return selectedNodes[i].Name < selectedNodes[j].Name
+		}
+		return selectedNodes[i].ID < selectedNodes[j].ID
+	})
+	rows := make([]ProxyRouteProbeComparison, len(selectedNodes))
+	decisions := make([]ProxyRouteDecision, len(selectedNodes))
+	for index, node := range selectedNodes {
+		decision := s.resolveProxyRouteForNode(proxy, node.ID)
+		decisions[index] = decision
+		byEndpoint := nodeEndpointProbeMap(proxy, node.ID)
+		directProbe := byEndpoint[DefaultProxyEndpointID]
+		row := ProxyRouteProbeComparison{
+			NodeID:          node.ID,
+			NodeName:        node.Name,
+			DirectOK:        directProbe.OK,
+			DirectDialMs:    directProbe.DialMs,
+			DirectLatencyMs: directProbe.LatencyMs,
+			DirectExitIP:    directProbe.ExitIP,
+			DirectCountry:   directProbe.DetectedCountry,
+			DirectError:     directProbe.Error,
+			RouteReason:     decision.Reason,
+			RouteSummary:    decision.Summary,
+			JumpNodeID:      decision.JumpNodeID,
+		}
+		if decision.JumpNodeID != "" {
+			row.JumpNodeName = strings.TrimSpace(strings.TrimPrefix(decision.SelectedName, "跳板 "))
+			if row.JumpNodeName == "" {
+				row.JumpNodeName = decision.JumpNodeID
+			}
+		}
+		rows[index] = row
+	}
+
+	// Execute real end-to-end jump probes concurrently for any node whose active/draft route uses a jump node.
+	jumpCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for index, node := range selectedNodes {
+		if decisions[index].JumpNodeID == "" {
+			continue
+		}
+		wg.Add(1)
+		go func(index int, nodeID string, decision ProxyRouteDecision) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-jumpCtx.Done():
+				rows[index].JumpProbed = true
+				rows[index].JumpError = jumpCtx.Err().Error()
+				return
+			}
+			res, jErr := s.testProxyJumpViaNode(jumpCtx, proxy, password, nodeID, decision)
+			rows[index].JumpProbed = true
+			if jErr != nil {
+				rows[index].JumpError = jErr.Error()
+				return
+			}
+			rows[index].JumpOK = res.OK
+			rows[index].JumpDialMs = res.DialMs
+			rows[index].JumpLatencyMs = res.LatencyMs
+			rows[index].JumpExitIP = res.ExitIP
+			rows[index].JumpCountry = res.DetectedCountry
+			rows[index].JumpError = res.Error
+			if res.OK && rows[index].DirectOK && rows[index].DirectLatencyMs > 0 && res.LatencyMs > 0 {
+				rows[index].EndToEndDeltaMs = rows[index].DirectLatencyMs - res.LatencyMs
+			}
+		}(index, node.ID, decisions[index])
+	}
+	wg.Wait()
+	return rows, nil
+}

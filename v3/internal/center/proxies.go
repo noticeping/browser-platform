@@ -21,7 +21,10 @@ import (
 	"browser-platform/v3/internal/sqlstore"
 )
 
-const AllOnlineNodesID = "__all_online__"
+const (
+	AllOnlineNodesID        = "__all_online__"
+	MaxBatchProxyProbeTasks = 24
+)
 
 type ProxyProbeResult struct {
 	OK              bool   `json:"ok"`
@@ -754,31 +757,25 @@ func (s *Server) TestProxyAllEndpointsViaNode(ctx context.Context, proxyID, node
 }
 
 func (s *Server) TestProxyAcrossOnlineNodes(ctx context.Context, proxyID string) ([]ProxyProbeResult, error) {
+	return s.TestProxyAcrossNodes(ctx, proxyID, nil)
+}
+
+func (s *Server) TestProxyAcrossNodes(ctx context.Context, proxyID string, nodeIDs []string) ([]ProxyProbeResult, error) {
 	proxy, err := s.GetStructuredProxy(proxyID)
 	if err != nil {
 		return nil, err
 	}
-	nodes, err := s.store.ListNodes()
+	selectedNodes, err := s.resolveOnlineProbeNodes(nodeIDs)
 	if err != nil {
 		return nil, err
 	}
-	onlineNodes := make([]sqlstore.CenterNodeRecord, 0, len(nodes))
-	for _, node := range nodes {
-		if s.HasNodeTunnel(node.ID) {
-			onlineNodes = append(onlineNodes, node)
-		}
-	}
-	if len(onlineNodes) == 0 {
-		return nil, errors.New("no online nodes available")
-	}
-	sort.Slice(onlineNodes, func(i, j int) bool { return onlineNodes[i].ID < onlineNodes[j].ID })
 	targets := s.proxyEndpointTargets(proxy)
 	type probeTask struct {
 		node     sqlstore.CenterNodeRecord
 		endpoint ProxyEndpoint
 	}
-	tasks := make([]probeTask, 0, len(onlineNodes)*len(targets))
-	for _, node := range onlineNodes {
+	tasks := make([]probeTask, 0, len(selectedNodes)*len(targets))
+	for _, node := range selectedNodes {
 		for _, target := range targets {
 			tasks = append(tasks, probeTask{node: node, endpoint: target})
 		}
@@ -812,6 +809,53 @@ func (s *Server) TestProxyAcrossOnlineNodes(ctx context.Context, proxyID string)
 	wait.Wait()
 	_, _ = s.RefreshJumpProbes(probeCtx, false)
 	return results, nil
+}
+
+func (s *Server) resolveOnlineProbeNodes(nodeIDs []string) ([]sqlstore.CenterNodeRecord, error) {
+	nodes, err := s.store.ListNodes()
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]sqlstore.CenterNodeRecord, len(nodes))
+	onlineAll := make([]sqlstore.CenterNodeRecord, 0, len(nodes))
+	for _, node := range nodes {
+		byID[node.ID] = node
+		if s.HasNodeTunnel(node.ID) {
+			onlineAll = append(onlineAll, node)
+		}
+	}
+	if len(nodeIDs) == 0 {
+		if len(onlineAll) == 0 {
+			return nil, errors.New("no online nodes available")
+		}
+		sort.Slice(onlineAll, func(i, j int) bool { return onlineAll[i].ID < onlineAll[j].ID })
+		return onlineAll, nil
+	}
+	seen := make(map[string]struct{}, len(nodeIDs))
+	selected := make([]sqlstore.CenterNodeRecord, 0, len(nodeIDs))
+	for _, rawID := range nodeIDs {
+		id := strings.TrimSpace(rawID)
+		if id == "" || id == AllOnlineNodesID {
+			continue
+		}
+		if _, duplicate := seen[id]; duplicate {
+			continue
+		}
+		seen[id] = struct{}{}
+		node, exists := byID[id]
+		if !exists {
+			return nil, fmt.Errorf("node %s not found", id)
+		}
+		if !s.HasNodeTunnel(id) {
+			return nil, fmt.Errorf("node %s is offline", node.Name)
+		}
+		selected = append(selected, node)
+	}
+	if len(selected) == 0 {
+		return nil, errors.New("no online nodes selected")
+	}
+	sort.Slice(selected, func(i, j int) bool { return selected[i].ID < selected[j].ID })
+	return selected, nil
 }
 
 func (s *Server) resolveGlobalProxyForNode(proxyID, nodeID string) (string, string, string, ProxyRouteDecision, error) {
@@ -862,47 +906,87 @@ func (s *Server) BatchTestProxiesViaNode(ctx context.Context, nodeID string, pro
 	if nodeID == "" || nodeID == AllOnlineNodesID {
 		return nil, errors.New("batch proxy probe requires a single online node")
 	}
-	if _, err := s.store.GetNode(nodeID); err != nil {
+	return s.BatchTestProxiesAcrossNodes(ctx, []string{nodeID}, proxyIDs)
+}
+
+func (s *Server) BatchTestProxiesAcrossNodes(ctx context.Context, nodeIDs, proxyIDs []string) ([]ProxyProbeResult, error) {
+	if len(nodeIDs) == 0 {
+		return nil, errors.New("at least one online node is required")
+	}
+	selectedNodes, err := s.resolveOnlineProbeNodes(nodeIDs)
+	if err != nil {
 		return nil, err
 	}
-	if !s.HasNodeTunnel(nodeID) {
-		return nil, errors.New("target node is offline")
-	}
+	selectedProxies := make([]string, 0, len(proxyIDs))
 	if len(proxyIDs) == 0 {
-		proxies, err := s.ListStructuredProxies()
-		if err != nil {
-			return nil, err
+		proxies, listErr := s.ListStructuredProxies()
+		if listErr != nil {
+			return nil, listErr
 		}
 		for _, proxy := range proxies {
 			if proxy.State == "active" {
-				proxyIDs = append(proxyIDs, proxy.ID)
+				selectedProxies = append(selectedProxies, proxy.ID)
 			}
 		}
 	}
-	results := make([]ProxyProbeResult, len(proxyIDs))
+	if len(proxyIDs) > 0 {
+		seen := make(map[string]struct{}, len(proxyIDs))
+		for _, rawID := range proxyIDs {
+			id := strings.TrimSpace(rawID)
+			if id == "" {
+				continue
+			}
+			if _, duplicate := seen[id]; duplicate {
+				continue
+			}
+			seen[id] = struct{}{}
+			selectedProxies = append(selectedProxies, id)
+		}
+	}
+	if len(selectedProxies) == 0 {
+		return nil, errors.New("no proxies selected for probe")
+	}
+	totalTasks := len(selectedNodes) * len(selectedProxies)
+	if totalTasks > MaxBatchProxyProbeTasks {
+		return nil, fmt.Errorf("单次批量巡检最多支持 %d 项（当前 %d 条代理 × %d 台节点 = %d 项），请减少勾选数量后分批巡检", MaxBatchProxyProbeTasks, len(selectedProxies), len(selectedNodes), totalTasks)
+	}
+	type batchTask struct {
+		nodeID  string
+		proxyID string
+	}
+	tasks := make([]batchTask, 0, totalTasks)
+	for _, proxyID := range selectedProxies {
+		for _, node := range selectedNodes {
+			tasks = append(tasks, batchTask{nodeID: node.ID, proxyID: proxyID})
+		}
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	results := make([]ProxyProbeResult, len(tasks))
 	semaphore := make(chan struct{}, 4)
 	var wait sync.WaitGroup
-	for index, id := range proxyIDs {
+	for index, task := range tasks {
 		wait.Add(1)
-		go func(index int, id string) {
+		go func(index int, task batchTask) {
 			defer wait.Done()
 			select {
 			case semaphore <- struct{}{}:
 				defer func() { <-semaphore }()
-			case <-ctx.Done():
-				results[index] = ProxyProbeResult{NodeID: nodeID, ObservedAt: s.now().Unix(), Error: ctx.Err().Error()}
+			case <-probeCtx.Done():
+				results[index] = ProxyProbeResult{NodeID: task.nodeID, ObservedAt: s.now().Unix(), Error: probeCtx.Err().Error()}
 				return
 			}
-			result, err := s.TestProxyViaNode(ctx, id, nodeID)
+			result, err := s.TestProxyViaNode(probeCtx, task.proxyID, task.nodeID)
 			if err != nil {
 				result.Error = err.Error()
-				result.NodeID = nodeID
+				result.NodeID = task.nodeID
 				result.ObservedAt = s.now().Unix()
 			}
 			results[index] = result
-		}(index, id)
+		}(index, task)
 	}
 	wait.Wait()
+	_, _ = s.RefreshJumpProbes(probeCtx, false)
 	return results, nil
 }
 

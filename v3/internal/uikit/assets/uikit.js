@@ -79,8 +79,14 @@
       const dialog = document.getElementById(opener.dataset.modalOpen);
       if (dialog && typeof dialog.showModal === 'function') {
         event.preventDefault();
+        const tabBar = dialog.querySelector('[data-modal-tabs]');
+        if (tabBar) {
+          const targetTab = opener.dataset.modalOpenTab || tabBar.querySelector('[data-modal-tab]')?.dataset.modalTab || 'basic';
+          tabBar.querySelector(`[data-modal-tab="${targetTab}"]`)?.click();
+        }
         dialog.showModal();
-        dialog.querySelector('input:not([type="hidden"]), select, textarea')?.focus();
+        const focusRoot = dialog.querySelector('[data-modal-tab-panel]:not([hidden])') || dialog;
+        focusRoot.querySelector('input:not([type="hidden"]), select, textarea')?.focus();
       }
       return;
     }
@@ -1267,6 +1273,111 @@
         }
       }, true);
     }
+
+    const dialog = form.closest('dialog');
+    form.addEventListener('submit', () => {
+      if (dialog) dialog.dataset.submittingForm = '1';
+    });
+    dialog?.addEventListener('close', () => {
+      if (dialog.dataset.reloadOnClose === '1' && dialog.dataset.submittingForm !== '1') {
+        window.location.reload();
+      }
+    });
+
+    const probeBtn = form.querySelector('[data-proxy-route-probe]');
+    const probeStatus = form.querySelector('[data-proxy-probe-status]');
+    const probeResults = form.querySelector('[data-proxy-probe-results]');
+    const appendText = (parent, tag, className, text) => {
+      const el = document.createElement(tag);
+      if (className) el.className = className;
+      el.textContent = text;
+      parent.appendChild(el);
+      return el;
+    };
+    probeBtn?.addEventListener('click', async () => {
+      const url = probeBtn.dataset.proxyRouteProbe;
+      const checkedNodes = [...form.querySelectorAll('[data-probe-node]:checked')].map(el => el.value).filter(Boolean);
+      if (!url || checkedNodes.length === 0) {
+        if (probeStatus) probeStatus.textContent = '请至少勾选一台在线节点';
+        return;
+      }
+      const params = new URLSearchParams();
+      const csrfVal = form.querySelector('input[name="csrf"]')?.value || '';
+      params.set('csrf', csrfVal);
+      params.set('use_draft', '1');
+      if (routeSel) params.set('route_mode', routeSel.value);
+      checkedNodes.forEach(id => params.append('node_id', id));
+      form.querySelectorAll('[data-jump-override-row]').forEach(row => {
+        const fromVal = row.querySelector('select[name="jump_from_node"]')?.value || '';
+        const toVal = row.querySelector('select[name="jump_to_node"]')?.value || '';
+        if (fromVal || toVal) {
+          params.append('jump_from_node', fromVal);
+          params.append('jump_to_node', toVal);
+        }
+      });
+
+      probeBtn.disabled = true;
+      if (probeStatus) probeStatus.textContent = '正在实测所选节点的直连与跳板穿透延时，请稍候…';
+      try {
+        const resp = await fetch(url, {
+          method: 'POST',
+          headers: { Accept: 'application/json', 'X-Requested-With': 'fetch', 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: params.toString()
+        });
+        const payload = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          if (probeStatus) probeStatus.textContent = `测通失败：${payload.error || `HTTP ${resp.status}`}`;
+          return;
+        }
+        if (dialog) dialog.dataset.reloadOnClose = '1';
+        const rows = Array.isArray(payload.results) ? payload.results : [];
+        if (probeStatus) probeStatus.textContent = `实测完成（${payload.checked_at || ''}，关闭弹窗将同步刷新列表）`;
+        if (probeResults) {
+          probeResults.textContent = '';
+          probeResults.hidden = rows.length === 0;
+          rows.forEach(item => {
+            const card = appendText(probeResults, 'div', 'probe-cmp-item', '');
+            const head = appendText(card, 'div', 'probe-cmp-head', '');
+            appendText(head, 'span', 'probe-cmp-node', item.node_name || item.node_id);
+            const routeTone = item.jump_node_id ? (item.jump_ok ? 'info' : 'warning') : (item.direct_ok ? 'success' : 'danger');
+            appendText(head, 'span', `badge ${routeTone}`, item.route_summary || item.route_reason || '默认入口');
+
+            const grid = appendText(card, 'div', 'probe-cmp-grid', '');
+            const directLine = appendText(grid, 'div', 'probe-cmp-line', '');
+            appendText(directLine, 'span', 'probe-cmp-tag', '直连实测');
+            if (item.direct_ok) {
+              let txt = `端到端 ${item.direct_latency_ms} ms · 建连 ${item.direct_dial_ms} ms`;
+              if (item.direct_exit_ip) txt += ` · 出口 ${item.direct_exit_ip}`;
+              if (item.direct_country) txt += ` (${item.direct_country})`;
+              appendText(directLine, 'span', 'mono', txt);
+            } else {
+              appendText(directLine, 'span', 'probe-cmp-err', `失败：${item.direct_error || '连接失败'}`);
+            }
+
+            if (item.jump_probed) {
+              const jumpLine = appendText(grid, 'div', 'probe-cmp-line', '');
+              appendText(jumpLine, 'span', 'probe-cmp-tag', `跳板 ${item.jump_node_name || ''}`.trim());
+              if (item.jump_ok) {
+                let txt = `端到端 ${item.jump_latency_ms} ms · 建连 ${item.jump_dial_ms} ms`;
+                if (item.jump_exit_ip) txt += ` · 出口 ${item.jump_exit_ip}`;
+                appendText(jumpLine, 'span', 'mono', txt);
+                if (item.direct_ok && typeof item.end_to_end_delta_ms === 'number' && item.end_to_end_delta_ms !== 0) {
+                  const faster = item.end_to_end_delta_ms > 0;
+                  const deltaText = faster ? `端到端降 ${item.end_to_end_delta_ms} ms` : `端到端增 ${Math.abs(item.end_to_end_delta_ms)} ms`;
+                  appendText(jumpLine, 'span', faster ? 'badge success' : 'badge warning', deltaText);
+                }
+              } else {
+                appendText(jumpLine, 'span', 'probe-cmp-err', `穿透失败：${item.jump_error || '跳板连接失败'}`);
+              }
+            }
+          });
+        }
+      } catch (err) {
+        if (probeStatus) probeStatus.textContent = `网络错误：${err?.message || err}`;
+      } finally {
+        probeBtn.disabled = false;
+      }
+    });
   });
 
   document.querySelectorAll('[data-display-form]').forEach(form => {
