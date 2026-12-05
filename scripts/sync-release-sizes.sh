@@ -191,6 +191,30 @@ def find_previous_tag(target_tag: str) -> str:
     return tags[0] if tags else ""
 
 
+def read_tag_notes(target_tag: str) -> str:
+    obj_type = git_lines("cat-file", "-t", f"refs/tags/{target_tag}")
+    if not obj_type or obj_type[0] != "tag":
+        return ""
+    proc = subprocess.run(
+        ["git", "-C", root_dir, "for-each-ref", "--format=%(contents)", f"refs/tags/{target_tag}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return ""
+    raw_lines = [line.rstrip() for line in proc.stdout.replace("\r\n", "\n").splitlines()]
+    while raw_lines and not raw_lines[0].strip():
+        raw_lines.pop(0)
+    if raw_lines and re.match(rf"^(Release\s+)?{re.escape(target_tag)}\s*$", raw_lines[0].strip(), re.I):
+        raw_lines.pop(0)
+    while raw_lines and not raw_lines[0].strip():
+        raw_lines.pop(0)
+    while raw_lines and not raw_lines[-1].strip():
+        raw_lines.pop()
+    return "\n".join(raw_lines)
+
+
 def build_release_notes(archives: dict[str, int], images: dict[str, dict[str, int]]) -> str:
     prev_tag = find_previous_tag(tag)
     ref_target = tag if git_lines("rev-parse", "--verify", "--quiet", f"refs/tags/{tag}") else "HEAD"
@@ -252,23 +276,30 @@ def build_release_notes(archives: dict[str, int], images: dict[str, dict[str, in
         f"> **升级建议**：{upgrade_tip}",
         "",
     ]
-    section_titles = [
-        ("feat", "### 新功能"),
-        ("fix", "### 问题修复"),
-        ("ui", "### 界面与交互优化"),
-        ("other", "### 其他改动"),
-    ]
-    any_commit = False
-    for key, title in section_titles:
-        if groups[key]:
-            any_commit = True
-            lines.append(title)
-            lines.extend(groups[key])
-            lines.append("")
-    if not any_commit:
-        lines.append("### 变更说明")
-        lines.append(f"- 维护与版本发布（{tag}）")
+    tag_notes = read_tag_notes(tag)
+    if tag_notes:
+        if not any(line.lstrip().startswith("#") for line in tag_notes.splitlines()):
+            lines.append("### 更新内容")
+        lines.append(tag_notes)
         lines.append("")
+    else:
+        section_titles = [
+            ("feat", "### 新功能"),
+            ("fix", "### 问题修复"),
+            ("ui", "### 界面与交互优化"),
+            ("other", "### 其他改动"),
+        ]
+        any_commit = False
+        for key, title in section_titles:
+            if groups[key]:
+                any_commit = True
+                lines.append(title)
+                lines.extend(groups[key])
+                lines.append("")
+        if not any_commit:
+            lines.append("### 变更说明")
+            lines.append(f"- 维护与版本发布（{tag}）")
+            lines.append("")
 
     lines.extend([
         "### 本版程序包与镜像体积速览（压缩下载）",
