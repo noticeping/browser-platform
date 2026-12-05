@@ -1199,13 +1199,17 @@ dialog {
   text-align: left; white-space: normal; overflow: hidden;
 }
 dialog::backdrop { background: rgba(9, 14, 24, 0.54); backdrop-filter: blur(4px); }
-.modal-shell { display: flex; flex-direction: column; width: 100%; min-width: 0; margin: 0; max-height: calc(100vh - 38px); }
+.modal-shell { display: flex; flex-direction: column; gap: 0; width: 100%; min-width: 0; min-height: 0; margin: 0; max-height: calc(100vh - 38px); }
 .modal-header {
   padding: 16px 22px; border-bottom: 1px solid var(--border-subtle); flex-shrink: 0;
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
 }
 .modal-header h2 { margin: 0; font-size: 17px; font-weight: 700; min-width: 0; overflow-wrap: anywhere; }
-.modal-body { padding: 18px 22px; overflow-y: auto; overflow-x: hidden; min-width: 0; }
+.modal-body {
+  padding: 18px 22px; flex: 1 1 auto; min-height: 0; min-width: 0;
+  overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
+}
+.modal-body > * { flex-shrink: 0; }
 .modal-footer {
   padding: 12px 22px; border-top: 1px solid var(--border-subtle); background: var(--bg-surface-subtle); flex-shrink: 0;
   display: flex; justify-content: flex-end; gap: 8px;
@@ -1570,15 +1574,17 @@ body.auth-page {
   }
   .modal-shell { max-height: 88dvh; }
   .modal-header { padding: 14px 16px; }
-  .modal-body { padding: 14px 16px; }
+  .modal-body { padding: 14px 16px 20px; }
   .modal-footer { padding: 12px 16px calc(12px + env(safe-area-inset-bottom, 0px)); }
   .sys-hero { flex-direction: column; align-items: stretch; padding: 15px 14px; gap: 14px; }
+  .sys-hero-main { flex: 0 0 auto; }
   .sys-hero-actions { width: 100%; flex-direction: column; }
   .sys-hero-actions > *, .sys-hero-actions form, .sys-hero-actions button, .sys-hero-actions a { width: 100%; justify-content: center; min-height: 40px; }
   .sys-meta-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .sys-cmd-head { flex-direction: column; align-items: stretch; gap: 8px; }
   .sys-cmd-head button { width: 100%; justify-content: center; }
   .fleet-ver-item { flex-direction: column; align-items: stretch; gap: 10px; padding: 13px 14px; }
+  .fleet-ver-main { flex: 0 0 auto; }
   .fleet-ver-actions { width: 100%; justify-content: flex-end; }
   .fleet-ver-actions > * { flex: 1 1 auto; justify-content: center; min-height: 36px; }
   .restore-seg-tab { padding: 6px 6px; font-size: 12.5px; gap: 4px; }
