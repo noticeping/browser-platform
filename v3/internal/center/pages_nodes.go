@@ -190,7 +190,7 @@ func (s *Server) nodeSummary(node sqlstore.CenterNodeRecord, browserCount int) N
 		}
 		installedPills = append(installedPills, pill)
 	}
-	dockerImages, dockerImagesOutdated, dockerSummary := buildNodeDockerImages(capabilities.DockerImages, capabilities.NodeVersion)
+	dockerImages, dockerImagesOutdated, dockerImagesSyncing, dockerImagesSyncError, dockerSummary := buildNodeDockerImages(capabilities.DockerImages, capabilities.NodeVersion)
 	memText, memPct, memTone := formatUsageMiB(capabilities.MemUsedMiB, capabilities.MemTotalMiB)
 	diskText, diskPct, diskTone := formatUsageMiB(capabilities.DiskUsedMiB, capabilities.DiskTotalMiB)
 	tlsCertNotAfterText := ""
@@ -250,15 +250,17 @@ func (s *Server) nodeSummary(node sqlstore.CenterNodeRecord, browserCount int) N
 		BrowserCount:  browserCount, ActiveBrowsers: capabilities.ActiveBrowsers,
 		MaxEphemeralSessions:    directCfg.MaxEphemeralSessions,
 		ActiveEphemeralSessions: s.trackedAutomationSessions(node.ID, capabilities.AutomationCapabilities),
-		InstalledEngines:        installedPills, DockerImages: dockerImages, DockerImagesOutdated: dockerImagesOutdated, DisplayDrivers: capabilities.DisplayDrivers, CapabilitiesMetaJSON: string(capsMeta),
+		InstalledEngines: installedPills, DockerImages: dockerImages, DockerImagesOutdated: dockerImagesOutdated,
+		DockerImagesSyncing: dockerImagesSyncing, DockerImagesSyncError: dockerImagesSyncError,
+		DisplayDrivers: capabilities.DisplayDrivers, CapabilitiesMetaJSON: string(capsMeta),
 		MemText: memText, MemPct: memPct, MemTone: memTone,
 		DiskText: diskText, DiskPct: diskPct, DiskTone: diskTone,
 	}
 }
 
-func buildNodeDockerImages(items []noderuntime.DockerImageInfo, nodeVersion string) ([]NodeDockerImageView, bool, string) {
+func buildNodeDockerImages(items []noderuntime.DockerImageInfo, nodeVersion string) ([]NodeDockerImageView, bool, bool, string, string) {
 	if len(items) == 0 {
-		return nil, false, ""
+		return nil, false, false, "", ""
 	}
 	nodeIsRelease := buildinfo.IsRelease(nodeVersion)
 	roleLabels := map[string]string{
@@ -269,6 +271,8 @@ func buildNodeDockerImages(items []noderuntime.DockerImageInfo, nodeVersion stri
 	views := make([]NodeDockerImageView, 0, len(items))
 	parts := make([]string, 0, len(items))
 	anyOutdated := false
+	anySyncing := false
+	firstSyncErr := ""
 	for _, item := range items {
 		roleLabel := roleLabels[item.Role]
 		if roleLabel == "" {
@@ -277,6 +281,35 @@ func buildNodeDockerImages(items []noderuntime.DockerImageInfo, nodeVersion stri
 		view := NodeDockerImageView{
 			Role: item.Role, RoleLabel: roleLabel, Image: item.Image,
 			Present: item.Present, Version: item.Version, Revision: item.Revision,
+			Syncing: item.Syncing, SyncError: item.SyncError,
+		}
+		if item.Syncing {
+			anySyncing = true
+			view.Tone = "info"
+			view.StatusLabel = "同步中…"
+			if item.Present && item.Version != "" {
+				view.StatusLabel = item.Version + " → 同步中…"
+			}
+			views = append(views, view)
+			parts = append(parts, roleLabel+" 同步中")
+			continue
+		}
+		if item.SyncError != "" {
+			if firstSyncErr == "" {
+				firstSyncErr = roleLabel + "：" + item.SyncError
+			}
+			view.Tone = "danger"
+			view.StatusLabel = "同步失败"
+			if item.Present && item.Version != "" {
+				view.StatusLabel = item.Version + " · 同步失败"
+			}
+			if !item.Present || (nodeIsRelease && item.Version != "" && buildinfo.IsOutdated(item.Version, nodeVersion)) {
+				view.Outdated = true
+				anyOutdated = true
+			}
+			views = append(views, view)
+			parts = append(parts, roleLabel+" 同步失败")
+			continue
 		}
 		if !item.Present {
 			view.StatusLabel = "缺失"
@@ -306,7 +339,7 @@ func buildNodeDockerImages(items []noderuntime.DockerImageInfo, nodeVersion stri
 		views = append(views, view)
 		parts = append(parts, roleLabel+" "+item.Version)
 	}
-	return views, anyOutdated, strings.Join(parts, " · ")
+	return views, anyOutdated, anySyncing, firstSyncErr, strings.Join(parts, " · ")
 }
 
 func resolvedAddressText(address netip.Addr) string {

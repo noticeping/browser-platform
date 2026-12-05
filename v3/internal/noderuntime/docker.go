@@ -78,13 +78,90 @@ type DockerBackendConfig struct {
 	HostDataDir      string
 }
 
-type DockerBackend struct{ config DockerBackendConfig }
+type dockerImageSyncState struct {
+	syncingCount int
+	lastErr      string
+}
+
+type DockerBackend struct {
+	config   DockerBackendConfig
+	syncMu   sync.Mutex
+	syncs    map[string]*dockerImageSyncState
+	onSyncFn func()
+}
 
 func NewDockerBackend(config DockerBackendConfig) (*DockerBackend, error) {
 	if config.GuardRelayImage == "" || config.ContainerEngine == nil || len(config.WorkerImages) == 0 {
 		return nil, errors.New("Docker backend requires a guard image, worker images, and container engine")
 	}
-	return &DockerBackend{config: config}, nil
+	return &DockerBackend{config: config, syncs: make(map[string]*dockerImageSyncState)}, nil
+}
+
+func (b *DockerBackend) SetImageSyncNotifier(fn func()) {
+	b.syncMu.Lock()
+	b.onSyncFn = fn
+	b.syncMu.Unlock()
+}
+
+func (b *DockerBackend) notifyImageSync() {
+	b.syncMu.Lock()
+	fn := b.onSyncFn
+	b.syncMu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+func (b *DockerBackend) markImagesSyncing(images []string) {
+	if len(images) == 0 {
+		return
+	}
+	b.syncMu.Lock()
+	for _, image := range images {
+		state := b.syncs[image]
+		if state == nil {
+			state = &dockerImageSyncState{}
+			b.syncs[image] = state
+		}
+		state.syncingCount++
+		state.lastErr = ""
+	}
+	b.syncMu.Unlock()
+	b.notifyImageSync()
+}
+
+func (b *DockerBackend) finishImageSync(image string, pullErr error, clearError bool) {
+	b.syncMu.Lock()
+	state := b.syncs[image]
+	if state == nil {
+		state = &dockerImageSyncState{}
+		b.syncs[image] = state
+	}
+	if state.syncingCount > 0 {
+		state.syncingCount--
+	}
+	if pullErr != nil {
+		msg := strings.TrimSpace(pullErr.Error())
+		if len(msg) > 200 {
+			msg = msg[:200]
+		}
+		state.lastErr = msg
+	}
+	if pullErr == nil && clearError {
+		state.lastErr = ""
+	}
+	b.syncMu.Unlock()
+	b.notifyImageSync()
+}
+
+func (b *DockerBackend) imageSyncSnapshot(image string) (bool, string) {
+	b.syncMu.Lock()
+	defer b.syncMu.Unlock()
+	state := b.syncs[image]
+	if state == nil {
+		return false, ""
+	}
+	return state.syncingCount > 0, state.lastErr
 }
 
 func (*DockerBackend) Name() string { return "docker" }
@@ -103,11 +180,13 @@ func (b *DockerBackend) AvailableDisplayDrivers() []string {
 }
 
 type DockerImageInfo struct {
-	Role     string `json:"role"`
-	Image    string `json:"image"`
-	Present  bool   `json:"present"`
-	Version  string `json:"version,omitempty"`
-	Revision string `json:"revision,omitempty"`
+	Role      string `json:"role"`
+	Image     string `json:"image"`
+	Present   bool   `json:"present"`
+	Version   string `json:"version,omitempty"`
+	Revision  string `json:"revision,omitempty"`
+	Syncing   bool   `json:"syncing,omitempty"`
+	SyncError string `json:"sync_error,omitempty"`
 }
 
 type imageEnsurer interface {
@@ -178,6 +257,7 @@ func (b *DockerBackend) InspectConfiguredImages(ctx context.Context) []DockerIma
 			}
 			info.Revision = revision
 		}
+		info.Syncing, info.SyncError = b.imageSyncSnapshot(entry.image)
 		cache[entry.image] = info
 		results = append(results, info)
 	}
@@ -196,44 +276,84 @@ func (b *DockerBackend) PrepullImages(ctx context.Context, nodeVersion string) b
 	inspector, canInspect := b.config.ContainerEngine.(imageInspector)
 	puller, canPull := b.config.ContainerEngine.(imagePuller)
 	ensurer, canEnsure := b.config.ContainerEngine.(imageEnsurer)
-	pulledAny := false
-	for _, image := range b.configuredImages() {
-		if ctx.Err() != nil {
-			return pulledAny
-		}
-		if !canInspect {
+	configured := b.configuredImages()
+	if !canInspect {
+		pulledAny := false
+		for _, image := range configured {
+			if ctx.Err() != nil {
+				return pulledAny
+			}
 			if canEnsure && ensurer.EnsureImage(ctx, image) == nil {
 				pulledAny = true
 			}
-			continue
+		}
+		return pulledAny
+	}
+	type prepullTarget struct {
+		image   string
+		present bool
+		local   string
+	}
+	targets := make([]prepullTarget, 0, len(configured))
+	targetNames := make([]string, 0, len(configured))
+	nodeIsRelease := buildinfo.IsRelease(nodeVersion)
+	for _, image := range configured {
+		if ctx.Err() != nil {
+			return false
 		}
 		present, labels, err := inspector.InspectImage(ctx, image)
 		if err != nil {
 			continue
 		}
 		if !present {
-			if canPull {
-				if pullErr := puller.PullImage(ctx, image); pullErr != nil {
-					log.Printf("node: docker base image pull failed image=%s err=%v", image, pullErr)
-					continue
-				}
-				pulledAny = true
-				continue
-			}
-			if canEnsure && ensurer.EnsureImage(ctx, image) == nil {
-				pulledAny = true
+			if canPull || canEnsure {
+				targets = append(targets, prepullTarget{image: image, present: false})
+				targetNames = append(targetNames, image)
 			}
 			continue
 		}
 		imageVersion := strings.TrimSpace(labels["org.opencontainers.image.version"])
-		if canPull && buildinfo.IsRelease(nodeVersion) && isRemoteImageRef(image) &&
+		if canPull && nodeIsRelease && isRemoteImageRef(image) &&
 			imageVersion != "" && buildinfo.IsOutdated(imageVersion, nodeVersion) {
-			if pullErr := puller.PullImage(ctx, image); pullErr != nil {
-				log.Printf("node: docker base image refresh failed image=%s local=%s want=%s err=%v", image, imageVersion, nodeVersion, pullErr)
-				continue
-			}
-			pulledAny = true
+			targets = append(targets, prepullTarget{image: image, present: true, local: imageVersion})
+			targetNames = append(targetNames, image)
 		}
+	}
+	if len(targets) == 0 {
+		return false
+	}
+	b.markImagesSyncing(targetNames)
+	completed := 0
+	defer func() {
+		for index := completed; index < len(targets); index++ {
+			b.finishImageSync(targets[index].image, nil, false)
+		}
+	}()
+	pulledAny := false
+	for _, target := range targets {
+		if ctx.Err() != nil {
+			return pulledAny
+		}
+		var pullErr error
+		if canPull {
+			pullErr = puller.PullImage(ctx, target.image)
+		}
+		if !canPull && canEnsure {
+			pullErr = ensurer.EnsureImage(ctx, target.image)
+		}
+		completed++
+		if pullErr != nil {
+			if target.present {
+				log.Printf("node: docker base image refresh failed image=%s local=%s want=%s err=%v", target.image, target.local, nodeVersion, pullErr)
+			}
+			if !target.present {
+				log.Printf("node: docker base image pull failed image=%s err=%v", target.image, pullErr)
+			}
+			b.finishImageSync(target.image, pullErr, false)
+			continue
+		}
+		pulledAny = true
+		b.finishImageSync(target.image, nil, true)
 	}
 	return pulledAny
 }
@@ -244,10 +364,21 @@ func (b *DockerBackend) PullConfiguredImages(ctx context.Context) ([]string, err
 		return nil, errors.New("container engine does not support pulling images")
 	}
 	images := b.configuredImages()
+	b.markImagesSyncing(images)
+	completed := 0
+	defer func() {
+		for index := completed; index < len(images); index++ {
+			b.finishImageSync(images[index], nil, false)
+		}
+	}()
 	for _, image := range images {
-		if err := puller.PullImage(ctx, image); err != nil {
+		err := puller.PullImage(ctx, image)
+		completed++
+		if err != nil {
+			b.finishImageSync(image, err, false)
 			return nil, err
 		}
+		b.finishImageSync(image, nil, true)
 	}
 	return images, nil
 }

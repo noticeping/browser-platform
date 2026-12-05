@@ -222,6 +222,38 @@ func TestNodesPageShowsDockerBaseImagesAndOutdatedBadge(t *testing.T) {
 		t.Fatalf("/nodes missing outdated DooD base image indicators: status=%d", resp.StatusCode)
 	}
 
+	syncingCaps := `{"backend":"docker","deploy_mode":"docker","goos":"linux","goarch":"amd64","node_version":"v3.1.3","node_commit":"2d6ce10c","docker_images":[{"role":"relay","image":"ghcr.io/noticeping/bp-relay:v3","present":true,"version":"v3.1.2","revision":"cf114515","syncing":true},{"role":"worker-xvnc","image":"ghcr.io/noticeping/bp-worker:v3-xvnc","present":true,"version":"v3.1.3","revision":"2d6ce10c"}]}`
+	if err := test.server.store.RecordNodeHeartbeat(dood.NodeID, test.now.Unix(), syncingCaps); err != nil {
+		t.Fatal(err)
+	}
+	respSync, err := client.Get(test.http.URL + "/nodes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodySync, _ := io.ReadAll(respSync.Body)
+	respSync.Body.Close()
+	htmlSync := string(bodySync)
+	if respSync.StatusCode != http.StatusOK || !strings.Contains(htmlSync, "底座同步中") ||
+		!strings.Contains(htmlSync, "v3.1.2 → 同步中…") || strings.Contains(htmlSync, "底座待同步") {
+		t.Fatalf("/nodes missing syncing DooD base image indicators: status=%d", respSync.StatusCode)
+	}
+
+	failedCaps := `{"backend":"docker","deploy_mode":"docker","goos":"linux","goarch":"amd64","node_version":"v3.1.3","node_commit":"2d6ce10c","docker_images":[{"role":"relay","image":"ghcr.io/noticeping/bp-relay:v3","present":true,"version":"v3.1.2","revision":"cf114515","sync_error":"manifest unknown"}]}`
+	if err := test.server.store.RecordNodeHeartbeat(dood.NodeID, test.now.Unix(), failedCaps); err != nil {
+		t.Fatal(err)
+	}
+	respFail, err := client.Get(test.http.URL + "/nodes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodyFail, _ := io.ReadAll(respFail.Body)
+	respFail.Body.Close()
+	htmlFail := string(bodyFail)
+	if respFail.StatusCode != http.StatusOK || !strings.Contains(htmlFail, "底座同步失败") ||
+		!strings.Contains(htmlFail, "manifest unknown") || strings.Contains(htmlFail, "底座同步中") {
+		t.Fatalf("/nodes missing failed DooD base image indicators: status=%d", respFail.StatusCode)
+	}
+
 	alignedCaps := `{"backend":"docker","deploy_mode":"docker","goos":"linux","goarch":"amd64","node_version":"v3.1.3","node_commit":"2d6ce10c","docker_images":[{"role":"relay","image":"ghcr.io/noticeping/bp-relay:v3","present":true,"version":"v3.1.3","revision":"2d6ce10c"},{"role":"worker-xvnc","image":"ghcr.io/noticeping/bp-worker:v3-xvnc","present":true,"version":"v3.1.3","revision":"2d6ce10c"}]}`
 	if err := test.server.store.RecordNodeHeartbeat(dood.NodeID, test.now.Unix(), alignedCaps); err != nil {
 		t.Fatal(err)
@@ -232,8 +264,10 @@ func TestNodesPageShowsDockerBaseImagesAndOutdatedBadge(t *testing.T) {
 	}
 	body2, _ := io.ReadAll(resp2.Body)
 	resp2.Body.Close()
-	if resp2.StatusCode != http.StatusOK || strings.Contains(string(body2), "底座待同步") || !strings.Contains(string(body2), "bp-relay") {
-		t.Fatalf("/nodes should clear 底座待同步 once base images align: status=%d", resp2.StatusCode)
+	html2 := string(body2)
+	if resp2.StatusCode != http.StatusOK || strings.Contains(html2, "底座待同步") ||
+		strings.Contains(html2, "底座同步中") || strings.Contains(html2, "底座同步失败") || !strings.Contains(html2, "bp-relay") {
+		t.Fatalf("/nodes should clear base image alerts once aligned: status=%d", resp2.StatusCode)
 	}
 }
 

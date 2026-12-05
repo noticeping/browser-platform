@@ -809,6 +809,122 @@ func TestDockerBackendInspectAndVersionAwarePrepull(t *testing.T) {
 	}
 }
 
+func TestDockerBackendSyncingStateAndFailureReporting(t *testing.T) {
+	socketDir, err := os.MkdirTemp("/tmp", "bps-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(socketDir) })
+	socketPath := filepath.Join(socketDir, "docker.sock")
+	listener, err := net.Listen("unix", socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	store := map[string]map[string]string{
+		"ghcr.io/noticeping/bp-relay:v3": {
+			"org.opencontainers.image.version":  "v3.1.2",
+			"org.opencontainers.image.revision": "cf114515",
+		},
+		"ghcr.io/noticeping/bp-worker:v3-xvnc": {
+			"org.opencontainers.image.version":  "v3.1.3",
+			"org.opencontainers.image.revision": "2d6ce10c",
+		},
+	}
+	pullStarted := make(chan struct{}, 1)
+	releasePull := make(chan struct{}, 1)
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1.41/images/") && strings.HasSuffix(r.URL.Path, "/json"):
+			rawImage := strings.TrimSuffix(strings.TrimPrefix(r.URL.EscapedPath(), "/v1.41/images/"), "/json")
+			image, _ := url.PathUnescape(rawImage)
+			mu.Lock()
+			labels, ok := store[image]
+			mu.Unlock()
+			if !ok {
+				http.Error(w, `{"message":"no such image"}`, http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]map[string]map[string]string{"Config": {"Labels": labels}})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1.41/images/create":
+			image := r.URL.Query().Get("fromImage")
+			if image == "ghcr.io/noticeping/bp-relay:v3" {
+				pullStarted <- struct{}{}
+				<-releasePull
+				mu.Lock()
+				store[image] = map[string]string{
+					"org.opencontainers.image.version":  "v3.1.3",
+					"org.opencontainers.image.revision": "2d6ce10c",
+				}
+				mu.Unlock()
+				_, _ = io.WriteString(w, `{"status":"Downloaded"}`+"\n")
+				return
+			}
+			_, _ = io.WriteString(w, `{"errorDetail":{"message":"manifest unknown"}}`+"\n")
+		default:
+			http.Error(w, `{"message":"unexpected"}`, http.StatusNotFound)
+		}
+	})}
+	go server.Serve(listener)
+	t.Cleanup(func() {
+		select {
+		case releasePull <- struct{}{}:
+		default:
+		}
+		server.Close()
+		listener.Close()
+	})
+
+	engine := NewDockerEngine(socketPath)
+	backend, err := NewDockerBackend(DockerBackendConfig{
+		GuardRelayImage: "ghcr.io/noticeping/bp-relay:v3",
+		WorkerImages: map[string]string{
+			"xvnc":    "ghcr.io/noticeping/bp-worker:v3-xvnc",
+			"selkies": "ghcr.io/noticeping/bp-worker:v3-selkies",
+		},
+		ContainerEngine: engine,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	notifyCount := 0
+	var notifyMu sync.Mutex
+	backend.SetImageSyncNotifier(func() {
+		notifyMu.Lock()
+		notifyCount++
+		notifyMu.Unlock()
+	})
+
+	done := make(chan bool, 1)
+	go func() {
+		done <- backend.PrepullImages(context.Background(), "v3.1.3")
+	}()
+	select {
+	case <-pullStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("relay pull did not start")
+	}
+	mid := backend.InspectConfiguredImages(context.Background())
+	if len(mid) != 3 || !mid[0].Syncing || mid[1].Syncing || !mid[2].Syncing {
+		t.Fatalf("unexpected mid-pull syncing state: %+v", mid)
+	}
+	releasePull <- struct{}{}
+	if !<-done {
+		t.Fatal("expected relay pull to report pulledAny=true")
+	}
+	after := backend.InspectConfiguredImages(context.Background())
+	if len(after) != 3 || after[0].Syncing || after[0].SyncError != "" || after[0].Version != "v3.1.3" ||
+		after[2].Syncing || after[2].SyncError != "manifest unknown" {
+		t.Fatalf("unexpected post-pull state: %+v", after)
+	}
+	notifyMu.Lock()
+	gotNotifies := notifyCount
+	notifyMu.Unlock()
+	if gotNotifies < 3 {
+		t.Fatalf("expected >= 3 sync notifications (start + 2 completions), got %d", gotNotifies)
+	}
+}
+
 func containsTestString(values []string, wanted string) bool {
 	for _, value := range values {
 		if value == wanted {

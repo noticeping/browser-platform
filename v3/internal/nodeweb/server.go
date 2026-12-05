@@ -366,12 +366,11 @@ func New(cfg Config) (*Server, error) {
 	}
 	server.startCenterSync()
 	if dockerBackend, ok := backend.(*noderuntime.DockerBackend); ok {
+		dockerBackend.SetImageSyncNotifier(server.notifyCenterSync)
 		server.syncWG.Add(1)
 		go func() {
 			defer server.syncWG.Done()
-			if dockerBackend.PrepullImages(server.syncCtx, buildinfo.Short()) {
-				server.notifyCenterSync()
-			}
+			dockerBackend.PrepullImages(server.syncCtx, buildinfo.Short())
 		}()
 	}
 	server.syncWG.Add(1)

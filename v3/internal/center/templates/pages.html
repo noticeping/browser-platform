@@ -1378,7 +1378,7 @@
                 <div class="entity-subline">
                   <button type="button" class="node-ver-link mono" data-modal-open="node-upgrade-{{.ID}}" title="点击查看节点版本与更新{{if .NodeCommit}} ({{.NodeCommit}}){{end}}">{{if .NodeVersion}}{{.NodeVersion}}{{else}}待上报{{end}}</button>
                   {{if .UpdateAvailable}}<button type="button" class="badge warning" style="cursor:pointer;border:0" data-modal-open="node-upgrade-{{.ID}}" title="发现新版本，点击查看升级方式">新版</button>{{end}}
-                  {{if .DockerImagesOutdated}}<button type="button" class="badge warning" style="cursor:pointer;border:0" data-modal-open="node-upgrade-{{.ID}}" title="DooD 底座镜像缺失或落后于节点版本，点击同步">底座待同步</button>{{end}}
+                  {{if .DockerImagesSyncing}}<button type="button" class="badge info" style="cursor:pointer;border:0" data-modal-open="node-upgrade-{{.ID}}" title="正在后台自动拉取最新 DooD 底座镜像，完成后自动更新">底座同步中</button>{{else if .DockerImagesSyncError}}<button type="button" class="badge danger" style="cursor:pointer;border:0" data-modal-open="node-upgrade-{{.ID}}" title="DooD 底座同步失败：{{.DockerImagesSyncError}}（点击重试）">底座同步失败</button>{{else if .DockerImagesOutdated}}<button type="button" class="badge warning" style="cursor:pointer;border:0" data-modal-open="node-upgrade-{{.ID}}" title="DooD 底座镜像缺失或落后于节点版本，点击同步">底座待同步</button>{{end}}
                 </div>
               </div>
             </div>
@@ -1449,7 +1449,7 @@
               <div id="node-menu-{{.ID}}" class="row-menu-popover" role="menu" popover="manual">
                 <button type="button" class="row-menu-item" role="menuitem" data-modal-open="node-direct-{{.ID}}">{{icon "edit"}}编辑节点与看屏策略</button>
                 <a class="row-menu-item" role="menuitem" href="/nodes/{{.ID}}/engines">{{icon "cpu"}}引擎管理</a>
-                <button type="button" class="row-menu-item" role="menuitem" data-modal-open="node-upgrade-{{.ID}}">{{icon "download"}}版本与更新{{if .UpdateAvailable}} · 新版{{else if .DockerImagesOutdated}} · 底座待同步{{end}}</button>
+                <button type="button" class="row-menu-item" role="menuitem" data-modal-open="node-upgrade-{{.ID}}">{{icon "download"}}版本与更新{{if .UpdateAvailable}} · 新版{{else if .DockerImagesSyncing}} · 底座同步中{{else if .DockerImagesSyncError}} · 底座同步失败{{else if .DockerImagesOutdated}} · 底座待同步{{end}}</button>
                 <hr class="row-menu-sep">
                 <form method="post" action="/nodes/{{.ID}}/report">
                   <input type="hidden" name="csrf" value="{{$.CSRF}}">
@@ -1672,17 +1672,20 @@
                         {{if .DockerImages}}
                         <div class="dood-img-list">
                           {{range .DockerImages}}
-                          <div class="dood-img-item" title="{{.Image}}">
+                          <div class="dood-img-item" title="{{.Image}}{{if .SyncError}} · 同步失败：{{.SyncError}}{{end}}">
                             <span class="dood-img-role">{{.RoleLabel}}</span>
-                            <span class="badge{{if .Tone}} {{.Tone}}{{end}} mono">{{.StatusLabel}}{{if and .Outdated .Present}} · 落后{{end}}</span>
+                            <span class="badge{{if .Tone}} {{.Tone}}{{end}} mono">{{.StatusLabel}}{{if and .Outdated .Present (not .Syncing) (not .SyncError)}} · 落后{{end}}</span>
                           </div>
                           {{end}}
                         </div>
                         {{end}}
+                        {{if .DockerImagesSyncError}}
+                        <div class="field-help" style="color:var(--danger);width:100%">最近一次同步失败：{{.DockerImagesSyncError}}</div>
+                        {{end}}
                         <form method="post" action="/nodes/{{.ID}}/docker/pull-images" data-pull-images-form style="margin:0;width:100%">
                           <input type="hidden" name="csrf" value="{{$.CSRF}}">
                           <div class="dr-action-bar">
-                            <button type="submit" class="btn-quiet btn-sm"{{if not .TunnelOnline}} disabled{{end}}>{{icon "refresh"}}刷新 DooD 底座镜像（bp-relay / bp-worker）</button>
+                            <button type="submit" class="btn-quiet btn-sm"{{if or (not .TunnelOnline) .DockerImagesSyncing}} disabled{{end}}>{{icon "refresh"}}{{if .DockerImagesSyncing}}底座镜像同步中…{{else}}刷新 DooD 底座镜像（bp-relay / bp-worker）{{end}}</button>
                             <span class="field-help" data-pull-images-status></span>
                           </div>
                         </form>

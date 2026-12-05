@@ -131,6 +131,8 @@ type NodeDockerImageView struct {
 	Present     bool
 	Version     string
 	Revision    string
+	Syncing     bool
+	SyncError   string
 	StatusLabel string
 	Tone        string
 	Outdated    bool
@@ -193,6 +195,8 @@ type NodeSummaryRow struct {
 	InstalledEngines          []NodeEnginePill
 	DockerImages              []NodeDockerImageView
 	DockerImagesOutdated      bool
+	DockerImagesSyncing       bool
+	DockerImagesSyncError     string
 	DisplayDrivers            []string
 	CapabilitiesMetaJSON      string
 	MemText                   string
