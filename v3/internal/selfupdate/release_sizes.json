@@ -1,0 +1,47 @@
+{
+  "version": "v3.1.6",
+  "archives": {
+    "bp-center-linux-amd64.tar.gz": 7031683,
+    "bp-center-linux-arm64.tar.gz": 6410017,
+    "bp-center-darwin-arm64.tar.gz": 6537082,
+    "bp-center-darwin-amd64.tar.gz": 7018898,
+    "bp-center-windows-amd64.tar.gz": 7073339,
+    "bp-node-linux-amd64.tar.gz": 9801917,
+    "bp-node-linux-arm64.tar.gz": 8901137,
+    "bp-node-darwin-arm64.tar.gz": 5761711,
+    "bp-node-darwin-amd64.tar.gz": 6191301,
+    "bp-node-windows-amd64.tar.gz": 6247626,
+    "bp-docker-bins-linux-amd64.tar.gz": 7124920,
+    "bp-docker-bins-linux-arm64.tar.gz": 6467937
+  },
+  "images": {
+    "bp-center": {
+      "amd64": 7886816,
+      "arm64": 7317342
+    },
+    "bp-node": {
+      "amd64": 37932248,
+      "arm64": 37158068
+    },
+    "bp-relay": {
+      "amd64": 34260574,
+      "arm64": 33742932
+    },
+    "bp-worker:xvnc": {
+      "amd64": 347667860,
+      "arm64": 338561922
+    },
+    "bp-worker:selkies": {
+      "amd64": 382804080,
+      "arm64": 364680437
+    },
+    "bp-node-aio:xvnc": {
+      "amd64": 349421453,
+      "arm64": 340169636
+    },
+    "bp-node-aio:selkies": {
+      "amd64": 384558801,
+      "arm64": 366287106
+    }
+  }
+}

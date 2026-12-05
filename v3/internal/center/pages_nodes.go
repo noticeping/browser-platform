@@ -5,6 +5,7 @@ import (
 	"browser-platform/v3/internal/engines"
 	"browser-platform/v3/internal/nodedns"
 	"browser-platform/v3/internal/noderuntime"
+	"browser-platform/v3/internal/selfupdate"
 	"browser-platform/v3/internal/sqlstore"
 	"browser-platform/v3/internal/uikit"
 	"encoding/json"
@@ -477,6 +478,7 @@ func (s *Server) nodeEngineInstallStatus(w http.ResponseWriter, r *http.Request,
 
 func (s *Server) renderNodeEnroll(w http.ResponseWriter, csrf string, flash centerSession) {
 	dnsCfg := s.GetNodeDNSConfig()
+	sizesJSON, _ := json.Marshal(selfupdate.EffectivePackageSizes(s.CachedPlatformRelease()))
 	view := NodeEnrollView{
 		CSRF:              csrf,
 		CenterOrigin:      s.cfg.PanelOrigin,
@@ -484,6 +486,7 @@ func (s *Server) renderNodeEnroll(w http.ResponseWriter, csrf string, flash cent
 		ManagedDNSEnabled: dnsCfg.Enabled && s.DNSListenAddr() != "",
 		ManagedDNSZone:    dnsCfg.Zone,
 		DefaultTLSPort:    DefaultManagedTLSPort,
+		PackageSizesJSON:  string(sizesJSON),
 	}
 	meta := s.pageMeta(csrf, "nodes", "接入新节点向导", "签发一次性注册令牌并按环境生成部署与 mTLS 注册命令。", "/nodes/enroll", flash, nil)
 	if err := RenderNodeEnrollPage(w, http.StatusOK, meta, view); err != nil {

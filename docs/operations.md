@@ -19,6 +19,8 @@
 | **`aio`**（单容器多实例） | `v3/Dockerfile.node-aio --target xvnc`（`bp-node-aio:v3-xvnc`） | `v3/Dockerfile.node-aio --target selkies`（`bp-node-aio:v3-selkies`） | — | Tier 2 |
 | **`docker`**（DooD 兄弟容器） | `bp-node:v3` + `bp-relay:v3` + `bp-worker:v3-xvnc` | `bp-node:v3` + `bp-relay:v3` + `bp-worker:v3-selkies` | — | **Tier 1** |
 
+> 各部署形态当前正式版本的实测程序包 / 镜像体积，以及「管理中心 / 纯跳板节点 / 算力节点」最低与推荐硬件配置详见 [packages-and-sizing.md](packages-and-sizing.md)；中心 `/nodes/enroll` 接入向导也会按所选形态与显示驱动实时展示对应下载体积。
+
 1. **宿主机单二进制直跑（`native`）**：支持 root `systemd` 服务，也完整支持 **无 root / 仅特定可写目录权限** 部署。
    - **有 root 权限**：运行 `sudo ./scripts/install-node.sh --display xvnc|selkies --bin-dir <安装目录>/bin`（单机需并存体验时可选 `--display both`）安装系统依赖；其中正版 `selkies 2.2.1` 官方 `.deb` 经 SHA-256 校验安装至隔离目录 `/opt/selkies`，不污染宿主机 Python 环境；管理中心向导支持分别指定程序安装目录与数据目录，并直接生成可复制/下载的系统级 `bp-node.service`。
    - **无 root / 仅自有目录权限（纯用户态 `sysroot`）**：`bp-node`（内置 `time/tzdata`）、`bp-display`/`bp-selkies` 及浏览器引擎（默认带 `--no-sandbox`）均无需 root，可将二进制、用户态 `sysroot`、数据目录 `--dir`、日志及临时目录全部收敛在单一可写本地盘目录（如 `$HOME/bp-node`，不支持 NFS/SMB），并以 `systemctl --user`（向导可直接生成下载调用 `bp-node-user` 的用户级 `bp-node.service`）、`tmux` 或 `nohup` 常驻。在无 X11/GTK 预装的 Debian 12/13 或 Ubuntu 24.04 裸机上，直接运行 `install-node.sh --user --prefix "$BP_ROOT" --display xvnc|selkies|both` 即可免 `sudo` 构建纯用户态 `sysroot`（复用宿主机只读 `/var/lib/dpkg/status` 避免冲突 `libc6`，仅对 `Xvnc`/`Xvfb` 套薄层 `proot` + 子进程清理 `trap` 解决 `/usr/bin/xkbcomp` 硬编码，浏览器内核与 Selkies 编码器均 100% 原生直跑；`bp-node` 与 `bp-selkies` 均已兼容 Linux 抽象 X11 套接字 `@/tmp/.X11-unix/X<N>` 与 `$BP_SYSROOT` 中文字体注入）。若宿主机已由管理员预装系统依赖，也可直接跳过 `--user` 用 `bp-node` 启动；非 Debian/Ubuntu（如 Alpine musl / RHEL）或禁用 `ptrace` 的受限容器应选用 `aio` 单容器（Docker / Rootless Podman）。

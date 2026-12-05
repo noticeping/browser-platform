@@ -8,8 +8,8 @@
    - 全仓同一时间只推进一个任务，在 `docs/ACTIVE.md` 记录目标、范围、切片状态、当前检查点、真实执行的验证命令与资源处置。
    - 实施中发现代码与设计不一致时，直接修复实现或原地修订对应常青文档，不单立偏差文件。
    - 整个需求验收收尾后，`docs/ACTIVE.md` 重置为空白待命模板，过程历史由 Git Commit 与 Tag 留档。
-2. **常青说明书（What & How）—— 固定 6 篇 `docs/*.md`**：
-   - 仅保留 [docs/README.md](docs/README.md)、[docs/architecture.md](docs/architecture.md)、[docs/engines.md](docs/engines.md)、[docs/automation-and-ui.md](docs/automation-and-ui.md)、[docs/operations.md](docs/operations.md)、[docs/roadmap.md](docs/roadmap.md)。
+2. **常青说明书（What & How）—— 固定 7 篇 `docs/*.md`**：
+   - 仅保留 [docs/README.md](docs/README.md)、[docs/architecture.md](docs/architecture.md)、[docs/engines.md](docs/engines.md)、[docs/automation-and-ui.md](docs/automation-and-ui.md)、[docs/operations.md](docs/operations.md)、[docs/packages-and-sizing.md](docs/packages-and-sizing.md)、[docs/roadmap.md](docs/roadmap.md)。
    - **只写当前生效事实，原地覆盖更新**；严禁在任何文档顶部或正文追加 `2026-xx-xx` 倒序日期流水账。
 3. **关键取舍笔记（Why）—— `.agents/notes/`**：
    - 非平凡架构/协议/格式/工具链取舍遵循 `write-notes-like-deepseek/SKILL.md`；**优先就地更新同主题笔记**，不为常规切片编码拆碎新建大量笔记。
@@ -21,6 +21,7 @@
 2. **保护现存运行环境与用户文件**：开发与隔离测试全程使用独立目录与独立端口，未经用户明确指令绝不触碰本机正在运行的 `/srv/browser-platform*` 生产实例，保留未跟踪目录 `agent-development-workflow-templates/` 原样不动。
 3. **凭据与资源收尾**：公开记录不得包含凭据、私钥、Cookie、种子或会话 URL；每阶段清理临时测试容器、构建缓存与失败 QA 目录，只做最小充分定向测试与必要的端到端实测，不把静态编译冒充运行验收。
 4. **先定方案、确认再改代码（硬纪律）**：任何功能需求、架构改动或代码修改前，**必须先输出清晰的设计与改动方案，待用户明确确认后才允许修改代码（严禁未经用户确认擅自改代码或派发编码任务）**；未确认前仅允许执行只读检查与方案讨论；实施中若遇到需求边界不明确或架构取舍分歧，也必须立即停下来与用户讨论确认，不擅自猜测扩围。
+5. **发版包体与资源配置同步（硬纪律）**：每次正式发布新版本 Tag（GitHub Actions `Release Binaries & GHCR Images` 全绿并产出 Release 资产与 GHCR 多架构镜像后），必须运行 `./scripts/sync-release-sizes.sh <tag>`，以该版本真实实测的中心/节点各部署方式程序包与镜像体积为依据，**原地更新** [docs/packages-and-sizing.md](docs/packages-and-sizing.md) 及内嵌基线 [v3/internal/selfupdate/release_sizes.json](v3/internal/selfupdate/release_sizes.json)，确保文档与 `/nodes/enroll` 节点接入向导始终反映最新实测体积与资源配置要求。
 
 ## 协作分工（Leader + 本地 Codex）
 

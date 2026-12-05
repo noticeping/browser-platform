@@ -372,6 +372,7 @@ type NodeEnrollView struct {
 	ManagedDNSEnabled bool
 	ManagedDNSZone    string
 	DefaultTLSPort    int
+	PackageSizesJSON  string
 }
 
 type GlobalTemplateRowView struct {

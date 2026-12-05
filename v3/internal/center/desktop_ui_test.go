@@ -158,14 +158,14 @@ func TestDesktopDirectCollabViewOSPersonaWarningsAndEnrollWizard(t *testing.T) {
 	_ = getBody("/view/br-mac-winpersona/nonexistent-vnc.js", http.StatusNotFound)
 
 	enrollHTML := getBody("/nodes/enroll", http.StatusOK)
-	for _, token := range []string{`value="macos"`, `value="windows"`, "macOS 原生桌面", "Windows 原生桌面"} {
+	for _, token := range []string{`value="macos"`, `value="windows"`, "macOS 原生桌面", "Windows 原生桌面", "data-wiz-sizes=", "data-wiz-size-bar", "bp-node-linux-amd64.tar.gz", "bp-node-aio:selkies"} {
 		if !strings.Contains(enrollHTML, token) {
 			t.Fatalf("enroll wizard HTML missing %q", token)
 		}
 	}
 
 	jsBody := getBody("/assets/uikit.js", http.StatusOK)
-	for _, token := range []string{"io.bp.node.plist", "LimitLoadToSessionType", "install-bp-node-task.ps1", "LogonType Interactive", "--detach"} {
+	for _, token := range []string{"io.bp.node.plist", "LimitLoadToSessionType", "install-bp-node-task.ps1", "LogonType Interactive", "--detach", "renderPackageSizes", "wizSizes"} {
 		if !strings.Contains(jsBody, token) {
 			t.Fatalf("uikit.js missing %q", token)
 		}

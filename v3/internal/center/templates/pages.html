@@ -2035,7 +2035,7 @@
 </div>
 {{end}}
 
-<section class="panel" id="wizard" data-node-wizard data-center-origin="{{.CenterOrigin}}" data-managed-dns-enabled="{{if .ManagedDNSEnabled}}1{{else}}0{{end}}" data-managed-dns-zone="{{.ManagedDNSZone}}" data-default-tls-port="{{if gt .DefaultTLSPort 0}}{{.DefaultTLSPort}}{{else}}28443{{end}}">
+<section class="panel" id="wizard" data-node-wizard data-center-origin="{{.CenterOrigin}}" data-managed-dns-enabled="{{if .ManagedDNSEnabled}}1{{else}}0{{end}}" data-managed-dns-zone="{{.ManagedDNSZone}}" data-default-tls-port="{{if gt .DefaultTLSPort 0}}{{.DefaultTLSPort}}{{else}}28443{{end}}" data-wiz-sizes="{{.PackageSizesJSON}}">
   <div class="panel-heading">
     <div>
       <h2>接入新节点命令生成向导</h2>
@@ -2124,6 +2124,15 @@
           <strong>正版 Selkies 2.2</strong>
           <span>WebCodecs 高清串流 + 隔离音频与文件传输</span>
         </label>
+      </div>
+
+      <div class="wiz-size-bar" data-wiz-size-bar>
+        <div class="wiz-size-head">
+          <strong>当前选项程序包体积与资源参考</strong>
+          <span class="badge mono tabular" data-wiz-size-ver></span>
+        </div>
+        <div class="wiz-size-main mono tabular" data-wiz-size-primary></div>
+        <div class="wiz-size-detail" data-wiz-size-detail></div>
       </div>
     </div>
 

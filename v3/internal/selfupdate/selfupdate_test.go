@@ -464,3 +464,62 @@ func writeReleaseJSON(t *testing.T, w http.ResponseWriter, value interface{}) {
 func serverURL(r *http.Request, path string) string {
 	return "http://" + r.Host + path
 }
+
+func TestPackageSizesEmbeddedAndReleaseManifest(t *testing.T) {
+	embedded := DefaultPackageSizes()
+	if embedded.Version == "" {
+		t.Fatal("embedded package sizes missing version")
+	}
+	if embedded.Archives["bp-node-linux-amd64.tar.gz"] <= 0 {
+		t.Fatalf("missing embedded linux amd64 node archive size: %#v", embedded.Archives)
+	}
+	if embedded.Images["bp-node-aio:selkies"].AMD64 <= 0 || embedded.Images["bp-worker:xvnc"].ARM64 <= 0 {
+		t.Fatalf("missing embedded GHCR image sizes: %#v", embedded.Images)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/repos/acme/bp/releases/latest" {
+			writeReleaseJSON(t, w, githubRelease{
+				TagName: "v3.9.0",
+				HTMLURL: "https://example.invalid/releases/v3.9.0",
+				Assets: []githubReleaseAsset{
+					{Name: "bp-node-linux-amd64.tar.gz", BrowserDownloadURL: serverURL(r, "/node.tar.gz"), Size: 11111111},
+					{Name: "release-sizes.json", BrowserDownloadURL: serverURL(r, "/release-sizes.json"), Size: 512},
+				},
+			})
+			return
+		}
+		if r.URL.Path == "/release-sizes.json" {
+			writeReleaseJSON(t, w, PackageSizes{
+				Version:  "v3.9.0",
+				Archives: map[string]int64{"bp-node-linux-arm64.tar.gz": 9999999},
+				Images:   map[string]ImageArchSizes{"bp-node-aio:selkies": {AMD64: 400000000, ARM64: 380000000}},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	checker := NewChecker("acme/bp", server.URL, time.Minute)
+	info := checker.Check(context.Background(), true)
+	if info.Error != "" {
+		t.Fatalf("unexpected release check error: %s", info.Error)
+	}
+	effective := EffectivePackageSizes(info)
+	if effective.Version != "v3.9.0" {
+		t.Fatalf("effective version = %q, want v3.9.0", effective.Version)
+	}
+	if effective.Archives["bp-node-linux-amd64.tar.gz"] != 11111111 {
+		t.Fatalf("amd64 archive size = %d, want 11111111", effective.Archives["bp-node-linux-amd64.tar.gz"])
+	}
+	if effective.Archives["bp-node-linux-arm64.tar.gz"] != 9999999 {
+		t.Fatalf("arm64 archive size = %d, want 9999999", effective.Archives["bp-node-linux-arm64.tar.gz"])
+	}
+	if effective.Images["bp-node-aio:selkies"].AMD64 != 400000000 {
+		t.Fatalf("aio selkies size = %#v", effective.Images["bp-node-aio:selkies"])
+	}
+	if effective.Images["bp-relay"].AMD64 <= 0 {
+		t.Fatalf("expected fallback embedded bp-relay size, got %#v", effective.Images["bp-relay"])
+	}
+}

@@ -66,11 +66,11 @@ check_docs_hygiene() {
     exit 1
   fi
   count=$(find docs -maxdepth 1 -name '*.md' | wc -l | tr -d ' ')
-  if [ "$count" -gt 7 ]; then
-    echo "docs hygiene failed: expected <= 7 markdown files in docs/, got $count" >&2
+  if [ "$count" -gt 8 ]; then
+    echo "docs hygiene failed: expected <= 8 markdown files in docs/, got $count" >&2
     exit 1
   fi
-  if grep -En '^202[0-9]-[0-9]{2}-[0-9]{2}\b' docs/README.md docs/architecture.md docs/engines.md docs/automation-and-ui.md docs/operations.md docs/roadmap.md >/dev/null 2>&1; then
+  if grep -En '^202[0-9]-[0-9]{2}-[0-9]{2}\b' docs/README.md docs/architecture.md docs/engines.md docs/automation-and-ui.md docs/operations.md docs/packages-and-sizing.md docs/roadmap.md >/dev/null 2>&1; then
     echo "docs hygiene failed: date diary lines are forbidden in evergreen docs" >&2
     exit 1
   fi

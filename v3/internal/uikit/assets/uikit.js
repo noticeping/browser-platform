@@ -459,6 +459,13 @@
     const replaceChk = wiz.querySelector('[data-wiz-replace]');
     const advSummary = wiz.querySelector('[data-wiz-advanced-summary]');
     const badgeEl = wiz.querySelector('[data-wiz-tier-badge]');
+    const sizeBarEl = wiz.querySelector('[data-wiz-size-bar]');
+    const sizeVerEl = wiz.querySelector('[data-wiz-size-ver]');
+    const sizePrimaryEl = wiz.querySelector('[data-wiz-size-primary]');
+    const sizeDetailEl = wiz.querySelector('[data-wiz-size-detail]');
+    const pkgSizes = (() => {
+      try { return JSON.parse(wiz.dataset.wizSizes || '{}'); } catch { return {}; }
+    })();
     const outEl = wiz.querySelector('[data-wiz-output]');
     const tabBtns = [...wiz.querySelectorAll('[data-wiz-tab]')];
     const dlBtn = wiz.querySelector('[data-wiz-download]');
@@ -573,10 +580,62 @@
       return defaultTLSPort;
     };
 
+    const fmtMiB = bytes => (bytes > 0 ? `${(bytes / 1048576).toFixed(1)} MiB` : '—');
+
+    const renderPackageSizes = (mode, display, priv) => {
+      if (!sizeBarEl || !sizePrimaryEl || !sizeDetailEl) return;
+      const archives = pkgSizes.archives || {};
+      const images = pkgSizes.images || {};
+      const img = (key, arch) => Number(images[key]?.[arch] || 0);
+      const arc = name => Number(archives[name] || 0);
+      if (sizeVerEl) {
+        sizeVerEl.textContent = pkgSizes.version ? `${pkgSizes.version} 实测` : '实测基线';
+      }
+      if (mode === 'docker') {
+        const wKey = `bp-worker:${display}`;
+        const amd64 = img('bp-node', 'amd64') + img('bp-relay', 'amd64') + img(wKey, 'amd64');
+        const arm64 = img('bp-node', 'arm64') + img('bp-relay', 'arm64') + img(wKey, 'arm64');
+        sizePrimaryEl.textContent = `首次镜像拉取合计：amd64 ${fmtMiB(amd64)} · arm64 ${fmtMiB(arm64)}`;
+        sizeDetailEl.textContent = `压缩层分项（amd64）：bp-node ${fmtMiB(img('bp-node', 'amd64'))} + bp-relay ${fmtMiB(img('bp-relay', 'amd64'))} + ${wKey} ${fmtMiB(img(wKey, 'amd64'))}（不含外置浏览器内核）；算力最低 2C / 2.5 GiB / 20 GiB 盘`;
+        return;
+      }
+      if (mode === 'aio') {
+        const aKey = `bp-node-aio:${display}`;
+        const amd64 = img(aKey, 'amd64');
+        const arm64 = img(aKey, 'arm64');
+        sizePrimaryEl.textContent = `单容器镜像拉取（${aKey}）：amd64 ${fmtMiB(amd64)} · arm64 ${fmtMiB(arm64)}`;
+        sizeDetailEl.textContent = `免挂 docker.sock（解压约 ${display === 'selkies' ? '900' : '800'} MiB，不含外置浏览器内核）；算力最低 2C / 2 GiB / 15 GiB 盘，启动务必带 --shm-size=1g`;
+        return;
+      }
+      if (mode === 'native') {
+        const amd64 = arc('bp-node-linux-amd64.tar.gz');
+        const arm64 = arc('bp-node-linux-arm64.tar.gz');
+        sizePrimaryEl.textContent = `Linux 程序压缩包：amd64 ${fmtMiB(amd64)} · arm64 ${fmtMiB(arm64)}`;
+        const selkiesExtra = display === 'selkies' ? ' + Selkies 官方包 ~25 MiB' : '';
+        if (priv === 'nonroot') {
+          sizeDetailEl.textContent = `含 bp-node / bp-display / bp-selkies；非 Root 裸机首次构建用户态 sysroot 另需 ~120–250 MiB${selkiesExtra}；仅作纯跳板时只需 bp-node 单文件（~15 MiB，1C / 512 MiB 即可），算力最低 2C / 2 GiB / 15 GiB 盘`;
+          return;
+        }
+        sizeDetailEl.textContent = `含 bp-node / bp-display / bp-selkies（解压约 23 MiB${selkiesExtra}，不含外置浏览器内核）；仅作纯跳板时只需 bp-node 单文件（~15 MiB，1C / 512 MiB 即可），算力最低 2C / 2 GiB / 15 GiB 盘`;
+        return;
+      }
+      if (mode === 'macos') {
+        const arm64 = arc('bp-node-darwin-arm64.tar.gz');
+        const amd64 = arc('bp-node-darwin-amd64.tar.gz');
+        sizePrimaryEl.textContent = `macOS 程序压缩包：Apple Silicon (arm64) ${fmtMiB(arm64)} · Intel (amd64) ${fmtMiB(amd64)}`;
+        sizeDetailEl.textContent = '单文件 bp-node 免容器直跑，浏览器 .app 内核接入后按需安装；建议 2 核+ / 4 GiB 内存 / 10 GiB 可用盘';
+        return;
+      }
+      const winAmd64 = arc('bp-node-windows-amd64.tar.gz');
+      sizePrimaryEl.textContent = `Windows 程序压缩包：amd64 ${fmtMiB(winAmd64)}`;
+      sizeDetailEl.textContent = '单文件 bp-node.exe 免容器直跑，浏览器内核接入后按需安装；建议 2 核+ / 4 GiB 内存 / 10 GiB 可用盘';
+    };
+
     const renderCmd = () => {
       const mode = checkedValue(modeRadios, 'docker');
       const display = checkedValue(displayRadios, 'xvnc');
       const priv = checkedValue(privRadios, 'nonroot');
+      renderPackageSizes(mode, display, priv);
       const nodeName = (nameInput?.value || 'edge-node-01').trim();
       const containerName = slugContainer(nodeName);
       const ingress = ingressSel?.value || 'tunnel';

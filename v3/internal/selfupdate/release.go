@@ -21,14 +21,15 @@ type ReleaseAsset struct {
 }
 
 type ReleaseInfo struct {
-	Repo        string                  `json:"repo"`
-	Tag         string                  `json:"tag"`
-	Version     string                  `json:"version"`
-	PublishedAt string                  `json:"published_at,omitempty"`
-	ReleaseURL  string                  `json:"release_url,omitempty"`
-	CheckedAt   int64                   `json:"checked_at"`
-	Assets      map[string]ReleaseAsset `json:"assets,omitempty"`
-	Error       string                  `json:"error,omitempty"`
+	Repo         string                  `json:"repo"`
+	Tag          string                  `json:"tag"`
+	Version      string                  `json:"version"`
+	PublishedAt  string                  `json:"published_at,omitempty"`
+	ReleaseURL   string                  `json:"release_url,omitempty"`
+	CheckedAt    int64                   `json:"checked_at"`
+	Assets       map[string]ReleaseAsset `json:"assets,omitempty"`
+	PackageSizes *PackageSizes           `json:"package_sizes,omitempty"`
+	Error        string                  `json:"error,omitempty"`
 }
 
 type Checker struct {
@@ -131,6 +132,7 @@ func (c *Checker) Check(ctx context.Context, force bool) ReleaseInfo {
 		info.Error = err.Error()
 		return info
 	}
+	c.applyPackageSizes(ctx, release.Assets, &info)
 	c.mu.Lock()
 	c.cached = cloneReleaseInfo(info)
 	c.mu.Unlock()
@@ -226,6 +228,28 @@ func (c *Checker) applySHA256Sums(ctx context.Context, releaseAssets []githubRel
 	return nil
 }
 
+func (c *Checker) applyPackageSizes(ctx context.Context, releaseAssets []githubReleaseAsset, info *ReleaseInfo) {
+	for _, asset := range releaseAssets {
+		if asset.Name != "release-sizes.json" {
+			continue
+		}
+		response, err := c.get(ctx, asset.BrowserDownloadURL)
+		if err != nil {
+			return
+		}
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			return
+		}
+		var parsed PackageSizes
+		if err := json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&parsed); err != nil {
+			return
+		}
+		info.PackageSizes = &parsed
+		return
+	}
+}
+
 func (c *Checker) get(ctx context.Context, target string) (*http.Response, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
@@ -245,6 +269,10 @@ func cloneReleaseInfo(info ReleaseInfo) ReleaseInfo {
 			assets[name] = asset
 		}
 		info.Assets = assets
+	}
+	if info.PackageSizes != nil {
+		copied := clonePackageSizes(*info.PackageSizes)
+		info.PackageSizes = &copied
 	}
 	return info
 }

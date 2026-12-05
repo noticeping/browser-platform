@@ -9,4 +9,5 @@
 3. **[engines.md](engines.md)**：六平台预编译 `Chromix v157` 与 `Camoufox v159` 制品规范、12 区域 / 6 显示内置模板、回环 `ProtocolTarget` 静默 FP5 与 Tier 1 / Tier 2 网络防漏等级。
 4. **[automation-and-ui.md](automation-and-ui.md)**：统一中心控制台与 `uikit` 视觉规范、`xvnc`/`selkies`/`direct` 三正交显示模式与本机协同控制页、中心 `/mcp` 后台回环自动化接口及 `cred-broker` 凭据注入。
 5. **[operations.md](operations.md)**：`--dir` 单目录与 `--detach` 后台部署、Linux（DooD / AIO / Native）与 macOS / Windows 免容器原生桌面接入矩阵、S3/R2 异地备份与全平台在线自更新。
-6. **[roadmap.md](roadmap.md)**：`v3.1`（Linux 容器/原生 + macOS / Windows 免容器原生桌面）当前已交付基线与后续演进边界。
+6. **[packages-and-sizing.md](packages-and-sizing.md)**：当前正式版本中心与节点各部署方式（原生 / AIO / Docker DooD / macOS / Windows）的实测程序包与镜像体积、外置浏览器引擎占用，以及纯跳板节点 vs 算力节点最低/推荐资源配置。
+7. **[roadmap.md](roadmap.md)**：`v3.1`（Linux 容器/原生 + macOS / Windows 免容器原生桌面）当前已交付基线与后续演进边界。
