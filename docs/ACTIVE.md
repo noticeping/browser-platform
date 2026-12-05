@@ -1,6 +1,6 @@
 # 当前活跃任务：待命（无进行中需求）
 
-- **目标与分支**：暂无进行中需求（当前基线位于 `main`，已合入 CI 自动中文结构化 Release Notes 生成与 `/settings?tab=system` 目标版本更新说明展示，全部定向与全量 `./scripts/ci-check.sh` 均已通过）。
+- **目标与分支**：暂无进行中需求（当前基线位于 `main`，已合入 macOS / Windows 原生桌面实例「纯净人工模式（禁调试端口）」单实例开关及新建/策略/本机协同页 UI，全部定向与全量 `./scripts/ci-check.sh` 均已通过）。
 - **环境安全边界**：所有新任务单测与隔离实测继续使用独立临时目录与回环端口，未经用户明确指令不触碰 `/srv/browser-platform*` 生产目录，保留 `agent-development-workflow-templates/` 原样不动，公开记录零凭据。
 
 ## 切片进度表

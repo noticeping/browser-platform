@@ -48,15 +48,17 @@ func parsePolicyForm(r *http.Request) noderuntime.BrowserPolicy {
 	if diskWarnMode == "custom" && (diskWarnMiB < noderuntime.MinCacheLimitMiB || diskWarnMiB > noderuntime.MaxProfileDiskWarnMiB) {
 		diskWarnMiB = noderuntime.DefaultProfileDiskWarnMiB
 	}
+	disableControlPort := strings.TrimSpace(r.FormValue("disable_control_port"))
 	return noderuntime.BrowserPolicy{
-		SessionMode:    sessionMode,
-		StartURL:       strings.TrimSpace(r.FormValue("start_url")),
-		IdleMode:       idleMode,
-		IdleMinutes:    idleMin,
-		CacheLimitMode: cacheMode,
-		CacheLimitMiB:  cacheMiB,
-		DiskWarnMode:   diskWarnMode,
-		DiskWarnMiB:    diskWarnMiB,
+		SessionMode:        sessionMode,
+		StartURL:           strings.TrimSpace(r.FormValue("start_url")),
+		IdleMode:           idleMode,
+		IdleMinutes:        idleMin,
+		CacheLimitMode:     cacheMode,
+		CacheLimitMiB:      cacheMiB,
+		DiskWarnMode:       diskWarnMode,
+		DiskWarnMiB:        diskWarnMiB,
+		DisableControlPort: disableControlPort == "1" || disableControlPort == "on" || disableControlPort == "true",
 	}
 }
 
@@ -176,6 +178,8 @@ func (s *Server) cleanBrowserDownloadsAction(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) updateBrowserPolicyAction(w http.ResponseWriter, r *http.Request, sessionID, browserID string) {
 	parsed := parsePolicyForm(r)
+	hasDirectPolicy := r.FormValue("has_direct_policy") == "1"
+	controlPortChanged := false
 	_, err := s.UpdateBrowserPolicy(r.Context(), browserID, func(p *noderuntime.BrowserPolicy) error {
 		p.IdleMode = parsed.IdleMode
 		p.IdleMinutes = parsed.IdleMinutes
@@ -183,6 +187,10 @@ func (s *Server) updateBrowserPolicyAction(w http.ResponseWriter, r *http.Reques
 		p.CacheLimitMiB = parsed.CacheLimitMiB
 		p.DiskWarnMode = parsed.DiskWarnMode
 		p.DiskWarnMiB = parsed.DiskWarnMiB
+		if hasDirectPolicy {
+			controlPortChanged = p.DisableControlPort != parsed.DisableControlPort
+			p.DisableControlPort = parsed.DisableControlPort
+		}
 		return nil
 	})
 	if err != nil {
@@ -190,7 +198,11 @@ func (s *Server) updateBrowserPolicyAction(w http.ResponseWriter, r *http.Reques
 		http.Redirect(w, r, "/browsers/"+browserID+"?tab=policy", http.StatusSeeOther)
 		return
 	}
-	s.setFlash(sessionID, "浏览器空闲自动停止与缓存限额策略已生效", "success")
+	notice := "浏览器空闲自动停止与缓存限额策略已生效"
+	if controlPortChanged {
+		notice = "浏览器运行策略已保存（纯净人工模式开关将在下次启动/重启浏览器后生效）"
+	}
+	s.setFlash(sessionID, notice, "success")
 	http.Redirect(w, r, "/browsers/"+browserID+"?tab=policy", http.StatusSeeOther)
 }
 

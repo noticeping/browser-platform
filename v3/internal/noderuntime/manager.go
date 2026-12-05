@@ -168,12 +168,14 @@ func (m *Manager) reconcileStartup() {
 		}
 		if browser.Config.DisplayDriver == "direct" {
 			entry.userDataDir = filepath.Join(entry.profileDir, "engine-data")
-			_, entry.controlProtocol, _ = engines.ResolveAutomationTarget(browser.Config.Engine, "")
-			if entry.controlProtocol == "cdp" {
-				entry.controlEndpointFile = "DevToolsActivePort"
-			}
-			if entry.controlProtocol == "bidi" {
-				entry.controlEndpointFile = "WebDriverBiDiServer.json"
+			if !ParseBrowserPolicy(browser.Config.PolicyJSON).DisableControlPort {
+				_, entry.controlProtocol, _ = engines.ResolveAutomationTarget(browser.Config.Engine, "")
+				if entry.controlProtocol == "cdp" {
+					entry.controlEndpointFile = "DevToolsActivePort"
+				}
+				if entry.controlProtocol == "bidi" {
+					entry.controlEndpointFile = "WebDriverBiDiServer.json"
+				}
 			}
 		}
 		m.mu.Lock()
@@ -414,7 +416,10 @@ func (m *Manager) Start(ctx context.Context, browserID string, unlock UnlockMate
 	}
 	cacheLimitMiB := EffectiveCacheLimitMiB(policy, defaults)
 	controlProtocol := ""
-	if browser.Config.DisplayDriver == "direct" {
+	if browser.Config.DisplayDriver == "direct" && policy.DisableControlPort && len(pendingFiles) > 0 {
+		return rollbackResources(errors.New("该实例包含待导入的跨系统会话，请先关闭纯净人工模式完成首次启动导入后再重新开启"))
+	}
+	if browser.Config.DisplayDriver == "direct" && !policy.DisableControlPort {
 		_, controlProtocol, err = engines.ResolveAutomationTarget(browser.Config.Engine, "")
 		if err != nil {
 			return rollbackResources(err)

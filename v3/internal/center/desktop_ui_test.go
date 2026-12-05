@@ -113,7 +113,7 @@ func TestDesktopDirectCollabViewOSPersonaWarningsAndEnrollWizard(t *testing.T) {
 	}
 
 	dirHTML := getBody("/", http.StatusOK)
-	for _, token := range []string{"桌面运行中", "协同控制", "桌面打开", "Direct", "跨平台人格提示"} {
+	for _, token := range []string{"桌面运行中", "协同控制", "桌面打开", "Direct", "跨平台人格提示", "data-direct-pure-wrap", `name="disable_control_port"`} {
 		if !strings.Contains(dirHTML, token) {
 			t.Fatalf("directory HTML missing %q", token)
 		}
@@ -127,7 +127,7 @@ func TestDesktopDirectCollabViewOSPersonaWarningsAndEnrollWizard(t *testing.T) {
 	}
 
 	detailHTML := getBody("/browsers/br-mac-winpersona", http.StatusOK)
-	for _, token := range []string{"跨平台人格提示", "本机桌面弹窗 (Direct)", `data-browser-os-persona="windows"`, `&#34;goos&#34;:&#34;windows&#34;`} {
+	for _, token := range []string{"跨平台人格提示", "本机桌面弹窗 (Direct)", `data-browser-os-persona="windows"`, `&#34;goos&#34;:&#34;windows&#34;`, `name="has_direct_policy"`, "原生桌面纯净人工模式"} {
 		if !strings.Contains(detailHTML, token) {
 			t.Fatalf("browser detail HTML missing %q", token)
 		}
@@ -165,7 +165,7 @@ func TestDesktopDirectCollabViewOSPersonaWarningsAndEnrollWizard(t *testing.T) {
 	}
 
 	jsBody := getBody("/assets/uikit.js", http.StatusOK)
-	for _, token := range []string{"io.bp.node.plist", "LimitLoadToSessionType", "install-bp-node-task.ps1", "LogonType Interactive", "--detach", "renderPackageSizes", "wizSizes"} {
+	for _, token := range []string{"io.bp.node.plist", "LimitLoadToSessionType", "install-bp-node-task.ps1", "LogonType Interactive", "--detach", "renderPackageSizes", "wizSizes", "data-direct-pure-wrap"} {
 		if !strings.Contains(jsBody, token) {
 			t.Fatalf("uikit.js missing %q", token)
 		}

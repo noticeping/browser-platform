@@ -46,6 +46,11 @@ func (s *Server) centerFingerprintCheck(w http.ResponseWriter, r *http.Request, 
 	}
 	observed := request.Observed
 	if observed == nil {
+		if browser.Config.DisplayDriver == "direct" && noderuntime.ParseBrowserPolicy(browser.Config.PolicyJSON).DisableControlPort {
+			s.writeNodeActionError(w, http.StatusConflict, "fingerprint probe failed", "fp5", browserID,
+				errors.New("该实例已开启纯净人工模式（零调试端口），不支持后台静默 FP5 自检；如需自检请先在「运行策略」中关闭该开关并重启实例"))
+			return
+		}
 		observed, err = s.probeFingerprint(r.Context(), browserID)
 		if err != nil {
 			s.writeNodeActionError(w, http.StatusBadGateway, "fingerprint probe failed", "fp5", browserID, err)

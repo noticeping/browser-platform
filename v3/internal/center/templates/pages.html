@@ -368,6 +368,13 @@
         </label>
       </div>
       <div class="notice warning" data-os-persona-warn hidden></div>
+      <div class="policy-zone" data-direct-pure-wrap hidden>
+        <label class="check-label">
+          <input type="checkbox" name="disable_control_port" value="1" data-direct-pure-input{{if .Clone.DisableControlPort}} checked{{end}}>
+          <span><strong>纯净人工模式（禁调试端口）</strong> · 不开启本地 <code>127.0.0.1</code> CDP/BiDi 调试口，适合极高风控站点</span>
+        </label>
+        <p class="field-help">开启后进程与双击原版浏览器一致；同时停用 MCP 自动化、后台静默 FP5 自检与跨系统逻辑会话导入，同系统胶囊封存/恢复正常，后续可随时在「运行策略」中开关。</p>
+      </div>
       <div class="form-two-col">
         <label>地区与语言预设
           <select name="region_id">
@@ -872,7 +879,7 @@
       <form method="post" action="/browsers/{{.Browser.ID}}/fingerprint-check" style="margin:0">
         <input type="hidden" name="csrf" value="{{.CSRF}}">
         <input type="hidden" name="return" value="/browsers/{{.Browser.ID}}?tab=fingerprint">
-        <button type="submit" class="btn-primary btn-sm"{{if not .Browser.IsRunning}} disabled title="请先启动浏览器实例再执行实时 JS 体检"{{end}}>{{icon "fingerprint"}}{{if .Browser.IsRunning}}立即执行 FP5 实时自检{{else}}请先启动实例再体检{{end}}</button>
+        <button type="submit" class="btn-primary btn-sm"{{if or (not .Browser.IsRunning) (and (eq .Browser.DisplayDriver "direct") .Browser.DisableControlPort)}} disabled title="{{if and (eq .Browser.DisplayDriver "direct") .Browser.DisableControlPort}}纯净人工模式已禁用调试端口，如需自检请先在「运行策略」关闭该开关并重启实例{{else}}请先启动浏览器实例再执行实时 JS 体检{{end}}"{{end}}>{{icon "fingerprint"}}{{if and (eq .Browser.DisplayDriver "direct") .Browser.DisableControlPort}}纯净模式已禁自检{{else if .Browser.IsRunning}}立即执行 FP5 实时自检{{else}}请先启动实例再体检{{end}}</button>
       </form>
     </div>
     {{if .FP5}}
@@ -1036,6 +1043,21 @@
           </div>
           <p class="field-help">当前生效：<strong>{{.Browser.DiskWarnSummary}}</strong>。重度站点（如网盘、Telegram、Discord）常驻较大 <code>IndexedDB</code> 时，可在此单独调高或关闭预警。</p>
         </div>
+
+        {{if eq .Browser.DisplayDriver "direct"}}
+        <div class="policy-zone">
+          <input type="hidden" name="has_direct_policy" value="1">
+          <div class="policy-zone-head">
+            <strong>原生桌面纯净人工模式（macOS / Windows）</strong>
+            {{if .Browser.DisableControlPort}}<span class="badge info">已开启 · 零调试端口</span>{{else}}<span class="badge">默认开启回环控制</span>{{end}}
+          </div>
+          <label class="check-label">
+            <input type="checkbox" name="disable_control_port" value="1"{{if .Browser.DisableControlPort}} checked{{end}}>
+            <span>禁用本地 <code>127.0.0.1</code> 调试端口（不传 <code>--remote-debugging-port</code>，仅人工操作）</span>
+          </label>
+          <p class="field-help">可随时来回切换，保存后于<strong>下次启动或重启浏览器</strong>时生效。开启后进程完全零调试端口，同系统 <code>.bpbundle</code> 封存、恢复与云备份均正常；将停用 MCP 自动化、后台静默 FP5 自检与跨系统逻辑会话自动导入。</p>
+        </div>
+        {{end}}
 
         <div class="form-actions"><button type="submit" class="btn-primary">保存运行策略</button></div>
       </form>
@@ -1226,6 +1248,7 @@
       </div>
       <div class="inline-chips">
         <span class="badge info">本机桌面弹窗 (Direct)</span>
+        {{if .Browser.DisableControlPort}}<span class="badge success">纯净人工 · 零调试端口</span>{{end}}
         <span class="badge {{.Browser.StateTone}}"><span class="badge-dot"></span>{{.Browser.StateLabel}}</span>
       </div>
     </div>
@@ -1235,7 +1258,11 @@
       {{end}}
       <div class="notice info" role="status">
         <div>
+          {{if .Browser.DisableControlPort}}
+          <strong>纯净人工模式说明：</strong>浏览器窗口直接在节点 <strong>{{.Node.Name}}</strong> 的已登录本机桌面运行，且已<strong>彻底禁用本地 <code>127.0.0.1</code> 调试端口</strong>（已关闭 MCP 自动化与后台静默 FP5 自检，进程环境与双击原版浏览器一致）。在节点桌面关闭窗口（<code>❌</code>）或点击右上角「停止并封存」，仍会自动排空子进程并加密封存 <code>.bpbundle</code> 胶囊；如需恢复自检或 MCP，可在「运行策略」中随时关闭此开关并重启实例。
+          {{else}}
           <strong>原生桌面运行说明：</strong>浏览器窗口直接在节点 <strong>{{.Node.Name}}</strong> 的已登录本机桌面弹出运行，无需远程视频流编码。AI / MCP 工具通过节点本地 <code>127.0.0.1</code> 回环协议在后台无感执行截图、点击与输入，不会抢占您的宿主机鼠标焦点；在节点桌面直接点击窗口关闭按钮（<code>❌</code>）或点击右上角「停止并封存」，均会自动排空子进程并加密封存 <code>.bpbundle</code> 胶囊。
+          {{end}}
         </div>
       </div>
       <dl class="detail-grid">

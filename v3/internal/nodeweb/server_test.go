@@ -1,6 +1,7 @@
 package nodeweb
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -390,6 +391,144 @@ func TestMCPDispatchesDirectBrowserToProtocolTarget(t *testing.T) {
 	if capabilities := protocolTarget.Capabilities(); !capabilities.VisualInput || !capabilities.Lifecycle {
 		t.Fatalf("direct MCP target capabilities = %+v", capabilities)
 	}
+}
+
+func TestDirectBrowserPureManualModeDisablesControlPortAndGuardsFP5AndMCP(t *testing.T) {
+	root := t.TempDir()
+	backend := &capturingDirectBackend{}
+	node, err := New(Config{Dir: root, PanelOrigin: "http://127.0.0.1", RecoveryPassphrase: "test-node-recovery-passphrase",
+		Backend: "native", EngineRoot: filepath.Join(root, "engines"), RuntimeBackend: backend})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := node.Close(); err != nil {
+			t.Errorf("close node: %v", err)
+		}
+	})
+
+	createPure := func(id, engine string) {
+		t.Helper()
+		if err := node.store.CreateBrowser(id, 1); err != nil {
+			t.Fatal(err)
+		}
+		fp, err := json.Marshal(noderuntime.FingerprintConfig{
+			Seed: 17, Persona: fptemplates.DeriveRoundPersona(id, engine, "round", ""),
+			Region: fptemplates.BuiltinRegions()[0], Display: fptemplates.BuiltinDisplays()[0], OSPersona: "macos",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pol, err := json.Marshal(noderuntime.BrowserPolicy{SessionMode: "persistent", DisableControlPort: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := node.store.UpdateBrowserConfig(id, func(config *sqlstore.BrowserConfig) error {
+			config.Engine = engine
+			config.DisplayDriver = "direct"
+			config.FingerprintJSON = string(fp)
+			config.PolicyJSON = string(pol)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := node.manager.Start(context.Background(), id, noderuntime.UnlockMaterial{}); err != nil {
+			t.Fatalf("start %s (%s): %v", id, engine, err)
+		}
+		spec := backend.lastSpec(id)
+		if spec.Launch.ControlProtocol != "" || spec.Launch.ControlEndpointFile != "" {
+			t.Fatalf("pure manual %s unexpectedly enabled control protocol: %+v", engine, spec.Launch)
+		}
+		for _, arg := range spec.Launch.Args {
+			if strings.Contains(arg, "remote-debugging-port") {
+				t.Fatalf("pure manual %s passed remote debugging arg: %v", engine, spec.Launch.Args)
+			}
+		}
+	}
+
+	createPure("pure-chromix", "chromix")
+	createPure("pure-camoufox", "camoufox")
+
+	if _, err := node.manager.ProtocolTarget(context.Background(), "pure-chromix"); err == nil {
+		t.Fatal("expected ProtocolTarget error in pure manual mode")
+	}
+	target, err := (mcpTargets{server: node}).Target("pure-chromix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := target.Screenshot(context.Background()); err == nil || !strings.Contains(err.Error(), "纯净人工模式") {
+		t.Fatalf("expected pure manual MCP error, got %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/_center/browsers/pure-chromix/fingerprint-check", bytes.NewReader([]byte(`{}`)))
+	node.centerFingerprintCheck(rec, req, "pure-chromix")
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "纯净人工模式") {
+		t.Fatalf("expected 409 pure manual FP5 guard, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Toggle pure manual mode OFF via policy and restart -> control port re-enables cleanly.
+	if err := node.manager.Stop(context.Background(), "pure-chromix"); err != nil {
+		t.Fatal(err)
+	}
+	stopDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(stopDeadline) {
+		b, err := node.store.LoadBrowser("pure-chromix")
+		if err == nil && b.RunState == "stopped" && !node.manager.IsRunning("pure-chromix") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	polOff, _ := json.Marshal(noderuntime.BrowserPolicy{
+		SessionMode: "persistent", IdleMode: "inherit", CacheLimitMode: "inherit", DiskWarnMode: "inherit", DisableControlPort: false,
+	})
+	polRec := httptest.NewRecorder()
+	polReq := httptest.NewRequest(http.MethodPost, "/_center/browsers/pure-chromix/policy", bytes.NewReader(polOff))
+	node.centerBrowserPolicy(polRec, polReq, "pure-chromix")
+	if polRec.Code != http.StatusOK {
+		t.Fatalf("disable pure manual mode status = %d %s", polRec.Code, polRec.Body.String())
+	}
+	if _, err := node.manager.Start(context.Background(), "pure-chromix", noderuntime.UnlockMaterial{}); err != nil {
+		t.Fatal(err)
+	}
+	reEnabled := backend.lastSpec("pure-chromix")
+	if reEnabled.Launch.ControlProtocol != "cdp" || reEnabled.Launch.ControlEndpointFile != "DevToolsActivePort" {
+		t.Fatalf("expected CDP restored after disabling pure manual mode, got %+v", reEnabled.Launch)
+	}
+}
+
+type capturingDirectBackend struct {
+	mu    sync.Mutex
+	specs map[string]noderuntime.BackendStartSpec
+}
+
+func (*capturingDirectBackend) Name() string       { return "native" }
+func (*capturingDirectBackend) IsolationTier() int { return 2 }
+func (*capturingDirectBackend) Reattach(context.Context) ([]noderuntime.InstanceHandle, error) {
+	return nil, nil
+}
+func (b *capturingDirectBackend) Start(_ context.Context, spec noderuntime.BackendStartSpec) (noderuntime.InstanceHandle, error) {
+	b.mu.Lock()
+	if b.specs == nil {
+		b.specs = make(map[string]noderuntime.BackendStartSpec)
+	}
+	b.specs[spec.BrowserID] = spec
+	b.mu.Unlock()
+	if spec.Launch.ControlEndpointFile != "" {
+		endpointPath := filepath.Join(spec.ProfileDir, "engine-data", spec.Launch.ControlEndpointFile)
+		if err := os.MkdirAll(filepath.Dir(endpointPath), 0o700); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(endpointPath, []byte("1\n/devtools/browser/mock\n"), 0o600); err != nil {
+			return nil, err
+		}
+	}
+	return &protocolTargetTestHandle{id: spec.BrowserID, exited: make(chan noderuntime.ExitEvent, 1)}, nil
+}
+func (b *capturingDirectBackend) lastSpec(id string) noderuntime.BackendStartSpec {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.specs[id]
 }
 
 type protocolTargetTestBackend struct{}

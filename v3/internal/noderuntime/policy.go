@@ -36,8 +36,9 @@ type BrowserPolicy struct {
 	DiskWarnMiB       int              `json:"disk_warn_mib,omitempty"`
 	AccountPoolFolder string           `json:"account_pool_folder"`
 	Accounts          []BrowserAccount `json:"accounts"`
-	CollabAllowed     *bool            `json:"collab_allowed,omitempty"`
-	CollabReadOnly    bool             `json:"collab_read_only,omitempty"`
+	CollabAllowed      *bool            `json:"collab_allowed,omitempty"`
+	CollabReadOnly     bool             `json:"collab_read_only,omitempty"`
+	DisableControlPort bool             `json:"disable_control_port,omitempty"`
 }
 
 type CollabState struct {

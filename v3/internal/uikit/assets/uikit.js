@@ -1558,6 +1558,8 @@
     const engineHint = form.querySelector('[data-node-engine-hint]');
     const driverHint = form.querySelector('[data-node-driver-hint]');
     const personaWarn = form.querySelector('[data-os-persona-warn]');
+    const pureWrap = form.querySelector('[data-direct-pure-wrap]');
+    const pureInput = form.querySelector('[data-direct-pure-input]');
     if (!nodeSel && !form.dataset.nodeGoos) return;
 
     const syncCaps = () => {
@@ -1625,9 +1627,16 @@
             : '该节点尚未上报可用显示驱动。';
         }
       }
+
+      if (pureWrap) {
+        const isDirect = driverSel ? driverSel.value === 'direct' : false;
+        pureWrap.hidden = !isDirect;
+        if (!isDirect && pureInput) pureInput.checked = false;
+      }
     };
 
     nodeSel?.addEventListener('change', syncCaps);
+    driverSel?.addEventListener('change', syncCaps);
     personaSel?.addEventListener('change', syncCaps);
     syncCaps();
   });

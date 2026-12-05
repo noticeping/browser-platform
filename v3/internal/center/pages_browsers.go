@@ -65,7 +65,8 @@ func (s *Server) renderDirectory(w http.ResponseWriter, r *http.Request, csrf st
 				DisplayDriver: row.DisplayDriver, RegionID: row.RegionID, DisplayID: row.DisplayID,
 				CacheMode: row.CacheMode, LeasePolicy: row.LeasePolicy,
 				SessionMode: row.SessionMode, StartURL: row.StartURL,
-				TagsCSV: row.TagsCSV, Notes: row.Notes,
+				DisableControlPort: row.DisableControlPort,
+				TagsCSV:            row.TagsCSV, Notes: row.Notes,
 			}
 		}
 		view.Browsers = append(view.Browsers, row)
@@ -283,6 +284,9 @@ func (s *Server) browserSummary(browser sqlstore.CenterBrowserRecord, node sqlst
 			if policy.DiskWarnMiB == 0 {
 				policy.DiskWarnMiB = storedPolicy.DiskWarnMiB
 			}
+			if snapshot.PolicyJSON == "" {
+				policy.DisableControlPort = storedPolicy.DisableControlPort
+			}
 		}
 	}
 	sessionModeLabel := "普通浏览器"
@@ -356,7 +360,8 @@ func (s *Server) browserSummary(browser sqlstore.CenterBrowserRecord, node sqlst
 		ProcessMemMiB: snapshot.ProcessMemMiB, ActiveRound: snapshot.ActiveRound,
 		PinnedSnapshotsCount: snapshot.PinnedSnapshotsCount, Collab: snapshot.CollabState,
 		NodeGOOS: nodeCaps.GOOS, NodeGOARCH: nodeCaps.GOARCH,
-		OSPersonaMismatch: osPersonaMismatchWarning(nodeCaps.GOOS, osPersona),
+		OSPersonaMismatch:  osPersonaMismatchWarning(nodeCaps.GOOS, osPersona),
+		DisableControlPort: policy.DisableControlPort,
 	}
 }
 
@@ -914,6 +919,9 @@ func (s *Server) createBrowser(w http.ResponseWriter, r *http.Request, sessionID
 		osPersona = "windows"
 	}
 	browserPolicy := parsePolicyForm(r)
+	if displayDriver != "direct" {
+		browserPolicy.DisableControlPort = false
+	}
 	policyBytes, _ := json.Marshal(browserPolicy)
 	created, err := s.CreateManagedBrowser(ManagedBrowserConfig{
 		BrowserID: browserID, OwnerNodeID: ownerNodeID, Name: strings.TrimSpace(r.FormValue("name")),

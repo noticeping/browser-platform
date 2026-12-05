@@ -110,6 +110,7 @@ type BrowserSummaryRow struct {
 	NodeGOOS               string
 	NodeGOARCH             string
 	OSPersonaMismatch      string
+	DisableControlPort     bool
 }
 
 type DirectBrowserControlView struct {
@@ -228,10 +229,11 @@ type ClonePrefill struct {
 	DisplayID     string
 	CacheMode     string
 	LeasePolicy   string
-	SessionMode   string
-	StartURL      string
-	TagsCSV       string
-	Notes         string
+	SessionMode        string
+	StartURL           string
+	DisableControlPort bool
+	TagsCSV            string
+	Notes              string
 }
 
 type DirectoryView struct {

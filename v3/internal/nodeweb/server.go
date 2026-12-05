@@ -136,7 +136,9 @@ type proxyConfig struct {
 
 type mcpController struct{ server *Server }
 type mcpTargets struct{ server *Server }
-type unavailableTarget struct{}
+type unavailableTarget struct {
+	reason string
+}
 
 type nodeMCPTokenValidator struct {
 	tunnelToken string
@@ -1148,8 +1150,12 @@ func (controller mcpController) EndOperation(ctx context.Context, browserID stri
 }
 
 func (targets mcpTargets) Target(browserID string) (mcpserver.AutomationTarget, error) {
-	if _, err := targets.server.store.LoadBrowser(browserID); err != nil {
+	browser, err := targets.server.store.LoadBrowser(browserID)
+	if err != nil {
 		return nil, err
+	}
+	if browser.Config.DisplayDriver == "direct" && noderuntime.ParseBrowserPolicy(browser.Config.PolicyJSON).DisableControlPort {
+		return unavailableTarget{reason: "该实例已开启纯净人工模式（零调试端口），已禁用 MCP 自动化控制；如需使用请先在「运行策略」中关闭该开关并重启实例"}, nil
 	}
 	if display := targets.server.manager.DisplayEnv(browserID); display != "" {
 		return noderuntime.NewX11Target(display), nil
@@ -1166,42 +1172,49 @@ func (targets mcpTargets) Target(browserID string) (mcpserver.AutomationTarget, 
 	return unavailableTarget{}, nil
 }
 
+func (u unavailableTarget) err() error {
+	if u.reason != "" {
+		return errors.New(u.reason)
+	}
+	return errors.New("automation target unavailable")
+}
+
 func (unavailableTarget) Capabilities() mcpserver.TargetCapabilities {
 	return mcpserver.TargetCapabilities{Lifecycle: true}
 }
 
-func (unavailableTarget) Screenshot(context.Context) ([]byte, error) {
-	return nil, errors.New("automation target unavailable")
+func (u unavailableTarget) Screenshot(context.Context) ([]byte, error) {
+	return nil, u.err()
 }
-func (unavailableTarget) Click(context.Context, int, int, string) error {
-	return errors.New("automation target unavailable")
+func (u unavailableTarget) Click(context.Context, int, int, string) error {
+	return u.err()
 }
-func (unavailableTarget) Move(context.Context, int, int) error {
-	return errors.New("automation target unavailable")
+func (u unavailableTarget) Move(context.Context, int, int) error {
+	return u.err()
 }
-func (unavailableTarget) Drag(context.Context, int, int, int, int, string) error {
-	return errors.New("automation target unavailable")
+func (u unavailableTarget) Drag(context.Context, int, int, int, int, string) error {
+	return u.err()
 }
-func (unavailableTarget) TypeText(context.Context, string) error {
-	return errors.New("automation target unavailable")
+func (u unavailableTarget) TypeText(context.Context, string) error {
+	return u.err()
 }
-func (unavailableTarget) PressKey(context.Context, string) error {
-	return errors.New("automation target unavailable")
+func (u unavailableTarget) PressKey(context.Context, string) error {
+	return u.err()
 }
-func (unavailableTarget) Scroll(context.Context, int, int, int, int) error {
-	return errors.New("automation target unavailable")
+func (u unavailableTarget) Scroll(context.Context, int, int, int, int) error {
+	return u.err()
 }
-func (unavailableTarget) Navigate(context.Context, string) error {
-	return errors.New("automation target unavailable")
+func (u unavailableTarget) Navigate(context.Context, string) error {
+	return u.err()
 }
-func (unavailableTarget) WaitStable(context.Context) error {
-	return errors.New("automation target unavailable")
+func (u unavailableTarget) WaitStable(context.Context) error {
+	return u.err()
 }
-func (unavailableTarget) GetClipboard(context.Context) (string, error) {
-	return "", errors.New("automation target unavailable")
+func (u unavailableTarget) GetClipboard(context.Context) (string, error) {
+	return "", u.err()
 }
-func (unavailableTarget) SetClipboard(context.Context, string) error {
-	return errors.New("automation target unavailable")
+func (u unavailableTarget) SetClipboard(context.Context, string) error {
+	return u.err()
 }
 
 func (s *Server) sealProxy(proxy proxyConfig) ([]byte, error) {
