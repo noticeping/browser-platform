@@ -11,6 +11,9 @@
 
 ## 后续可选演进边界（按真实需求驱动 · 暂未排期）
 
+- **原生桌面（macOS / Windows）本机 VNC 桥接网页看屏（`127.0.0.1:5900` → 现有 noVNC + mTLS 隧道）**：
+  - 统一覆盖无屏 **Mac mini**（配合 HDMI 显卡欺骗器与自动登录）、普通 **MacBook** 及任意 **Windows 电脑**，由 `bp-node` 将本机回环 RFB/VNC 服务（macOS 系统自带屏幕共享，或 Windows 仅监听 `127.0.0.1:5900` 的轻量 TightVNC / UltraVNC）经现有 `mTLS` 反向通道、中心 2FA 鉴权与 `noVNC` 网页界面直接转发至任意设备浏览器（零公网端口、零外部远程软件，并复用右下角账号凭据 / 2FA 一键复制悬浮窗）；
+  - 默认关闭、按节点显式启用（兼顾日常主力机桌面隐私），打开指定浏览器画面时按进程 PID 将对应窗口置顶，与 **「纯净人工模式（零调试端口）」** 100% 兼容，并在 UI 明确标注单宿主机单桌面单光标（同一时间仅支持单人操控前台窗口）的物理边界；对于专机专用的无屏 Mac mini，后续亦可扩展基于本机 VNC 流的纯视觉键鼠零调试端口 MCP 能力；
 - **双内核指纹真实度与区分度专项（Chromix + Camoufox）**：
   - **`Chromix`（Chromium 157）一致性补齐**：保留内核原生 `--fingerprint=<seed>`、`--fingerprint-gpu-backend=native` 与种子化像素/音频噪点，按实例 `Seed` 与地区/OS 模板确定性补充 `--fingerprint-platform-version`（OS 小版本）、`--fingerprint-taskbar-height`（真实 `availHeight` 差值）、跨 OS 时的 `--fingerprint-windows-font-metrics` / `--fingerprint-font-policy`、按地区对齐的 `--fingerprint-keyboard-layout` / `--fingerprint-sapi-voices`，以及可选的代理出口联动 `--fingerprint-geolocation` / `--fingerprint-webrtc-ip`（GPU 扩展仅采纳与目标 OS/ANGLE 能力实测一致的真机参数白名单，不破坏底层一致性）；
   - **`Camoufox`（Firefox 159）真实硬件画像池**：顺应上游 `156–159` 移除 `canvas:seed` / `fonts:spacing_seed` / `audio:seed` 后转向真实设备画像注入的路线，在纯 Go `CamoufoxPlugin` 中内置按 `OSPersona + Seed` 确定性抽签且跨重启固定的真实设备画像池（`webGl:vendor/renderer/parameters/extensions/shaderPrecisionFormats`、`AudioContext:*`、`mediaDevices:*`、`cpu:arch/manufacturer`、`fonts`、`voices`），并清理历史旧版 Camoufox 遗留种子字段；
