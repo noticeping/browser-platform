@@ -41,7 +41,7 @@
    - **单节点三模式并存（`/nodes → 配置`）**：
      - `手动直连域名 / 仅中心转发`：沿用自定义域名或纯中心转发；
      - `受管 DNS + 节点 Caddy 反代 (443)`：中心自动分配默认 `n-<节点ID前8位>.<zone>`（支持可选自定义前缀，同机回环/NAT 节点可填公网 IP 覆写），直接复制弹窗给出的 3 行 Caddyfile 片段即可共享 443；
-     - `受管 DNS + 节点内置自动 HTTPS (DNS-01)`：节点显式增加 `--tls-listen :28443` 并放行该 TCP 端口（零冲突保留现有 `17980` 与节点 Caddy；**接入新节点向导 `/nodes/enroll`** 支持在 Docker / AIO / Native 全形态下直接勾选一键生成对应端口映射与 `--tls-listen` 参数）；`bp-node` 经 mTLS 限权接口 `POST /api/v3/nodes/<id>/acme-dns01` 自动申请并热加载 Let's Encrypt 证书，私钥 `0600` 存于 `<dir>/acme/` 永不外泄，到期前 30 天自动热续期。
+     - `受管 DNS + 节点内置自动 HTTPS (DNS-01)`：节点显式增加 `--tls-listen :28443` 并放行该 TCP 端口（零冲突保留现有 `17980` 与节点 Caddy；**接入新节点向导 `/nodes/enroll`** 支持在 Docker / AIO / Native 全形态下直接勾选一键生成对应端口映射与 `--tls-listen` 参数）；`bp-node` 经 mTLS 限权接口 `POST /api/v3/nodes/<id>/acme-dns01` 自动申请并热加载 Let's Encrypt 证书，私钥 `0600` 存于 `<dir>/acme/` 永不外泄，到期前 30 天自动热续期；证书就绪后可在 `/nodes → 配置` 勾选「允许作为集群代理跳板节点」，零新增端口为其他高延迟节点自动提供 HTTP/2 `CONNECT` 加速中转（不支持在 Caddy 443 反代后启用）。
 
 ---
 
