@@ -482,6 +482,7 @@ func TestPackageSizesEmbeddedAndReleaseManifest(t *testing.T) {
 			writeReleaseJSON(t, w, githubRelease{
 				TagName: "v3.9.0",
 				HTMLURL: "https://example.invalid/releases/v3.9.0",
+				Body:    "> **升级建议**：仅需升级 `bp-center`。\r\n\r\n### 新功能\r\n- feat(proxy): test note\r\n",
 				Assets: []githubReleaseAsset{
 					{Name: "bp-node-linux-amd64.tar.gz", BrowserDownloadURL: serverURL(r, "/node.tar.gz"), Size: 11111111},
 					{Name: "release-sizes.json", BrowserDownloadURL: serverURL(r, "/release-sizes.json"), Size: 512},
@@ -521,5 +522,8 @@ func TestPackageSizesEmbeddedAndReleaseManifest(t *testing.T) {
 	}
 	if effective.Images["bp-relay"].AMD64 <= 0 {
 		t.Fatalf("expected fallback embedded bp-relay size, got %#v", effective.Images["bp-relay"])
+	}
+	if !strings.Contains(info.Notes, "仅需升级") || !strings.Contains(checker.Cached().Notes, "feat(proxy): test note") {
+		t.Fatalf("unexpected release notes: %q", info.Notes)
 	}
 }

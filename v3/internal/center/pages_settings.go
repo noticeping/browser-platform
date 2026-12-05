@@ -176,11 +176,17 @@ func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, sessionI
 	if centerState.LastSizeBytes > 0 {
 		lastBackupSize = formatHumanBytes(centerState.LastSizeBytes)
 	}
+	allReleasesURL := "https://github.com/noticeping/browser-platform/releases"
+	if repo := strings.TrimSpace(latestRelease.Repo); repo != "" {
+		allReleasesURL = "https://github.com/" + repo + "/releases"
+	}
 	view := CenterSettingsView{
 		CSRF:                      csrf,
 		SystemCaps:                systemCaps,
 		SystemUpgrade:             s.CenterUpgradeStatus(),
 		LatestRelease:             latestRelease,
+		LatestReleaseNotes:        parseReleaseNoteLines(latestRelease.Notes),
+		AllReleasesURL:            allReleasesURL,
 		CenterUpdateAvailable:     buildinfo.IsOutdated(systemCaps.Version, latestRelease.Tag),
 		CenterManualUpgradeCmd:    buildManualUpgradeCommand("center", systemCaps.DeployMode, systemCaps.BinDir, systemCaps.GOOS, systemCaps.GOARCH, latestRelease.Tag),
 		Palette:                   settingOr(s.store, "palette", "ocean"),
@@ -556,4 +562,70 @@ func (s *Server) backupDatabase(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/vnd.sqlite3")
 	w.Header().Set("Content-Disposition", "attachment; filename=\"center.db\"")
 	http.ServeFile(w, &http.Request{URL: rURL(path)}, path)
+}
+
+func cleanReleaseInline(raw string) string {
+	return strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(raw, "**", ""), "`", ""))
+}
+
+func isMarkdownTableSeparator(cells []string) bool {
+	if len(cells) == 0 {
+		return false
+	}
+	for _, cell := range cells {
+		trimmed := strings.Trim(cell, ":- ")
+		if trimmed != "" {
+			return false
+		}
+	}
+	return true
+}
+
+func parseReleaseNoteLines(raw string) []ReleaseNoteLine {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	lines := strings.Split(trimmed, "\n")
+	out := make([]ReleaseNoteLine, 0, len(lines))
+	inTable := false
+	for _, line := range lines {
+		s := strings.TrimSpace(line)
+		if s == "" {
+			inTable = false
+			continue
+		}
+		if strings.HasPrefix(s, "|") && strings.HasSuffix(s, "|") && len(s) > 2 {
+			parts := strings.Split(s[1:len(s)-1], "|")
+			cells := make([]string, 0, len(parts))
+			for _, p := range parts {
+				cells = append(cells, cleanReleaseInline(p))
+			}
+			if isMarkdownTableSeparator(cells) {
+				continue
+			}
+			kind := "table_row"
+			if !inTable {
+				kind = "table_head"
+				inTable = true
+			}
+			out = append(out, ReleaseNoteLine{Kind: kind, Cells: cells})
+			continue
+		}
+		inTable = false
+		if strings.HasPrefix(s, ">") {
+			out = append(out, ReleaseNoteLine{Kind: "callout", Text: cleanReleaseInline(strings.TrimPrefix(s, ">"))})
+			continue
+		}
+		if strings.HasPrefix(s, "#") {
+			out = append(out, ReleaseNoteLine{Kind: "heading", Text: cleanReleaseInline(strings.TrimLeft(s, "#"))})
+			continue
+		}
+		if strings.HasPrefix(s, "- ") || strings.HasPrefix(s, "* ") {
+			out = append(out, ReleaseNoteLine{Kind: "bullet", Text: cleanReleaseInline(s[2:])})
+			continue
+		}
+		out = append(out, ReleaseNoteLine{Kind: "text", Text: cleanReleaseInline(s)})
+	}
+	return out
 }

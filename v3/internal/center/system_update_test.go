@@ -393,3 +393,69 @@ func TestCenterShellUsesBuildVersion(t *testing.T) {
 		t.Fatalf("center shell still contains hardcoded v3.0: %s", html)
 	}
 }
+
+func TestSystemSettingsRendersTargetReleaseNotesOpenOrCollapsed(t *testing.T) {
+	original := buildinfo.Version
+	t.Cleanup(func() { buildinfo.Version = original })
+
+	test := newCenterTest(t)
+	releaseBody := "> **升级建议**：仅需升级 `bp-center`。\n\n### 新功能\n- feat(proxy): multi-node probe\n\n| 组件 | amd64 | arm64 |\n| :--- | :---: | :---: |\n| bp-node | `9.3 MiB` | `8.5 MiB` |"
+	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/owner/repo/releases/latest" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(struct {
+			TagName string `json:"tag_name"`
+			HTMLURL string `json:"html_url"`
+			Body    string `json:"body"`
+		}{
+			TagName: "v3.9.5",
+			HTMLURL: "https://github.com/owner/repo/releases/tag/v3.9.5",
+			Body:    releaseBody,
+		})
+	}))
+	t.Cleanup(github.Close)
+
+	test.server.releaseChecker = selfupdate.NewChecker("owner/repo", github.URL, time.Hour)
+	if info := test.server.CheckPlatformRelease(context.Background(), true); info.Error != "" || info.Tag != "v3.9.5" {
+		t.Fatalf("release check = %#v", info)
+	}
+	client, _ := test.login(t)
+
+	getSettingsHTML := func() string {
+		t.Helper()
+		resp, err := client.Get(test.http.URL + "/settings?tab=system")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /settings?tab=system status = %d", resp.StatusCode)
+		}
+		return string(body)
+	}
+
+	buildinfo.Version = "v3.1.6"
+	outdatedHTML := getSettingsHTML()
+	for _, token := range []string{
+		`<details class="sys-notes-card" open>`,
+		"目标版本 v3.9.5 更新说明",
+		"升级建议：仅需升级 bp-center。",
+		"feat(proxy): multi-node probe",
+		"9.3 MiB",
+		"https://github.com/owner/repo/releases",
+		"全部历史版本 ↗",
+	} {
+		if !strings.Contains(outdatedHTML, token) {
+			t.Fatalf("outdated /settings?tab=system missing %q", token)
+		}
+	}
+
+	buildinfo.Version = "v3.9.5"
+	currentHTML := getSettingsHTML()
+	if !strings.Contains(currentHTML, `<details class="sys-notes-card">`) || !strings.Contains(currentHTML, "查看 v3.9.5 版本更新说明") {
+		t.Fatalf("up-to-date /settings?tab=system should collapse release notes card")
+	}
+}

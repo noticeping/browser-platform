@@ -26,6 +26,7 @@ type ReleaseInfo struct {
 	Version      string                  `json:"version"`
 	PublishedAt  string                  `json:"published_at,omitempty"`
 	ReleaseURL   string                  `json:"release_url,omitempty"`
+	Notes        string                  `json:"notes,omitempty"`
 	CheckedAt    int64                   `json:"checked_at"`
 	Assets       map[string]ReleaseAsset `json:"assets,omitempty"`
 	PackageSizes *PackageSizes           `json:"package_sizes,omitempty"`
@@ -45,6 +46,7 @@ type githubRelease struct {
 	TagName     string               `json:"tag_name"`
 	PublishedAt string               `json:"published_at"`
 	HTMLURL     string               `json:"html_url"`
+	Body        string               `json:"body"`
 	Draft       bool                 `json:"draft"`
 	Assets      []githubReleaseAsset `json:"assets"`
 }
@@ -118,6 +120,7 @@ func (c *Checker) Check(ctx context.Context, force bool) ReleaseInfo {
 	info.Version = strings.TrimPrefix(strings.TrimPrefix(release.TagName, "v"), "V")
 	info.PublishedAt = release.PublishedAt
 	info.ReleaseURL = release.HTMLURL
+	info.Notes = trimReleaseNotes(release.Body)
 	for _, asset := range release.Assets {
 		if !strings.HasPrefix(asset.Name, "bp-center-") && !strings.HasPrefix(asset.Name, "bp-node-") {
 			continue
@@ -260,6 +263,15 @@ func (c *Checker) get(ctx context.Context, target string) (*http.Response, error
 		request.Header.Set("Authorization", "Bearer "+token)
 	}
 	return c.client.Do(request)
+}
+
+func trimReleaseNotes(raw string) string {
+	clean := strings.TrimSpace(strings.ReplaceAll(raw, "\r\n", "\n"))
+	const maxBytes = 16 << 10
+	if len(clean) <= maxBytes {
+		return clean
+	}
+	return strings.TrimSpace(clean[:maxBytes]) + "\n..."
 }
 
 func cloneReleaseInfo(info ReleaseInfo) ReleaseInfo {

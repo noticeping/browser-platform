@@ -4929,6 +4929,29 @@
         </div>
       </div>
 
+      {{if .LatestReleaseNotes}}
+      <details class="sys-notes-card"{{if .CenterUpdateAvailable}} open{{end}}>
+        <summary class="sys-notes-summary">
+          <span>{{if .CenterUpdateAvailable}}目标版本 {{.LatestRelease.Tag}} 更新说明{{else}}查看 {{.LatestRelease.Tag}} 版本更新说明{{end}}</span>
+          <span class="sys-notes-hint">{{if .CenterUpdateAvailable}}升级前建议确认影响范围{{else}}点击展开{{end}}</span>
+        </summary>
+        <div class="sys-notes-body">
+          {{range .LatestReleaseNotes}}
+            {{if eq .Kind "callout"}}<div class="sys-notes-callout">{{.Text}}</div>{{end}}
+            {{if eq .Kind "heading"}}<div class="sys-notes-heading">{{.Text}}</div>{{end}}
+            {{if eq .Kind "bullet"}}<div class="sys-notes-bullet">{{.Text}}</div>{{end}}
+            {{if eq .Kind "table_head"}}<div class="sys-notes-row is-head">{{range .Cells}}<span>{{.}}</span>{{end}}</div>{{end}}
+            {{if eq .Kind "table_row"}}<div class="sys-notes-row">{{range .Cells}}<span>{{.}}</span>{{end}}</div>{{end}}
+            {{if eq .Kind "text"}}<div class="sys-notes-text">{{.Text}}</div>{{end}}
+          {{end}}
+          <div class="sys-notes-foot">
+            {{if .LatestRelease.ReleaseURL}}<a href="{{.LatestRelease.ReleaseURL}}" target="_blank" rel="noopener noreferrer">查看 {{.LatestRelease.Tag}} 完整发布页 ↗</a>{{else}}<span></span>{{end}}
+            <a href="{{.AllReleasesURL}}" target="_blank" rel="noopener noreferrer">全部历史版本 ↗</a>
+          </div>
+        </div>
+      </details>
+      {{end}}
+
       {{if .SystemCaps.Supported}}
         <div class="eng-prog-box" data-upgrade-progress{{if not .SystemUpgrade.Active}} hidden{{end}}>
           <div class="eng-prog-head">

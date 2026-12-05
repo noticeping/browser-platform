@@ -3,7 +3,9 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MANIFEST_ONLY=""
+NOTES_OUT=""
 REPO="${BP_RELEASE_REPO:-noticeping/browser-platform}"
+TAG=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -11,12 +13,16 @@ while [[ $# -gt 0 ]]; do
       MANIFEST_ONLY="${2:-}"
       shift 2
       ;;
+    --release-notes)
+      NOTES_OUT="${2:-}"
+      shift 2
+      ;;
     --repo)
       REPO="${2:-}"
       shift 2
       ;;
     -h|--help)
-      echo "Usage: $0 [--repo owner/repo] [--manifest-only out.json] <tag>" >&2
+      echo "Usage: $0 [--repo owner/repo] [--manifest-only out.json] [--release-notes out.md] <tag>" >&2
       exit 0
       ;;
     *)
@@ -32,15 +38,15 @@ if [[ -z "${TAG}" ]]; then
   exit 1
 fi
 
-python3 - "${ROOT_DIR}" "${REPO}" "${TAG}" "${MANIFEST_ONLY}" <<'PY'
+python3 - "${ROOT_DIR}" "${REPO}" "${TAG}" "${MANIFEST_ONLY}" "${NOTES_OUT}" <<'PY'
 import json
 import os
 import re
+import subprocess
 import sys
-import urllib.error
 import urllib.request
 
-root_dir, repo, tag, manifest_only = sys.argv[1:5]
+root_dir, repo, tag, manifest_only, notes_out = sys.argv[1:6]
 owner = repo.split("/", 1)[0].lower()
 token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or os.environ.get("BP_GITHUB_TOKEN") or ""
 
@@ -68,6 +74,27 @@ ARCHIVE_ORDER = [
     "bp-docker-bins-linux-amd64.tar.gz",
     "bp-docker-bins-linux-arm64.tar.gz",
 ]
+
+NODE_IMPACT_PREFIXES = (
+    "v3/cmd/bp-node/",
+    "v3/cmd/bp-display/",
+    "v3/cmd/bp-selkies/",
+    "v3/internal/node",
+    "v3/internal/engines/",
+    "v3/internal/capsule/",
+    "v3/internal/localrelay/",
+    "v3/internal/viewwidget/",
+    "scripts/install-node.sh",
+    "v3/Dockerfile.node",
+)
+
+WORKER_IMPACT_PREFIXES = (
+    "v3/cmd/bp-worker/",
+    "v3/cmd/bp-relay/",
+    "v3/Dockerfile.worker",
+    "v3/Dockerfile.relay",
+    "v3/Dockerfile.node-aio",
+)
 
 
 def http_json(url: str, headers: dict[str, str]) -> dict:
@@ -142,6 +169,123 @@ def fmt_mib(num_bytes: int) -> str:
     return f"{num_bytes / (1024 * 1024):.1f} MiB"
 
 
+def git_lines(*args: str) -> list[str]:
+    proc = subprocess.run(
+        ["git", "-C", root_dir, *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return []
+    return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+
+
+def find_previous_tag(target_tag: str) -> str:
+    tags = [t for t in git_lines("tag", "--list", "--sort=-v:refname", "v*") if "-archive" not in t]
+    if target_tag in tags:
+        idx = tags.index(target_tag)
+        if idx + 1 < len(tags):
+            return tags[idx + 1]
+        return ""
+    return tags[0] if tags else ""
+
+
+def build_release_notes(archives: dict[str, int], images: dict[str, dict[str, int]]) -> str:
+    prev_tag = find_previous_tag(tag)
+    ref_target = tag if git_lines("rev-parse", "--verify", "--quiet", f"refs/tags/{tag}") else "HEAD"
+    rev_range = f"{prev_tag}..{ref_target}" if prev_tag else ref_target
+    changed_files = git_lines("diff", "--name-only", prev_tag, ref_target) if prev_tag else []
+    commits = git_lines("log", "--no-merges", "--format=%h %s", rev_range)
+
+    touches_node = any(
+        any(path.startswith(prefix) for prefix in NODE_IMPACT_PREFIXES)
+        for path in changed_files
+    )
+    touches_worker = any(
+        any(path.startswith(prefix) for prefix in WORKER_IMPACT_PREFIXES)
+        for path in changed_files
+    )
+    if touches_node and touches_worker:
+        upgrade_tip = "需同步升级 `bp-center`、`bp-node` 及容器底座镜像（Docker DooD / AIO 节点请一并更新镜像）。"
+    elif touches_node:
+        upgrade_tip = "需同步升级 `bp-center` 与 `bp-node`（建议按「先升中心 → 再升边缘节点」顺序执行）。"
+    elif touches_worker:
+        upgrade_tip = "需升级 `bp-center` 并更新节点容器底座镜像（`bp-worker` / `bp-relay` / `bp-node-aio`）。"
+    else:
+        upgrade_tip = "本版本为纯管理中心改动，**仅需升级 `bp-center`**，各在线 `bp-node` 与容器底座镜像无需变更。"
+
+    groups: dict[str, list[str]] = {
+        "feat": [],
+        "fix": [],
+        "ui": [],
+        "other": [],
+    }
+    for entry in commits:
+        parts = entry.split(" ", 1)
+        if len(parts) != 2:
+            continue
+        sha, subject = parts
+        if re.match(r"^chore:\s*bump VERSION\b", subject, re.I):
+            continue
+        lower = subject.lower()
+        line = f"- {subject} (`{sha}`)"
+        if lower.startswith("feat"):
+            groups["feat"].append(line)
+        elif lower.startswith("fix"):
+            groups["fix"].append(line)
+        elif lower.startswith("ui"):
+            groups["ui"].append(line)
+        else:
+            groups["other"].append(line)
+
+    def img(key: str, arch: str) -> int:
+        return int(images.get(key, {}).get(arch, 0))
+
+    def arc(name: str) -> int:
+        return int(archives.get(name, 0))
+
+    dood_xvnc_amd64 = img("bp-node", "amd64") + img("bp-relay", "amd64") + img("bp-worker:xvnc", "amd64")
+    dood_selkies_amd64 = img("bp-node", "amd64") + img("bp-relay", "amd64") + img("bp-worker:selkies", "amd64")
+
+    lines = [
+        f"> **升级建议**：{upgrade_tip}",
+        "",
+    ]
+    section_titles = [
+        ("feat", "### 新功能"),
+        ("fix", "### 问题修复"),
+        ("ui", "### 界面与交互优化"),
+        ("other", "### 其他改动"),
+    ]
+    any_commit = False
+    for key, title in section_titles:
+        if groups[key]:
+            any_commit = True
+            lines.append(title)
+            lines.extend(groups[key])
+            lines.append("")
+    if not any_commit:
+        lines.append("### 变更说明")
+        lines.append(f"- 维护与版本发布（{tag}）")
+        lines.append("")
+
+    lines.extend([
+        "### 本版程序包与镜像体积速览（压缩下载）",
+        "| 组件 / 形态 | `amd64` | `arm64` |",
+        "| :--- | :---: | :---: |",
+        f"| 管理中心 `bp-center`（Linux 原生 / 镜像） | `{fmt_mib(arc('bp-center-linux-amd64.tar.gz'))}` / `{fmt_mib(img('bp-center', 'amd64'))}` | `{fmt_mib(arc('bp-center-linux-arm64.tar.gz'))}` / `{fmt_mib(img('bp-center', 'arm64'))}` |",
+        f"| 节点 `bp-node` Linux 原生（纯跳板仅需单文件） | `{fmt_mib(arc('bp-node-linux-amd64.tar.gz'))}` | `{fmt_mib(arc('bp-node-linux-arm64.tar.gz'))}` |",
+        f"| 节点 macOS / Windows 原生桌面 | `{fmt_mib(arc('bp-node-darwin-amd64.tar.gz'))}` / `{fmt_mib(arc('bp-node-windows-amd64.tar.gz'))}` | `{fmt_mib(arc('bp-node-darwin-arm64.tar.gz'))}` / — |",
+        f"| 节点 AIO 单容器（`xvnc` / `selkies`） | `{fmt_mib(img('bp-node-aio:xvnc', 'amd64'))}` / `{fmt_mib(img('bp-node-aio:selkies', 'amd64'))}` | `{fmt_mib(img('bp-node-aio:xvnc', 'arm64'))}` / `{fmt_mib(img('bp-node-aio:selkies', 'arm64'))}` |",
+        f"| 节点 Docker DooD 三镜像合计（`xvnc` / `selkies`） | `{fmt_mib(dood_xvnc_amd64)}` / `{fmt_mib(dood_selkies_amd64)}` | `{fmt_mib(img('bp-node', 'arm64') + img('bp-relay', 'arm64') + img('bp-worker:xvnc', 'arm64'))}` / `{fmt_mib(img('bp-node', 'arm64') + img('bp-relay', 'arm64') + img('bp-worker:selkies', 'arm64'))}` |",
+        "",
+    ])
+    if prev_tag:
+        lines.append(f"**完整代码对比**：https://github.com/{repo}/compare/{prev_tag}...{tag}")
+    return "\n".join(lines).strip() + "\n"
+
+
 archives = fetch_archives()
 images: dict[str, dict[str, int]] = {}
 for key, img_repo, suffix in IMAGE_SPECS:
@@ -154,11 +298,21 @@ payload = {
 }
 encoded = json.dumps(payload, indent=2) + "\n"
 
+if notes_out:
+    notes_text = build_release_notes(archives, images)
+    os.makedirs(os.path.dirname(os.path.abspath(notes_out)), exist_ok=True)
+    with open(notes_out, "w", encoding="utf-8") as fh:
+        fh.write(notes_text)
+    print(f"wrote {notes_out} ({tag})")
+
 if manifest_only:
     os.makedirs(os.path.dirname(os.path.abspath(manifest_only)), exist_ok=True)
     with open(manifest_only, "w", encoding="utf-8") as fh:
         fh.write(encoded)
     print(f"wrote {manifest_only} ({tag}, {len(archives)} archives, {len(images)} images)")
+    sys.exit(0)
+
+if notes_out and not manifest_only:
     sys.exit(0)
 
 embed_path = os.path.join(root_dir, "v3", "internal", "selfupdate", "release_sizes.json")

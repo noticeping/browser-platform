@@ -97,7 +97,7 @@ Cloudflare R2 永久免费套餐包含 **10 GB/月存储、100 万次 A 类请�
    - 节点首次接入使用中心签发的一次性 Enrollment Token 获取客户端证书并固定中心 CA Pin；未注册启动的 `bp-node serve` 每 2 秒轮询本地 SQLite 的 `enrollment_json`，执行 `bp-node enroll` 后自动同步中心金库公钥并建立 mTLS 反向通道与心跳，无需重启进程；
    - 证书在线续期采用**双阶段确认**：中心签发新证书后，必须收到节点落盘激活回执才吊销旧证书序号，消除网络抖动导致的断联死锁。
 3. **版本注入、遥测与全平台分层在线升级（`v3/internal/buildinfo` + `v3/internal/selfupdate`）**：
-   - 发版构建（`.github/workflows/release.yml` 与 5 个 Dockerfile）统一通过 `-ldflags` 向全部 10 个跨平台发布产物（`bp-center` 与 `bp-node` × `linux-{amd64,arm64}`、`darwin-{arm64,amd64}`、`windows-amd64`）注入真实 `VERSION` 与短 `Commit`（Release `.tar.gz` 使用 `--owner=0 --group=0` 规范化属主）；`bp-center --version`、`bp-node --version`、控制台左侧栏与节点心跳均展示真实版本；
+   - 发版构建（`.github/workflows/release.yml` 与 5 个 Dockerfile）统一通过 `-ldflags` 向全部 10 个跨平台发布产物（`bp-center` 与 `bp-node` × `linux-{amd64,arm64}`、`darwin-{arm64,amd64}`、`windows-amd64`）注入真实 `VERSION` 与短 `Commit`（Release `.tar.gz` 使用 `--owner=0 --group=0` 规范化属主），并在收尾阶段自动产出 `release-sizes.json` 包体清单与中文结构化 Release Notes（含基于真实 Diff 自动判定的升级影响提示、分类变更与包体速览）写入当次 GitHub Release；`bp-center --version`、`bp-node --version`、控制台左侧栏与节点心跳均展示真实版本；中心 `/settings?tab=system` 在检查更新后直接展示目标最新版本的更新说明（发现新版默认展开、已最新默认折叠，附全部历史版本直链）；
    - 运行时实测进程部署形态（`native` / `aio` / `docker`）与二进制目录实际可写性：Linux / macOS / Windows 原生可写部署均支持在中心 `/settings?tab=system` 或 `/nodes` 发起一键升级（下载对应 `<goos>-<goarch>.tar.gz` → 强制校验 `SHA256SUMS.txt` 与对应平台 ELF / Mach-O / PE 二进制魔数 → Linux/macOS 同盘原子替换并经 `execve` 原地平滑重启；Windows 先将运行中 `.exe` 重命名为 `.old` 再落位新 `.exe`，关闭监听与 SQLite 锁后以脱离模式拉起新进程退出）；原生只读加固部署与 Docker / AIO 容器不进行进程内覆写，界面自动按节点真实平台（Linux bash / macOS bash / Windows PowerShell）生成一键复制升级命令（DooD 节点额外支持一键经 `docker.sock` 刷新 `bp-relay` / `bp-worker` 底座镜像）。
 
 ### 3.4 线上排障与诊断日志

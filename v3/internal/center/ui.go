@@ -660,11 +660,19 @@ type SecurityAuditRowView struct {
 	Reason      string
 }
 
+type ReleaseNoteLine struct {
+	Kind  string
+	Text  string
+	Cells []string
+}
+
 type CenterSettingsView struct {
 	CSRF                      string
 	SystemCaps                selfupdate.Capabilities
 	SystemUpgrade             selfupdate.UpgradeStatus
 	LatestRelease             selfupdate.ReleaseInfo
+	LatestReleaseNotes        []ReleaseNoteLine
+	AllReleasesURL            string
 	CenterUpdateAvailable     bool
 	CenterManualUpgradeCmd    string
 	Palette                   string
