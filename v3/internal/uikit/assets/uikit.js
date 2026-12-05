@@ -1221,6 +1221,52 @@
       syncAltAdd();
     });
     syncAltAdd();
+
+    const routeSel = form.querySelector('[data-proxy-route-mode]');
+    const directHint = form.querySelector('[data-direct-only-hint]');
+    const syncRouteMode = () => {
+      if (directHint && routeSel) directHint.hidden = routeSel.value !== 'direct_only';
+    };
+    routeSel?.addEventListener('change', syncRouteMode);
+    syncRouteMode();
+
+    const jumpList = form.querySelector('[data-jump-overrides]');
+    const jumpTpl = form.querySelector('[data-jump-override-template]');
+    const addJumpBtn = form.querySelector('[data-add-jump-override]');
+    addJumpBtn?.addEventListener('click', () => {
+      if (!jumpList || !jumpTpl) return;
+      jumpList.appendChild(jumpTpl.content.cloneNode(true));
+    });
+    jumpList?.addEventListener('click', e => {
+      const removeBtn = e.target.closest('[data-remove-jump-override]');
+      if (!removeBtn) return;
+      removeBtn.closest('[data-jump-override-row]')?.remove();
+    });
+
+    const tabBar = form.querySelector('[data-modal-tabs]');
+    if (tabBar) {
+      const tabButtons = [...tabBar.querySelectorAll('[data-modal-tab]')];
+      const tabPanels = [...form.querySelectorAll('[data-modal-tab-panel]')];
+      const selectTab = name => {
+        tabButtons.forEach(btn => {
+          const active = btn.dataset.modalTab === name;
+          btn.classList.toggle('is-active', active);
+          btn.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+        tabPanels.forEach(panel => {
+          panel.hidden = panel.dataset.modalTabPanel !== name;
+        });
+      };
+      tabButtons.forEach(btn => {
+        btn.addEventListener('click', () => selectTab(btn.dataset.modalTab));
+      });
+      form.addEventListener('invalid', e => {
+        const panel = e.target?.closest?.('[data-modal-tab-panel]');
+        if (panel && panel.hidden && panel.dataset.modalTabPanel) {
+          selectTab(panel.dataset.modalTabPanel);
+        }
+      }, true);
+    }
   });
 
   document.querySelectorAll('[data-display-form]').forEach(form => {

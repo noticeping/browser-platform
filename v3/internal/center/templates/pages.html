@@ -2716,7 +2716,7 @@
             <div class="inline-chips">
               {{range .NodeProbes}}
                 {{if .OK}}
-                <span class="badge{{if .Tone}} {{.Tone}}{{end}}" title="{{.DetailTitle}}"><span class="badge-dot"></span>{{.NodeName}}{{if .SelectedName}} · {{.SelectedName}}{{end}} {{.LatencyMs}} ms</span>
+                <span class="badge{{if .Tone}} {{.Tone}}{{end}}" title="{{.DetailTitle}}"><span class="badge-dot"></span>{{.NodeName}}{{if .SelectedName}} · {{.SelectedName}}{{end}}{{if gt .LatencyMs 0}} {{.LatencyMs}} ms{{end}}</span>
                 {{else}}
                 <span class="badge danger" title="{{.DetailTitle}}"><span class="badge-dot"></span>{{.NodeName}} 失败</span>
                 {{end}}
@@ -2751,78 +2751,135 @@
                   <h2 id="edit-proxy-title-{{.ID}}">编辑全局代理 · {{.Name}}</h2>
                   <button type="button" class="btn-quiet btn-sm" data-modal-close>关闭</button>
                 </div>
-                <div class="modal-body stack-form">
-                  <div class="form-two-col">
-                    <label>代理名称<input type="text" name="name" value="{{.Name}}" required></label>
-                    <label>协议类型
-                      <select name="protocol" data-proxy-proto>
-                        <option value="socks5" {{if eq .Protocol "socks5"}}selected{{end}}>SOCKS5</option>
-                        <option value="http" {{if eq .Protocol "http"}}selected{{end}}>HTTP</option>
-                        <option value="https" {{if eq .Protocol "https"}}selected{{end}}>HTTPS</option>
-                      </select>
-                    </label>
-                  </div>
-                  <div class="form-two-col">
-                    <label>服务器主机 / IP<input type="text" name="host" value="{{.Host}}" required></label>
-                    <label>端口 (1–65535)<input type="number" name="port" min="1" max="65535" value="{{.Port}}" required></label>
-                  </div>
-                  <div class="form-two-col">
-                    <label>认证方式
-                      <select name="auth" data-proxy-auth>
-                        <option value="none" {{if eq .Auth "none"}}selected{{end}}>无认证</option>
-                        <option value="username_password" {{if eq .Auth "username_password"}}selected{{end}}>用户名 / 密码</option>
-                        <option value="basic" {{if eq .Auth "basic"}}selected{{end}}>HTTP Basic</option>
-                      </select>
-                    </label>
-                    <label>动态粘性账号模式 (Resin)
-                      <select name="username_suffix_mode">
-                        <option value="" {{if eq .UsernameSuffixMode ""}}selected{{end}}>标准固定凭据</option>
-                        <option value="dot" {{if eq .UsernameSuffixMode "dot"}}selected{{end}}>Resin 粘性（前缀.账号）</option>
-                      </select>
-                    </label>
-                  </div>
-                  <div class="form-two-col" data-proxy-creds>
-                    <label>认证用户名 / 平台前缀<input type="text" name="username" value="{{.Username}}" autocomplete="off"></label>
-                    <label>认证密码（{{if .HasPassword}}已加密保存，留空保持不变{{else}}选填{{end}}）<input type="password" name="password" autocomplete="new-password"></label>
-                  </div>
-                  <div class="form-two-col">
-                    <label>出口 IP 形态
-                      <select name="exit_ip_mode">
-                        <option value="dynamic" {{if eq .ExitIPMode "dynamic"}}selected{{end}}>动态出口 IP</option>
-                        <option value="fixed" {{if eq .ExitIPMode "fixed"}}selected{{end}}>固定静态 IP</option>
-                      </select>
-                    </label>
-                    <label>声明出口国家（用于 GeoIP 一致性核验）
-                      <select name="exit_country">
-                        {{$curCountry := .ExitCountry}}
-                        {{range $.CountryOptions}}<option value="{{.ID}}" {{if eq $curCountry .ID}}selected{{end}}>{{.Name}}</option>{{end}}
-                      </select>
-                    </label>
-                  </div>
-                  <div class="form-two-col">
+                <div class="modal-tabs" role="tablist" data-modal-tabs>
+                  <button type="button" class="modal-tab is-active" role="tab" aria-selected="true" data-modal-tab="basic">连接与凭据</button>
+                  <button type="button" class="modal-tab" role="tab" aria-selected="false" data-modal-tab="routing">路由与跳板</button>
+                </div>
+                <div class="modal-body">
+                  <div class="stack-form" data-modal-tab-panel="basic">
+                    <div class="form-two-col">
+                      <label>代理名称<input type="text" name="name" value="{{.Name}}" required></label>
+                      <label>协议类型
+                        <select name="protocol" data-proxy-proto>
+                          <option value="socks5" {{if eq .Protocol "socks5"}}selected{{end}}>SOCKS5</option>
+                          <option value="http" {{if eq .Protocol "http"}}selected{{end}}>HTTP</option>
+                          <option value="https" {{if eq .Protocol "https"}}selected{{end}}>HTTPS</option>
+                        </select>
+                      </label>
+                    </div>
+                    <div class="form-two-col">
+                      <label>服务器主机 / IP<input type="text" name="host" value="{{.Host}}" required></label>
+                      <label>端口 (1–65535)<input type="number" name="port" min="1" max="65535" value="{{.Port}}" required></label>
+                    </div>
+                    <div class="form-two-col">
+                      <label>认证方式
+                        <select name="auth" data-proxy-auth>
+                          <option value="none" {{if eq .Auth "none"}}selected{{end}}>无认证</option>
+                          <option value="username_password" {{if eq .Auth "username_password"}}selected{{end}}>用户名 / 密码</option>
+                          <option value="basic" {{if eq .Auth "basic"}}selected{{end}}>HTTP Basic</option>
+                        </select>
+                      </label>
+                      <label>动态粘性账号模式 (Resin)
+                        <select name="username_suffix_mode">
+                          <option value="" {{if eq .UsernameSuffixMode ""}}selected{{end}}>标准固定凭据</option>
+                          <option value="dot" {{if eq .UsernameSuffixMode "dot"}}selected{{end}}>Resin 粘性（前缀.账号）</option>
+                        </select>
+                      </label>
+                    </div>
+                    <div class="form-two-col" data-proxy-creds>
+                      <label>认证用户名 / 平台前缀<input type="text" name="username" value="{{.Username}}" autocomplete="off"></label>
+                      <label>认证密码（{{if .HasPassword}}已加密保存，留空保持不变{{else}}选填{{end}}）<input type="password" name="password" autocomplete="new-password"></label>
+                    </div>
+                    <div class="form-two-col">
+                      <label>出口 IP 形态
+                        <select name="exit_ip_mode">
+                          <option value="dynamic" {{if eq .ExitIPMode "dynamic"}}selected{{end}}>动态出口 IP</option>
+                          <option value="fixed" {{if eq .ExitIPMode "fixed"}}selected{{end}}>固定静态 IP</option>
+                        </select>
+                      </label>
+                      <label>声明出口国家（用于 GeoIP 一致性核验）
+                        <select name="exit_country">
+                          {{$curCountry := .ExitCountry}}
+                          {{range $.CountryOptions}}<option value="{{.ID}}" {{if eq $curCountry .ID}}selected{{end}}>{{.Name}}</option>{{end}}
+                        </select>
+                      </label>
+                    </div>
                     <label>状态
                       <select name="state">
                         <option value="active" {{if .IsActive}}selected{{end}}>启用</option>
                         <option value="disabled" {{if not .IsActive}}selected{{end}}>停用</option>
                       </select>
                     </label>
+                    <label data-proxy-ca>可选 HTTPS 代理私有 CA 证书 (PEM)
+                      <textarea name="ca_pem" rows="3" placeholder="-----BEGIN CERTIFICATE-----">{{.CAPEM}}</textarea>
+                    </label>
+                  </div>
+
+                  <div class="stack-form" data-modal-tab-panel="routing" hidden>
                     <label>节点选路策略
-                      <select name="route_mode">
-                        <option value="auto" {{if ne .RouteMode "direct_only"}}selected{{end}}>自动择优（按节点延迟自动选最快入口）</option>
+                      <select name="route_mode" data-proxy-route-mode>
+                        <option value="auto" {{if ne .RouteMode "direct_only"}}selected{{end}}>自动择优（按节点延迟自动选最快入口或跳板）</option>
                         <option value="direct_only" {{if eq .RouteMode "direct_only"}}selected{{end}}>强制仅用默认入口</option>
                       </select>
                     </label>
-                  </div>
-                  <label data-proxy-ca>可选 HTTPS 代理私有 CA 证书 (PEM)
-                    <textarea name="ca_pem" rows="3" placeholder="-----BEGIN CERTIFICATE-----">{{.CAPEM}}</textarea>
-                  </label>
-                  <details{{if .AlternateEndpoints}} open{{end}}>
-                    <summary style="cursor:pointer;font-weight:600;font-size:13px">备用接入入口（可选，最多 8 个 · 同出口账密自动择优）</summary>
-                    <div class="stack-form" style="margin-top:8px">
-                      <p class="field-help">适合同一代理的多地区接入 POP 或外部 HTTP/2 中转入口；启动浏览器时按所在节点自动择优（延迟低 25% 且至少省 40ms 才切换），绝不污染胶囊。</p>
+                    <div class="notice info" data-direct-only-hint{{if ne .RouteMode "direct_only"}} hidden{{end}}>
+                      当前选路策略为「强制仅用默认入口」，下方指定跳板规则与备用入口暂不生效。
+                    </div>
+
+                    <div class="route-section">
+                      <div class="route-section-head">
+                        <strong>按节点指定跳板（源节点 → 目标跳板）</strong>
+                        <span>强制某台节点访问此代理时经指定跳板中转；目标跳板离线或关闭时自动平滑降级直连，绝不写入胶囊。</span>
+                      </div>
+                      {{if not $.JumpNodes}}
+                      <p class="field-help">当前尚无开启代理跳板的节点，请先前往 <a href="/nodes" style="font-weight:600">节点管理 → 配置</a> 为具备内置 HTTPS 的节点开启「允许作为集群代理跳板节点」。</p>
+                      {{end}}
+                      <div class="stack-form" data-jump-overrides>
+                        {{range .JumpOverrides}}
+                        {{$fromID := .FromNodeID}}
+                        {{$jumpID := .JumpNodeID}}
+                        <div class="jump-override-row" data-jump-override-row>
+                          <select name="jump_from_node" aria-label="源节点">
+                            <option value="">选择源节点…</option>
+                            {{range $.Nodes}}<option value="{{.ID}}" {{if eq .ID $fromID}}selected{{end}}>{{.Name}}</option>{{end}}
+                          </select>
+                          <span class="jump-override-arrow" aria-hidden="true">→</span>
+                          <select name="jump_to_node" aria-label="目标跳板节点">
+                            <option value="">选择目标跳板…</option>
+                            {{range $.JumpNodes}}<option value="{{.ID}}" {{if eq .ID $jumpID}}selected{{end}}>{{.Name}}{{if .ProxyJumpReady}}（就绪）{{else}}（待就绪）{{end}}</option>{{end}}
+                            {{if not .JumpEnabled}}
+                            <option value="{{.JumpNodeID}}" selected>{{.JumpNodeName}}（跳板已关闭）</option>
+                            {{end}}
+                          </select>
+                          <button type="button" class="btn-quiet btn-sm" data-remove-jump-override>移除</button>
+                        </div>
+                        {{end}}
+                      </div>
+                      <template data-jump-override-template>
+                        <div class="jump-override-row" data-jump-override-row>
+                          <select name="jump_from_node" aria-label="源节点">
+                            <option value="">选择源节点…</option>
+                            {{range $.Nodes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
+                          </select>
+                          <span class="jump-override-arrow" aria-hidden="true">→</span>
+                          <select name="jump_to_node" aria-label="目标跳板节点">
+                            <option value="">选择目标跳板…</option>
+                            {{range $.JumpNodes}}<option value="{{.ID}}">{{.Name}}{{if .ProxyJumpReady}}（就绪）{{else}}（待就绪）{{end}}</option>{{end}}
+                          </select>
+                          <button type="button" class="btn-quiet btn-sm" data-remove-jump-override>移除</button>
+                        </div>
+                      </template>
+                      <div><button type="button" class="btn-quiet btn-sm" data-add-jump-override{{if or (lt (len $.Nodes) 2) (not $.JumpNodes)}} disabled{{end}}>{{icon "plus"}}新增跳板规则</button></div>
+                    </div>
+
+                    <div class="route-section">
+                      <div class="route-section-head">
+                        <strong>备用接入入口（可选，最多 8 个）</strong>
+                        <span>适合同一代理的多地区接入 POP 或外部 HTTP/2 中转入口；启动浏览器时按所在节点自动择优（延迟低 25% 且至少省 40ms 才切换），绝不污染胶囊。</span>
+                      </div>
                       <div class="stack-form" data-alt-endpoints>
                         {{range .AlternateEndpoints}}
-                        <div class="form-two-col" data-alt-endpoint-row style="padding:8px;border:1px solid var(--border);border-radius:8px">
+                        <div class="form-two-col" data-alt-endpoint-row style="padding:8px;border:1px solid var(--border-subtle);border-radius:8px;background:var(--bg-surface)">
                           <input type="hidden" name="alt_id" value="{{.ID}}">
                           <label>入口名称<input type="text" name="alt_name" value="{{.Name}}" placeholder="例如：HK-H2"></label>
                           <label>协议
@@ -2842,7 +2899,7 @@
                         {{end}}
                       </div>
                       <template data-alt-endpoint-template>
-                        <div class="form-two-col" data-alt-endpoint-row style="padding:8px;border:1px solid var(--border);border-radius:8px">
+                        <div class="form-two-col" data-alt-endpoint-row style="padding:8px;border:1px solid var(--border-subtle);border-radius:8px;background:var(--bg-surface)">
                           <input type="hidden" name="alt_id" value="">
                           <label>入口名称<input type="text" name="alt_name" placeholder="例如：HK-H2"></label>
                           <label>协议
@@ -2862,7 +2919,7 @@
                       </template>
                       <div><button type="button" class="btn-quiet btn-sm" data-add-alt-endpoint>{{icon "plus"}}添加备用入口</button></div>
                     </div>
-                  </details>
+                  </div>
                 </div>
                 <div class="modal-footer">
                   <button type="button" class="btn-quiet" data-modal-close>取消</button>
@@ -2938,71 +2995,108 @@
       <h2 id="create-proxy-title">添加全局加密代理</h2>
       <button type="button" class="btn-quiet btn-sm" data-modal-close>关闭</button>
     </div>
-    <div class="modal-body stack-form">
-      <div class="form-two-col">
-        <label>代理名称<input type="text" name="name" placeholder="例如：德国住宅 Resin 出口 #1" required></label>
-        <label>协议类型
-          <select name="protocol" data-proxy-proto>
-            <option value="socks5">SOCKS5</option>
-            <option value="http">HTTP</option>
-            <option value="https">HTTPS</option>
-          </select>
+    <div class="modal-tabs" role="tablist" data-modal-tabs>
+      <button type="button" class="modal-tab is-active" role="tab" aria-selected="true" data-modal-tab="basic">连接与凭据</button>
+      <button type="button" class="modal-tab" role="tab" aria-selected="false" data-modal-tab="routing">路由与跳板</button>
+    </div>
+    <div class="modal-body">
+      <div class="stack-form" data-modal-tab-panel="basic">
+        <div class="form-two-col">
+          <label>代理名称<input type="text" name="name" placeholder="例如：德国住宅 Resin 出口 #1" required></label>
+          <label>协议类型
+            <select name="protocol" data-proxy-proto>
+              <option value="socks5">SOCKS5</option>
+              <option value="http">HTTP</option>
+              <option value="https">HTTPS</option>
+            </select>
+          </label>
+        </div>
+        <div class="form-two-col">
+          <label>服务器主机 / IP<input type="text" name="host" placeholder="proxy.example.com 或 1.2.3.4" required></label>
+          <label>端口 (1–65535)<input type="number" name="port" min="1" max="65535" value="1080" required></label>
+        </div>
+        <div class="form-two-col">
+          <label>认证方式
+            <select name="auth" data-proxy-auth>
+              <option value="username_password">用户名 / 密码</option>
+              <option value="basic">HTTP Basic</option>
+              <option value="none">无认证</option>
+            </select>
+          </label>
+          <label>动态粘性账号模式 (Resin)
+            <select name="username_suffix_mode">
+              <option value="">标准固定凭据</option>
+              <option value="dot">Resin 粘性（前缀.账号）</option>
+            </select>
+          </label>
+        </div>
+        <div class="form-two-col" data-proxy-creds>
+          <label>认证用户名 / 平台前缀<input type="text" name="username" autocomplete="off" placeholder="例如：resin_de_pool"></label>
+          <label>认证密码（AES-256-GCM 加密保存）<input type="password" name="password" autocomplete="new-password"></label>
+        </div>
+        <div class="form-two-col">
+          <label>出口 IP 形态
+            <select name="exit_ip_mode">
+              <option value="dynamic">动态出口 IP</option>
+              <option value="fixed">固定静态 IP</option>
+            </select>
+          </label>
+          <label>声明出口国家（用于 GeoIP 一致性核验）
+            <select name="exit_country">
+              {{range .CountryOptions}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
+            </select>
+          </label>
+        </div>
+        <label data-proxy-ca>可选 HTTPS 代理私有 CA 证书 (PEM)
+          <textarea name="ca_pem" rows="3" placeholder="-----BEGIN CERTIFICATE-----"></textarea>
         </label>
       </div>
-      <div class="form-two-col">
-        <label>服务器主机 / IP<input type="text" name="host" placeholder="proxy.example.com 或 1.2.3.4" required></label>
-        <label>端口 (1–65535)<input type="number" name="port" min="1" max="65535" value="1080" required></label>
-      </div>
-      <div class="form-two-col">
-        <label>认证方式
-          <select name="auth" data-proxy-auth>
-            <option value="username_password">用户名 / 密码</option>
-            <option value="basic">HTTP Basic</option>
-            <option value="none">无认证</option>
-          </select>
-        </label>
-        <label>动态粘性账号模式 (Resin)
-          <select name="username_suffix_mode">
-            <option value="">标准固定凭据</option>
-            <option value="dot">Resin 粘性（前缀.账号）</option>
-          </select>
-        </label>
-      </div>
-      <div class="form-two-col" data-proxy-creds>
-        <label>认证用户名 / 平台前缀<input type="text" name="username" autocomplete="off" placeholder="例如：resin_de_pool"></label>
-        <label>认证密码（AES-256-GCM 加密保存）<input type="password" name="password" autocomplete="new-password"></label>
-      </div>
-      <div class="form-two-col">
-        <label>出口 IP 形态
-          <select name="exit_ip_mode">
-            <option value="dynamic">动态出口 IP</option>
-            <option value="fixed">固定静态 IP</option>
-          </select>
-        </label>
-        <label>声明出口国家（用于 GeoIP 一致性核验）
-          <select name="exit_country">
-            {{range .CountryOptions}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
-          </select>
-        </label>
-      </div>
-      <div class="form-two-col">
+
+      <div class="stack-form" data-modal-tab-panel="routing" hidden>
         <label>节点选路策略
-          <select name="route_mode">
-            <option value="auto" selected>自动择优（按节点延迟自动选最快入口）</option>
+          <select name="route_mode" data-proxy-route-mode>
+            <option value="auto" selected>自动择优（按节点延迟自动选最快入口或跳板）</option>
             <option value="direct_only">强制仅用默认入口</option>
           </select>
         </label>
-      </div>
-      <label data-proxy-ca>可选 HTTPS 代理私有 CA 证书 (PEM)
-        <textarea name="ca_pem" rows="3" placeholder="-----BEGIN CERTIFICATE-----"></textarea>
-      </label>
-      <details>
-        <summary style="cursor:pointer;font-weight:600;font-size:13px">备用接入入口（可选，最多 8 个 · 同出口账密自动择优）</summary>
-        <div class="stack-form" style="margin-top:8px">
-          <p class="field-help">适合同一代理的多地区接入 POP 或外部 HTTP/2 中转入口；启动浏览器时按所在节点自动择优，绝不污染胶囊。</p>
+        <div class="notice info" data-direct-only-hint hidden>
+          当前选路策略为「强制仅用默认入口」，下方指定跳板规则与备用入口暂不生效。
+        </div>
+
+        <div class="route-section">
+          <div class="route-section-head">
+            <strong>按节点指定跳板（源节点 → 目标跳板）</strong>
+            <span>强制某台节点访问此代理时经指定跳板中转；目标跳板离线或关闭时自动平滑降级直连，绝不写入胶囊。</span>
+          </div>
+          {{if not .JumpNodes}}
+          <p class="field-help">当前尚无开启代理跳板的节点，请先前往 <a href="/nodes" style="font-weight:600">节点管理 → 配置</a> 为具备内置 HTTPS 的节点开启「允许作为集群代理跳板节点」。</p>
+          {{end}}
+          <div class="stack-form" data-jump-overrides></div>
+          <template data-jump-override-template>
+            <div class="jump-override-row" data-jump-override-row>
+              <select name="jump_from_node" aria-label="源节点">
+                <option value="">选择源节点…</option>
+                {{range .Nodes}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
+              </select>
+              <span class="jump-override-arrow" aria-hidden="true">→</span>
+              <select name="jump_to_node" aria-label="目标跳板节点">
+                <option value="">选择目标跳板…</option>
+                {{range .JumpNodes}}<option value="{{.ID}}">{{.Name}}{{if .ProxyJumpReady}}（就绪）{{else}}（待就绪）{{end}}</option>{{end}}
+              </select>
+              <button type="button" class="btn-quiet btn-sm" data-remove-jump-override>移除</button>
+            </div>
+          </template>
+          <div><button type="button" class="btn-quiet btn-sm" data-add-jump-override{{if or (lt (len .Nodes) 2) (not .JumpNodes)}} disabled{{end}}>{{icon "plus"}}新增跳板规则</button></div>
+        </div>
+
+        <div class="route-section">
+          <div class="route-section-head">
+            <strong>备用接入入口（可选，最多 8 个）</strong>
+            <span>适合同一代理的多地区接入 POP 或外部 HTTP/2 中转入口；启动浏览器时按所在节点自动择优，绝不污染胶囊。</span>
+          </div>
           <div class="stack-form" data-alt-endpoints></div>
           <template data-alt-endpoint-template>
-            <div class="form-two-col" data-alt-endpoint-row style="padding:8px;border:1px solid var(--border);border-radius:8px">
+            <div class="form-two-col" data-alt-endpoint-row style="padding:8px;border:1px solid var(--border-subtle);border-radius:8px;background:var(--bg-surface)">
               <input type="hidden" name="alt_id" value="">
               <label>入口名称<input type="text" name="alt_name" placeholder="例如：HK-H2"></label>
               <label>协议
@@ -3022,7 +3116,7 @@
           </template>
           <div><button type="button" class="btn-quiet btn-sm" data-add-alt-endpoint>{{icon "plus"}}添加备用入口</button></div>
         </div>
-      </details>
+      </div>
     </div>
     <div class="modal-footer">
       <button type="button" class="btn-quiet" data-modal-close>取消</button>

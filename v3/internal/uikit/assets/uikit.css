@@ -1474,6 +1474,37 @@ body.auth-page {
 }
 .dood-img-role { font-weight: 600; color: var(--text-secondary); }
 
+/* Modal Sub-Tabs & Proxy Jump Override Editor */
+.modal-tabs {
+  display: flex; align-items: center; gap: 4px; flex: 0 0 auto;
+  padding: 0 20px; border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface-subtle);
+}
+.modal-tab {
+  position: relative; border: 0; background: transparent; cursor: pointer;
+  padding: 10px 12px; font-size: 13px; font-weight: 600; color: var(--text-muted);
+  border-bottom: 2px solid transparent; margin-bottom: -1px; transition: color 0.14s, border-color 0.14s;
+}
+.modal-tab:hover { color: var(--text-primary); }
+.modal-tab.is-active { color: var(--accent-text); border-bottom-color: var(--accent); }
+.route-section {
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 12px 14px; border-radius: var(--radius-md);
+  background: var(--bg-surface-subtle); border: 1px solid var(--border-subtle);
+}
+.route-section-head { display: flex; flex-direction: column; gap: 3px; }
+.route-section-head strong { font-size: 13px; font-weight: 650; color: var(--text-primary); }
+.route-section-head span { font-size: 12px; color: var(--text-muted); line-height: 1.45; }
+.jump-override-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto;
+  align-items: center; gap: 8px;
+}
+.jump-override-arrow { font-size: 13px; font-weight: 600; color: var(--text-muted); text-align: center; }
+@media (max-width: 640px) {
+  .jump-override-row { grid-template-columns: minmax(0, 1fr); }
+  .jump-override-arrow { display: none; }
+}
+
 .fleet-ver-list { display: flex; flex-direction: column; gap: 8px; }
 .fleet-ver-item {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;

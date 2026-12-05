@@ -398,3 +398,151 @@ func TestProxyJumpEndToEndProbeRoutingGrantSelfHealAndRevocation(t *testing.T) {
 		t.Fatalf("unexpected jumpTLS URL %q: %v", jumpTLS.URL, parseErr)
 	}
 }
+
+func TestPinnedNodeJumpOverridesAndFormSubmission(t *testing.T) {
+	test := newCenterTest(t)
+	service := test.server
+	panel := test.http
+	slowEnroll := test.enroll(t, "bero-slow", "")
+	jumpEnroll := test.enroll(t, "hostdzire-jump", "")
+	if err := service.RenameNode(slowEnroll.NodeID, "Bero Slow"); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.RenameNode(jumpEnroll.NodeID, "Hostdzire Jump"); err != nil {
+		t.Fatal(err)
+	}
+	mtlsServer, _ := startNodeMTLSServer(t, service, []enrollResponse{slowEnroll, jumpEnroll})
+	_, _, _, _ = startCenterTunnelNode(t, panel.URL, mtlsServer.URL, slowEnroll, false)
+	jumpNode, _, _, _ := startCenterTunnelNode(t, panel.URL, mtlsServer.URL, jumpEnroll, false)
+	if !waitForNodeTunnels(t, service, slowEnroll.NodeID, jumpEnroll.NodeID) {
+		t.Fatal("nodes did not establish mTLS tunnels")
+	}
+
+	jumpTLS := httptest.NewUnstartedServer(jumpNode)
+	jumpTLS.EnableHTTP2 = true
+	jumpTLS.StartTLS()
+	t.Cleanup(jumpTLS.Close)
+	if err := service.SaveNodeDirectSettings(jumpEnroll.NodeID, NodeDirectSettings{
+		DirectMode: DirectModeManual, DirectOrigin: jumpTLS.URL, PreferDirect: true, AllowProxyJump: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	proxyID, err := service.SaveStructuredProxy(StructuredProxyInput{
+		Name: "Pinned Test Proxy", Protocol: "http", Auth: "none",
+		Host: "proxy.example.test", Port: 8080, ExitIPMode: "fixed", State: "active", RouteMode: ProxyRouteAuto,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Seed probes where direct (100ms) is faster than jump (160 + 50 = 210ms).
+	metaMap, err := service.proxyMetadataMap()
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := metaMap[proxyID]
+	meta.EndpointProbes = map[string]map[string]ProxyProbeResult{
+		slowEnroll.NodeID: {DefaultProxyEndpointID: {OK: true, DialMs: 100, LatencyMs: 140, NodeID: slowEnroll.NodeID, ObservedAt: service.now().Unix()}},
+		jumpEnroll.NodeID: {DefaultProxyEndpointID: {OK: true, DialMs: 50, LatencyMs: 80, NodeID: jumpEnroll.NodeID, ObservedAt: service.now().Unix()}},
+	}
+	metaMap[proxyID] = meta
+	if err := service.saveProxyMetadataMap(metaMap); err != nil {
+		t.Fatal(err)
+	}
+	jumpAddr := strings.TrimPrefix(jumpTLS.URL, "https://")
+	service.saveNodeJumpProbe(slowEnroll.NodeID, jumpEnroll.NodeID, NodeJumpProbe{
+		OK: true, DialMs: 160, JumpAddress: jumpAddr, ObservedAt: service.now().Unix(),
+	})
+
+	proxyRec, err := service.GetStructuredProxy(proxyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decision := service.resolveProxyRouteForNode(proxyRec, slowEnroll.NodeID); decision.Reason != "auto_default" || decision.JumpNodeID != "" {
+		t.Fatalf("expected auto_default when direct is faster, got %+v", decision)
+	}
+
+	// Submit pinned jump override via /presets/proxies form; existing probes must be preserved.
+	adminClient, csrf := test.login(t)
+	adminClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	form := url.Values{
+		"csrf":           {csrf},
+		"id":             {proxyID},
+		"name":           {"Pinned Test Proxy"},
+		"protocol":       {"http"},
+		"auth":           {"none"},
+		"host":           {"proxy.example.test"},
+		"port":           {"8080"},
+		"exit_ip_mode":   {"fixed"},
+		"state":          {"active"},
+		"route_mode":     {"auto"},
+		"jump_from_node": {slowEnroll.NodeID},
+		"jump_to_node":   {jumpEnroll.NodeID},
+	}
+	saveResp, err := adminClient.PostForm(panel.URL+"/presets/proxies", form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saveResp.Body.Close()
+	if saveResp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("POST /presets/proxies = %d", saveResp.StatusCode)
+	}
+
+	proxyRec, err = service.GetStructuredProxy(proxyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if proxyRec.NodeJumpOverrides[slowEnroll.NodeID] != jumpEnroll.NodeID {
+		t.Fatalf("saved NodeJumpOverrides = %+v", proxyRec.NodeJumpOverrides)
+	}
+	if len(proxyRec.EndpointProbes) != 2 {
+		t.Fatalf("saving jump override cleared existing probes: %+v", proxyRec.EndpointProbes)
+	}
+	pinnedDecision := service.resolveProxyRouteForNode(proxyRec, slowEnroll.NodeID)
+	if pinnedDecision.Reason != "pinned_jump" || pinnedDecision.JumpNodeID != jumpEnroll.NodeID || pinnedDecision.SelectedMs != 210 {
+		t.Fatalf("expected pinned_jump via jump node at 210ms, got %+v", pinnedDecision)
+	}
+	// Jump node itself never loops back onto itself.
+	if jumpSelf := service.resolveProxyRouteForNode(proxyRec, jumpEnroll.NodeID); jumpSelf.JumpNodeID != "" {
+		t.Fatalf("jump node should stay direct, got %+v", jumpSelf)
+	}
+
+	// Verify /proxies renders clean 2-tab modal and pinned jump badge.
+	proxiesResp, err := adminClient.Get(panel.URL + "/proxies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxiesBody, _ := io.ReadAll(proxiesResp.Body)
+	proxiesResp.Body.Close()
+	proxiesHTML := string(proxiesBody)
+	if proxiesResp.StatusCode != http.StatusOK || !strings.Contains(proxiesHTML, "连接与凭据") ||
+		!strings.Contains(proxiesHTML, "路由与跳板") || !strings.Contains(proxiesHTML, "指定跳板 Hostdzire Jump") {
+		t.Fatalf("/proxies missing modal tabs or pinned jump badge: status=%d", proxiesResp.StatusCode)
+	}
+
+	// Master switch direct_only overrides pinned jump.
+	proxyRec.RouteMode = ProxyRouteDirectOnly
+	if directDecision := service.resolveProxyRouteForNode(proxyRec, slowEnroll.NodeID); directDecision.Reason != ProxyRouteDirectOnly || directDecision.JumpNodeID != "" {
+		t.Fatalf("direct_only must suppress pinned_jump, got %+v", directDecision)
+	}
+
+	// Disabling jump on target node gracefully falls back to auto_default.
+	proxyRec.RouteMode = ProxyRouteAuto
+	if err := service.SaveNodeDirectSettings(jumpEnroll.NodeID, NodeDirectSettings{
+		DirectMode: DirectModeManual, DirectOrigin: jumpTLS.URL, PreferDirect: true, AllowProxyJump: false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if degraded := service.resolveProxyRouteForNode(proxyRec, slowEnroll.NodeID); degraded.Reason != "auto_default" || degraded.JumpNodeID != "" {
+		t.Fatalf("disabling jump node should fall back cleanly, got %+v", degraded)
+	}
+
+	// Self-loop override must be rejected.
+	if _, err := service.SaveStructuredProxy(StructuredProxyInput{
+		ID: proxyID, Name: "Pinned Test Proxy", Protocol: "http", Auth: "none",
+		Host: "proxy.example.test", Port: 8080, ExitIPMode: "fixed", State: "active", RouteMode: ProxyRouteAuto,
+		NodeJumpOverrides: map[string]string{slowEnroll.NodeID: slowEnroll.NodeID},
+	}); err == nil {
+		t.Fatal("expected self-loop jump override to fail validation")
+	}
+}

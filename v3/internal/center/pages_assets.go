@@ -3,6 +3,7 @@ package center
 import (
 	"browser-platform/v3/internal/fptemplates"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -92,18 +93,26 @@ func (s *Server) renderProxies(w http.ResponseWriter, csrf string, flash centerS
 	nodes, _ := s.store.ListNodes()
 	nodeRows := make([]NodeSummaryRow, 0, len(nodes))
 	onlineNodeRows := make([]NodeSummaryRow, 0, len(nodes))
+	jumpNodeRows := make([]NodeSummaryRow, 0, len(nodes))
 	nodeNameByID := make(map[string]string, len(nodes))
+	nodeJumpEnabledByID := make(map[string]bool, len(nodes))
+	nodeJumpReadyByID := make(map[string]bool, len(nodes))
 	for _, n := range nodes {
 		summary := s.nodeSummary(n, 0)
 		nodeRows = append(nodeRows, summary)
 		nodeNameByID[n.ID] = summary.Name
+		nodeJumpEnabledByID[n.ID] = summary.AllowProxyJump
+		nodeJumpReadyByID[n.ID] = summary.ProxyJumpReady
 		if summary.TunnelOnline {
 			onlineNodeRows = append(onlineNodeRows, summary)
+		}
+		if summary.AllowProxyJump {
+			jumpNodeRows = append(jumpNodeRows, summary)
 		}
 	}
 	geoEnabled, geoSource, geoDefault := s.GeoIPStatus()
 	view := ProxiesPageView{
-		CSRF: csrf, Nodes: nodeRows, OnlineNodes: onlineNodeRows, AllOnlineNodesID: AllOnlineNodesID,
+		CSRF: csrf, Nodes: nodeRows, OnlineNodes: onlineNodeRows, JumpNodes: jumpNodeRows, AllOnlineNodesID: AllOnlineNodesID,
 		GeoIPEnabled: geoEnabled, GeoIPSource: geoSource,
 		GeoIPDefault: geoDefault, CountryOptions: proxyCountryOptions(),
 	}
@@ -125,6 +134,26 @@ func (s *Server) renderProxies(w http.ResponseWriter, csrf string, flash centerS
 		if routeMode == ProxyRouteDirectOnly {
 			routeModeLabel = "仅默认入口"
 		}
+		jumpOverrides := make([]ProxyJumpOverrideView, 0, len(rec.NodeJumpOverrides))
+		for fromID, jumpID := range rec.NodeJumpOverrides {
+			fromName, fromExists := nodeNameByID[fromID]
+			jumpName, jumpExists := nodeNameByID[jumpID]
+			if !fromExists || !jumpExists {
+				continue
+			}
+			jumpOverrides = append(jumpOverrides, ProxyJumpOverrideView{
+				FromNodeID: fromID, FromNodeName: fromName,
+				JumpNodeID: jumpID, JumpNodeName: jumpName,
+				JumpEnabled: nodeJumpEnabledByID[jumpID],
+				JumpReady:   nodeJumpReadyByID[jumpID],
+			})
+		}
+		sort.Slice(jumpOverrides, func(i, j int) bool {
+			if jumpOverrides[i].FromNodeName != jumpOverrides[j].FromNodeName {
+				return jumpOverrides[i].FromNodeName < jumpOverrides[j].FromNodeName
+			}
+			return jumpOverrides[i].FromNodeID < jumpOverrides[j].FromNodeID
+		})
 		row := GlobalProxyRowView{
 			ID: rec.ID, Name: rec.Name, Protocol: rec.Protocol, ProtocolLabel: protoLabel,
 			Auth: rec.Auth, AuthLabel: authLabel, Host: rec.Host, Port: rec.Port, Server: rec.Server,
@@ -133,14 +162,18 @@ func (s *Server) renderProxies(w http.ResponseWriter, csrf string, flash centerS
 			UsernameSuffixMode: rec.UsernameSuffixMode, IsStickyResin: rec.UsernameSuffixMode == "dot",
 			CAPEM: rec.CAPEM, State: rec.State, IsActive: rec.State != "disabled",
 			RouteMode: routeMode, RouteModeLabel: routeModeLabel, AlternateEndpoints: rec.AlternateEndpoints,
+			JumpOverrides:       jumpOverrides,
 			UpdatedText:         time.Unix(rec.UpdatedAt, 0).UTC().Format("2006-01-02 15:04"),
 			ReferencingBrowsers: rec.ReferencingBrowsers,
 		}
-		probedNodeIDs := make(map[string]struct{}, len(rec.NodeProbes)+len(rec.EndpointProbes))
+		probedNodeIDs := make(map[string]struct{}, len(rec.NodeProbes)+len(rec.EndpointProbes)+len(rec.NodeJumpOverrides))
 		for nodeID := range rec.NodeProbes {
 			probedNodeIDs[nodeID] = struct{}{}
 		}
 		for nodeID := range rec.EndpointProbes {
+			probedNodeIDs[nodeID] = struct{}{}
+		}
+		for nodeID := range rec.NodeJumpOverrides {
 			probedNodeIDs[nodeID] = struct{}{}
 		}
 		nodeProbes := make([]ProxyNodeProbeView, 0, len(probedNodeIDs))
@@ -156,33 +189,40 @@ func (s *Server) renderProxies(w http.ResponseWriter, csrf string, flash centerS
 			if !hasSelected {
 				probe, hasSelected = byEndpoint[DefaultProxyEndpointID]
 			}
-			if !hasSelected {
+			if !hasSelected && decision.Reason != "pinned_jump" {
 				continue
 			}
 			displayOK := probe.OK
 			displayDial := probe.DialMs
 			displayLatency := probe.LatencyMs
-			if decision.JumpNodeID != "" && decision.HasMetrics {
+			if decision.JumpNodeID != "" {
 				displayOK = decision.SelectedOK
-				displayDial = decision.SelectedMs
-				displayLatency = decision.SelectedMs
+				displayDial = 0
+				displayLatency = 0
+				if decision.HasMetrics {
+					displayDial = decision.SelectedMs
+					displayLatency = decision.SelectedMs
+				}
 			}
 			tone := ""
 			if !displayOK {
 				tone = "danger"
 			}
-			if displayOK && displayLatency < 120 {
+			if displayOK && displayLatency > 0 && displayLatency < 120 {
 				tone = "success"
 			}
 			if displayOK && displayLatency >= 250 {
 				tone = "warning"
+			}
+			if displayOK && decision.Reason == "pinned_jump" && displayLatency == 0 {
+				tone = "info"
 			}
 			timeText := ""
 			if probe.ObservedAt > 0 {
 				timeText = time.Unix(probe.ObservedAt, 0).UTC().Format("01-02 15:04")
 			}
 			selectedName := ""
-			if decision.SelectedEndpointID != DefaultProxyEndpointID {
+			if decision.SelectedEndpointID != DefaultProxyEndpointID && !strings.HasPrefix(decision.SelectedEndpointID, "jump:") {
 				selectedName = decision.SelectedName
 			}
 			if decision.JumpNodeID != "" {
@@ -191,8 +231,8 @@ func (s *Server) renderProxies(w http.ResponseWriter, csrf string, flash centerS
 					jumpName = decision.JumpNodeID
 				}
 				selectedName = "跳板 " + jumpName
-				if decision.SelectedEndpointID != DefaultProxyEndpointID && decision.SelectedName != "" {
-					selectedName += "/" + decision.SelectedName
+				if decision.Reason == "pinned_jump" {
+					selectedName = "指定跳板 " + jumpName
 				}
 			}
 			detailTitle := buildProxyNodeDetailTitle(nodeName, decision, probe, rec, byEndpoint, timeText)
@@ -203,7 +243,7 @@ func (s *Server) renderProxies(w http.ResponseWriter, csrf string, flash centerS
 				ExitIP: probe.ExitIP, DetectedCountry: probe.DetectedCountry,
 				CountryMismatch: probe.CountryMismatch, TimeText: timeText, Error: probe.Error,
 			})
-			if latestSummary == nil || (probe.OK && !latestSummary.OK) || (probe.OK == latestSummary.OK && probe.ObservedAt >= latestSummary.ObservedAt) {
+			if hasSelected && (latestSummary == nil || (probe.OK && !latestSummary.OK) || (probe.OK == latestSummary.OK && probe.ObservedAt >= latestSummary.ObservedAt)) {
 				copied := probe
 				copied.NodeName = nodeName
 				latestSummary = &copied
@@ -414,7 +454,53 @@ func parseAlternateEndpointsForm(r *http.Request) []ProxyEndpoint {
 	return endpoints
 }
 
+func parseNodeJumpOverridesForm(r *http.Request) (map[string]string, error) {
+	fromNodes := r.Form["jump_from_node"]
+	toNodes := r.Form["jump_to_node"]
+	count := len(fromNodes)
+	if len(toNodes) > count {
+		count = len(toNodes)
+	}
+	if count == 0 {
+		return nil, nil
+	}
+	fieldAt := func(values []string, index int) string {
+		if index >= len(values) {
+			return ""
+		}
+		return strings.TrimSpace(values[index])
+	}
+	overrides := make(map[string]string, count)
+	for index := 0; index < count; index++ {
+		fromID := fieldAt(fromNodes, index)
+		toID := fieldAt(toNodes, index)
+		if fromID == "" && toID == "" {
+			continue
+		}
+		if fromID == "" || toID == "" {
+			return nil, errors.New("跳板规则需同时选择源节点和目标跳板节点")
+		}
+		if fromID == toID {
+			return nil, errors.New("跳板规则的源节点与目标跳板节点不能相同")
+		}
+		if _, duplicate := overrides[fromID]; duplicate {
+			return nil, errors.New("同一源节点只能配置一条跳板规则")
+		}
+		overrides[fromID] = toID
+	}
+	if len(overrides) == 0 {
+		return nil, nil
+	}
+	return overrides, nil
+}
+
 func (s *Server) saveGlobalProxy(w http.ResponseWriter, r *http.Request, sessionID string) {
+	jumpOverrides, jumpErr := parseNodeJumpOverridesForm(r)
+	if jumpErr != nil {
+		s.setFlash(sessionID, "保存代理失败："+jumpErr.Error(), "danger")
+		http.Redirect(w, r, "/proxies", http.StatusSeeOther)
+		return
+	}
 	input := StructuredProxyInput{
 		ID:                 strings.TrimSpace(r.FormValue("id")),
 		Name:               strings.TrimSpace(r.FormValue("name")),
@@ -430,6 +516,7 @@ func (s *Server) saveGlobalProxy(w http.ResponseWriter, r *http.Request, session
 		State:              strings.TrimSpace(r.FormValue("state")),
 		RouteMode:          strings.TrimSpace(r.FormValue("route_mode")),
 		AlternateEndpoints: parseAlternateEndpointsForm(r),
+		NodeJumpOverrides:  jumpOverrides,
 	}
 	input.Port, _ = strconv.Atoi(strings.TrimSpace(r.FormValue("port")))
 	if rawServer := strings.TrimSpace(r.FormValue("server")); rawServer != "" && input.Host == "" {

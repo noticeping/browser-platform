@@ -276,9 +276,10 @@ func (s *Server) jumpCandidatesForNode(proxy StructuredProxy, nodeID string) []J
 	if err != nil {
 		return nil
 	}
+	pinnedJumpID := proxy.NodeJumpOverrides[nodeID]
 	cached := s.loadNodeJumpProbes()
 	fromProbes := cached[nodeID]
-	if len(fromProbes) == 0 {
+	if len(fromProbes) == 0 && pinnedJumpID == "" {
 		return nil
 	}
 	var candidates []JumpRouteCandidate
@@ -294,21 +295,26 @@ func (s *Server) jumpCandidatesForNode(proxy StructuredProxy, nodeID string) []J
 		if !ready {
 			continue
 		}
-		linkProbe, hasLink := fromProbes[jumpNode.ID]
-		if !hasLink || !linkProbe.OK || linkProbe.DialMs <= 0 || linkProbe.JumpAddress != jumpAddr {
-			continue
+		isPinned := pinnedJumpID != "" && jumpNode.ID == pinnedJumpID
+		linkMs := int64(0)
+		if linkProbe, hasLink := fromProbes[jumpNode.ID]; hasLink && linkProbe.OK && linkProbe.DialMs > 0 && linkProbe.JumpAddress == jumpAddr {
+			linkMs = linkProbe.DialMs
 		}
 		// Jump nodes strictly choose their own direct/alternate path (max 1 jump hop, no loops).
 		jumpUpstream := ResolveProxyRoute(proxy, jumpNode.ID, nil)
-		if !jumpUpstream.HasMetrics || !jumpUpstream.SelectedOK || jumpUpstream.SelectedMs <= 0 {
+		jumpUpMs := int64(0)
+		if jumpUpstream.HasMetrics && jumpUpstream.SelectedOK && jumpUpstream.SelectedMs > 0 {
+			jumpUpMs = jumpUpstream.SelectedMs
+		}
+		if !isPinned && (linkMs <= 0 || jumpUpMs <= 0) {
 			continue
 		}
 		candidates = append(candidates, JumpRouteCandidate{
 			JumpNodeID:    jumpNode.ID,
 			JumpNodeName:  jumpNode.Name,
 			JumpAddress:   jumpAddr,
-			NodeToJumpMs:  linkProbe.DialMs,
-			JumpToProxyMs: jumpUpstream.SelectedMs,
+			NodeToJumpMs:  linkMs,
+			JumpToProxyMs: jumpUpMs,
 			OK:            true,
 		})
 	}

@@ -54,6 +54,7 @@ type StructuredProxy struct {
 	State               string                                 `json:"state"`
 	RouteMode           string                                 `json:"route_mode,omitempty"`
 	AlternateEndpoints  []ProxyEndpoint                        `json:"alternate_endpoints,omitempty"`
+	NodeJumpOverrides   map[string]string                      `json:"node_jump_overrides,omitempty"`
 	UpdatedAt           int64                                  `json:"updated_at"`
 	Server              string                                 `json:"server"`
 	LatestProbe         *ProxyProbeResult                      `json:"latest_probe,omitempty"`
@@ -75,9 +76,10 @@ type StructuredProxyInput struct {
 	ExitCountry        string          `json:"exit_country"`
 	UsernameSuffixMode string          `json:"username_suffix_mode"`
 	CAPEM              string          `json:"ca_pem"`
-	State              string          `json:"state"`
-	RouteMode          string          `json:"route_mode"`
-	AlternateEndpoints []ProxyEndpoint `json:"alternate_endpoints"`
+	State              string            `json:"state"`
+	RouteMode          string            `json:"route_mode"`
+	AlternateEndpoints []ProxyEndpoint   `json:"alternate_endpoints"`
+	NodeJumpOverrides  map[string]string `json:"node_jump_overrides,omitempty"`
 }
 
 type proxyMetadata struct {
@@ -92,6 +94,7 @@ type proxyMetadata struct {
 	State              string                                 `json:"state"`
 	RouteMode          string                                 `json:"route_mode,omitempty"`
 	AlternateEndpoints []ProxyEndpoint                        `json:"alternate_endpoints,omitempty"`
+	NodeJumpOverrides  map[string]string                      `json:"node_jump_overrides,omitempty"`
 	ConfigVersion      uint64                                 `json:"config_version,omitempty"`
 	LatestProbe        *ProxyProbeResult                      `json:"latest_probe,omitempty"`
 	NodeProbes         map[string]ProxyProbeResult            `json:"node_probes,omitempty"`
@@ -220,6 +223,42 @@ func cloneAlternateEndpoints(items []ProxyEndpoint) []ProxyEndpoint {
 	return copied
 }
 
+func validateAndNormalizeNodeJumpOverrides(raw map[string]string) (map[string]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	normalized := make(map[string]string, len(raw))
+	for rawFrom, rawJump := range raw {
+		fromID := strings.TrimSpace(rawFrom)
+		jumpID := strings.TrimSpace(rawJump)
+		if fromID == "" && jumpID == "" {
+			continue
+		}
+		if !validIdentity(fromID) || !validIdentity(jumpID) {
+			return nil, errors.New("invalid node jump override")
+		}
+		if fromID == jumpID {
+			return nil, errors.New("jump override source and target node cannot be the same")
+		}
+		normalized[fromID] = jumpID
+	}
+	if len(normalized) == 0 {
+		return nil, nil
+	}
+	return normalized, nil
+}
+
+func cloneNodeJumpOverrides(src map[string]string) map[string]string {
+	if len(src) == 0 {
+		return nil
+	}
+	copied := make(map[string]string, len(src))
+	for k, v := range src {
+		copied[k] = v
+	}
+	return copied
+}
+
 func hydrateProxyMetadata(proxy sqlstore.GlobalProxyRecord, metadata proxyMetadata) (proxyMetadata, error) {
 	if metadata.Protocol != "" {
 		return metadata, nil
@@ -296,7 +335,9 @@ func (s *Server) GetStructuredProxy(id string) (StructuredProxy, error) {
 		Host: metadata.Host, Port: metadata.Port, Username: proxy.Username, HasPassword: password != "",
 		ExitIPMode: metadata.ExitIPMode, ExitCountry: metadata.ExitCountry, UsernameSuffixMode: metadata.UsernameSuffixMode,
 		CAPEM: metadata.CAPEM, State: metadata.State, RouteMode: normalizeProxyRouteMode(metadata.RouteMode),
-		AlternateEndpoints: cloneAlternateEndpoints(metadata.AlternateEndpoints), UpdatedAt: proxy.UpdatedAt, Server: proxy.Server,
+		AlternateEndpoints: cloneAlternateEndpoints(metadata.AlternateEndpoints),
+		NodeJumpOverrides:  cloneNodeJumpOverrides(metadata.NodeJumpOverrides),
+		UpdatedAt:          proxy.UpdatedAt, Server: proxy.Server,
 		LatestProbe: latest, NodeProbes: normalizeProxyNodeProbes(metadata), EndpointProbes: normalizeProxyEndpointProbes(metadata),
 		ReferencingBrowsers: []PresetChoice{}}, nil
 }
@@ -319,6 +360,10 @@ func (s *Server) SaveStructuredProxy(input StructuredProxyInput) (string, error)
 		return "", errors.New("credentials require proxy authentication")
 	}
 	alternates, err := validateAndNormalizeAlternateEndpoints(input.AlternateEndpoints)
+	if err != nil {
+		return "", err
+	}
+	jumpOverrides, err := validateAndNormalizeNodeJumpOverrides(input.NodeJumpOverrides)
 	if err != nil {
 		return "", err
 	}
@@ -371,7 +416,7 @@ func (s *Server) SaveStructuredProxy(input StructuredProxyInput) (string, error)
 	metadata := proxyMetadata{Protocol: input.Protocol, Auth: input.Auth, Host: input.Host, Port: input.Port,
 		ExitIPMode: input.ExitIPMode, ExitCountry: input.ExitCountry, UsernameSuffixMode: input.UsernameSuffixMode,
 		CAPEM: input.CAPEM, State: input.State, RouteMode: input.RouteMode, AlternateEndpoints: alternates,
-		ConfigVersion: existingMeta.ConfigVersion}
+		NodeJumpOverrides: jumpOverrides, ConfigVersion: existingMeta.ConfigVersion}
 	if connectionChanged {
 		metadata.ConfigVersion = existingMeta.ConfigVersion + 1
 	}

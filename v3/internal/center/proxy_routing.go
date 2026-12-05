@@ -82,6 +82,47 @@ func ResolveProxyRoute(proxy StructuredProxy, nodeID string, jumps []JumpRouteCa
 		decision.Summary = formatProxyRouteSummary(decision)
 		return decision
 	}
+	if pinnedJumpID := proxy.NodeJumpOverrides[nodeID]; pinnedJumpID != "" && pinnedJumpID != nodeID {
+		for _, jump := range jumps {
+			if !jump.OK || jump.JumpNodeID != pinnedJumpID || jump.JumpAddress == "" {
+				continue
+			}
+			host, portText, err := net.SplitHostPort(jump.JumpAddress)
+			port, portErr := strconv.Atoi(portText)
+			if err != nil || portErr != nil {
+				continue
+			}
+			label := jump.JumpNodeName
+			if label == "" {
+				label = jump.JumpNodeID
+			}
+			pinned := ProxyRouteDecision{
+				Mode:               mode,
+				Reason:             "pinned_jump",
+				SelectedEndpointID: "jump:" + jump.JumpNodeID,
+				SelectedName:       "跳板 " + label,
+				Protocol:           "https",
+				Host:               host,
+				Port:               port,
+				SelectedOK:         true,
+				JumpNodeID:         jump.JumpNodeID,
+			}
+			if jump.NodeToJumpMs > 0 && jump.JumpToProxyMs > 0 {
+				pinned.HasMetrics = true
+				pinned.MetricKind = "dial"
+				pinned.SelectedMs = jump.NodeToJumpMs + jump.JumpToProxyMs
+				if hasDefault {
+					pinned.DefaultOK = defaultProbe.OK
+					pinned.DefaultMs = decision.DefaultMs
+					if defaultProbe.OK && decision.DefaultMs > 0 {
+						pinned.SavedMs = decision.DefaultMs - pinned.SelectedMs
+					}
+				}
+			}
+			pinned.Summary = formatProxyRouteSummary(pinned)
+			return pinned
+		}
+	}
 	if len(proxy.AlternateEndpoints) == 0 && len(jumps) == 0 {
 		decision.Summary = formatProxyRouteSummary(decision)
 		return decision
@@ -149,7 +190,7 @@ func ResolveProxyRoute(proxy StructuredProxy, nodeID string, jumps []JumpRouteCa
 
 	defaultJumpBaseKind, defaultJumpBaseCost := singleProbeMetric(defaultProbe)
 	for _, jump := range jumps {
-		if !jump.OK || jump.JumpNodeID == "" || jump.JumpAddress == "" {
+		if !jump.OK || jump.JumpNodeID == "" || jump.JumpAddress == "" || jump.NodeToJumpMs <= 0 || jump.JumpToProxyMs <= 0 {
 			continue
 		}
 		jumpCost := jump.NodeToJumpMs + jump.JumpToProxyMs
@@ -235,7 +276,7 @@ func pickFastestFailoverCandidate(proxy StructuredProxy, probes map[string]Proxy
 		}
 	}
 	for _, jump := range jumps {
-		if !jump.OK || jump.JumpNodeID == "" || jump.JumpAddress == "" {
+		if !jump.OK || jump.JumpNodeID == "" || jump.JumpAddress == "" || jump.NodeToJumpMs <= 0 || jump.JumpToProxyMs <= 0 {
 			continue
 		}
 		host, portText, err := net.SplitHostPort(jump.JumpAddress)
@@ -324,6 +365,18 @@ func formatProxyRouteSummary(decision ProxyRouteDecision) string {
 			return "强制默认入口（最近测通失败）"
 		}
 		return fmt.Sprintf("强制默认入口 · %d ms", decision.SelectedMs)
+	}
+	if decision.Reason == "pinned_jump" {
+		if !decision.HasMetrics {
+			return fmt.Sprintf("指定跳板 · %s（待测速）", decision.SelectedName)
+		}
+		if decision.SavedMs > 0 {
+			return fmt.Sprintf("指定跳板 · %s %d ms（较默认省 %d ms）", decision.SelectedName, decision.SelectedMs, decision.SavedMs)
+		}
+		if decision.DefaultOK && decision.DefaultMs > 0 {
+			return fmt.Sprintf("指定跳板 · %s %d ms（默认直连 %d ms）", decision.SelectedName, decision.SelectedMs, decision.DefaultMs)
+		}
+		return fmt.Sprintf("指定跳板 · %s %d ms", decision.SelectedName, decision.SelectedMs)
 	}
 	if decision.Reason == "auto_failover" {
 		return fmt.Sprintf("自动容灾 · %s %d ms（默认入口不可达）", decision.SelectedName, decision.SelectedMs)

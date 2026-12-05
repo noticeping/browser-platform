@@ -428,6 +428,15 @@ type ProxyNodeProbeView struct {
 	Error           string
 }
 
+type ProxyJumpOverrideView struct {
+	FromNodeID   string
+	FromNodeName string
+	JumpNodeID   string
+	JumpNodeName string
+	JumpEnabled  bool
+	JumpReady    bool
+}
+
 type GlobalProxyRowView struct {
 	ID                  string
 	Name                string
@@ -451,6 +460,7 @@ type GlobalProxyRowView struct {
 	RouteMode           string
 	RouteModeLabel      string
 	AlternateEndpoints  []ProxyEndpoint
+	JumpOverrides       []ProxyJumpOverrideView
 	UpdatedText         string
 	HasProbe            bool
 	ProbeOK             bool
@@ -471,6 +481,7 @@ type ProxiesPageView struct {
 	Proxies          []GlobalProxyRowView
 	Nodes            []NodeSummaryRow
 	OnlineNodes      []NodeSummaryRow
+	JumpNodes        []NodeSummaryRow
 	AllOnlineNodesID string
 	GeoIPEnabled     bool
 	GeoIPSource      string
