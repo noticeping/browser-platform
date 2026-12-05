@@ -252,6 +252,7 @@ func (s *Server) centerStateBackupLoop() {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			_, _ = s.runCenterStateBackup(ctx, true)
 			cancel()
+			s.renewActiveJumpGrants()
 		}
 	}
 }

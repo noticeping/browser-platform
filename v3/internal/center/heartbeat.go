@@ -83,6 +83,7 @@ type heartbeatResponse struct {
 	CenterOrigin             string                    `json:"center_origin,omitempty"`
 	DirectOrigin             *string                   `json:"direct_origin,omitempty"`
 	ManagedTLS               *ManagedTLSConfig         `json:"managed_tls,omitempty"`
+	AllowProxyJump           *bool                     `json:"allow_proxy_jump,omitempty"`
 	HeartbeatIntervalSeconds int                       `json:"heartbeat_interval_seconds,omitempty"`
 	NeedSnapshots            []string                  `json:"need_snapshots,omitempty"`
 }
@@ -239,10 +240,12 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request, nodeID 
 		return
 	}
 	directOrigin, _, _, _, managedTLS := s.ResolveNodeDirect(nodeID, settings, observedIP)
+	allowProxyJump := settings.AllowProxyJump
 	response := heartbeatResponse{FencedBrowsers: fencedBrowsers, CenterVaultPub: hex.EncodeToString(s.vaultKey.PublicKey),
 		CenterOrigin:             s.cfg.PanelOrigin,
 		DirectOrigin:             &directOrigin,
 		ManagedTLS:               &managedTLS,
+		AllowProxyJump:           &allowProxyJump,
 		HeartbeatIntervalSeconds: effectiveInterval, NeedSnapshots: needSnapshots}
 	reports := make(map[string]bool, len(request.Browsers))
 	for _, report := range request.Browsers {

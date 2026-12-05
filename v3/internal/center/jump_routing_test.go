@@ -1,0 +1,330 @@
+package center
+
+import (
+	"bufio"
+	"context"
+	"encoding/base64"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"browser-platform/v3/internal/localrelay"
+)
+
+func TestProxyJumpEndToEndProbeRoutingGrantSelfHealAndRevocation(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BP_CENTER_TEST_CHILD_BINARY", executable)
+	t.Setenv("BP_WAIT_DISPLAY_SOCKET", "1")
+
+	// Real echo server behind a real upstream HTTP CONNECT proxy.
+	targetListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer targetListener.Close()
+	go func() {
+		for {
+			conn, acceptErr := targetListener.Accept()
+			if acceptErr != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				_, _ = io.Copy(c, c)
+			}(conn)
+		}
+	}()
+
+	upstreamProxyListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upstreamProxyListener.Close()
+	go func() {
+		for {
+			conn, acceptErr := upstreamProxyListener.Accept()
+			if acceptErr != nil {
+				return
+			}
+			go func(client net.Conn) {
+				defer client.Close()
+				reader := bufio.NewReader(client)
+				req, readErr := http.ReadRequest(reader)
+				if readErr != nil || req.Method != http.MethodConnect {
+					return
+				}
+				expectedAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("upuser:uppass"))
+				if req.Header.Get("Proxy-Authorization") != expectedAuth {
+					_, _ = io.WriteString(client, "HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n")
+					return
+				}
+				targetConn, dialErr := net.DialTimeout("tcp", req.Host, 3*time.Second)
+				if dialErr != nil {
+					_, _ = io.WriteString(client, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+					return
+				}
+				defer targetConn.Close()
+				_, _ = io.WriteString(client, "HTTP/1.1 200 Connection Established\r\n\r\n")
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					_, _ = io.Copy(targetConn, reader)
+				}()
+				_, _ = io.Copy(client, targetConn)
+				_ = targetConn.Close()
+				_ = client.Close()
+				<-done
+			}(conn)
+		}
+	}()
+
+	panel := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	service, err := New(Config{
+		Dir:                filepath.Join(t.TempDir(), "center"),
+		PanelOrigin:        panel.URL,
+		AdminPassword:      "center-test-password",
+		RecoveryPassphrase: "center proxy jump e2e passphrase",
+	})
+	if err != nil {
+		panel.Close()
+		t.Fatal(err)
+	}
+	panel.Config.Handler = service
+	tlsConfig, err := service.NodeTLSConfig()
+	if err != nil {
+		service.Close()
+		panel.Close()
+		t.Fatal(err)
+	}
+	mtls := httptest.NewUnstartedServer(service)
+	mtls.TLS = tlsConfig
+	mtls.StartTLS()
+	t.Cleanup(func() {
+		mtls.Close()
+		panel.Close()
+		if closeErr := service.Close(); closeErr != nil {
+			t.Errorf("close center: %v", closeErr)
+		}
+	})
+
+	test := &centerTest{server: service, http: panel, client: panel.Client(), now: time.Now()}
+	slowEnroll := test.enroll(t, "node-slow", "")
+	jumpEnroll := test.enroll(t, "node-jump", "")
+	if err := service.RenameNode(slowEnroll.NodeID, "Slow Bero"); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.RenameNode(jumpEnroll.NodeID, "Fast Hostdzire"); err != nil {
+		t.Fatal(err)
+	}
+	_, slowStore, _, _ := startCenterTunnelNode(t, panel.URL, mtls.URL, slowEnroll, true)
+	jumpNode, _, _, _ := startCenterTunnelNode(t, panel.URL, mtls.URL, jumpEnroll, true)
+	if !waitForNodeTunnels(t, service, slowEnroll.NodeID, jumpEnroll.NodeID) {
+		t.Fatal("both nodes did not establish mTLS tunnels")
+	}
+
+	// Serve jumpNode over real HTTPS + HTTP/2 (matching --tls-listen) and trust its test cert via JumpCAPEM.
+	jumpTLS := httptest.NewUnstartedServer(jumpNode)
+	jumpTLS.EnableHTTP2 = true
+	jumpTLS.StartTLS()
+	defer jumpTLS.Close()
+	service.cfg.JumpCAPEM = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: jumpTLS.Certificate().Raw}))
+
+	// Validation: reject AllowProxyJump on non-HTTPS manual or Caddy mode.
+	if err := service.SaveNodeDirectSettings(jumpEnroll.NodeID, NodeDirectSettings{
+		DirectMode: DirectModeManual, DirectOrigin: "http://127.0.0.1:17980", AllowProxyJump: true,
+	}); err == nil {
+		t.Fatal("accepted AllowProxyJump on plaintext HTTP origin")
+	}
+	if err := service.SaveNodeDirectSettings(jumpEnroll.NodeID, NodeDirectSettings{
+		DirectMode: DirectModeManual, DirectOrigin: jumpTLS.URL, PreferDirect: true, AllowProxyJump: true,
+	}); err != nil {
+		t.Fatalf("save jump node settings failed: %v", err)
+	}
+
+	// Probe real TCP RTT from slow-node to jump-node.
+	probedCount, err := service.RefreshJumpProbes(context.Background(), true)
+	if err != nil || probedCount != 1 {
+		t.Fatalf("RefreshJumpProbes = %d, %v", probedCount, err)
+	}
+	probes := service.loadNodeJumpProbes()
+	linkProbe := probes[slowEnroll.NodeID][jumpEnroll.NodeID]
+	if !linkProbe.OK || linkProbe.DialMs < 1 {
+		t.Fatalf("slow->jump TCP probe = %+v", linkProbe)
+	}
+
+	// Create global proxy pointing to our real upstream proxy and seed slow/fast latency metrics.
+	upHost, upPortText, err := net.SplitHostPort(upstreamProxyListener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	upPort, _ := strconv.Atoi(upPortText)
+	proxyID, err := service.SaveStructuredProxy(StructuredProxyInput{
+		ID: "proxy-jump-e2e", Name: "renet-tw-e2e", Protocol: "http", Auth: "username_password", Host: upHost, Port: upPort,
+		Username: "upuser", Password: "uppass", ExitIPMode: "fixed", RouteMode: ProxyRouteAuto, State: "active",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nowUnix := time.Now().Unix()
+	metaMap, err := service.proxyMetadataMap()
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := metaMap[proxyID]
+	meta.EndpointProbes = map[string]map[string]ProxyProbeResult{
+		slowEnroll.NodeID: {
+			DefaultProxyEndpointID: {OK: true, DialMs: 1280, LatencyMs: 1520, NodeID: slowEnroll.NodeID, NodeName: "Slow Bero", EndpointID: DefaultProxyEndpointID, ObservedAt: nowUnix},
+		},
+		jumpEnroll.NodeID: {
+			DefaultProxyEndpointID: {OK: true, DialMs: 120, LatencyMs: 240, NodeID: jumpEnroll.NodeID, NodeName: "Fast Hostdzire", EndpointID: DefaultProxyEndpointID, ObservedAt: nowUnix},
+		},
+	}
+	meta.NodeProbes = map[string]ProxyProbeResult{
+		slowEnroll.NodeID: meta.EndpointProbes[slowEnroll.NodeID][DefaultProxyEndpointID],
+		jumpEnroll.NodeID: meta.EndpointProbes[jumpEnroll.NodeID][DefaultProxyEndpointID],
+	}
+	metaMap[proxyID] = meta
+	if err := service.saveProxyMetadataMap(metaMap); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create browser on slow-node bound to this global proxy.
+	if _, err := service.CreateManagedBrowser(ManagedBrowserConfig{
+		BrowserID: "browser-jump-e2e", OwnerNodeID: slowEnroll.NodeID, Name: "Jump E2E",
+		Engine: "chromix", DisplayDriver: "selkies", RegionID: "region-us", DisplayID: "auto",
+		GlobalProxyID: proxyID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	browserRec, err := service.store.GetBrowser("browser-jump-e2e")
+	if err != nil {
+		t.Fatal(err)
+	}
+	decision, hasGlobal := service.browserProxyRouteDecision(browserRec, slowEnroll.NodeID)
+	if !hasGlobal || decision.Reason != "auto_jump" || decision.JumpNodeID != jumpEnroll.NodeID {
+		t.Fatalf("expected auto_jump decision via jump node, got %+v (hasGlobal=%v)", decision, hasGlobal)
+	}
+
+	// Starting the browser provisions a real jump grant on jumpNode and uses it via RuntimeProxyOverride
+	// without mutating slowStore's persisted upstream proxy config.
+	if _, err := service.StartManagedBrowser("browser-jump-e2e", ""); err != nil {
+		t.Fatalf("StartManagedBrowser over jump node failed: %v", err)
+	}
+	service.jumpMu.Lock()
+	activeGrant, hasGrant := service.activeJumpGrants["browser:browser-jump-e2e"]
+	service.jumpMu.Unlock()
+	if !hasGrant || activeGrant.JumpNodeID != jumpEnroll.NodeID || activeGrant.GrantID == "" {
+		t.Fatalf("missing tracked active jump grant: %+v %v", activeGrant, hasGrant)
+	}
+
+	// Verify real end-to-end HTTP/2 CONNECT tunnel traffic through jumpTLS -> upstreamProxy -> target echo!
+	jumpAddr := strings.TrimPrefix(jumpTLS.URL, "https://")
+	verifyJumpEcho := func(msg string) error {
+		dialer, dErr := localrelay.NewUpstreamDialer(localrelay.Config{
+			Mode: localrelay.ModeHTTPS, UpstreamAddr: jumpAddr,
+			Username: activeGrant.GrantID, Password: activeGrant.Secret,
+			CAPEM: service.cfg.JumpCAPEM, DialTimeout: 5 * time.Second,
+		})
+		if dErr != nil {
+			return dErr
+		}
+		defer dialer.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		conn, cErr := dialer.Connect(ctx, targetListener.Addr().String(), "")
+		if cErr != nil {
+			return cErr
+		}
+		defer conn.Close()
+		if _, wErr := io.WriteString(conn, msg); wErr != nil {
+			return wErr
+		}
+		buf := make([]byte, len(msg))
+		if _, rErr := io.ReadFull(conn, buf); rErr != nil {
+			return rErr
+		}
+		if string(buf) != msg {
+			return fmt.Errorf("echo mismatch %q != %q", string(buf), msg)
+		}
+		return nil
+	}
+	if err := verifyJumpEcho("jump-traffic-ok"); err != nil {
+		t.Fatalf("real jump traffic failed: %v", err)
+	}
+
+	// Verify slow-node persisted browser config was NOT polluted with the temporary jump URL.
+	slowBrowser, err := slowStore.LoadBrowser("browser-jump-e2e")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(slowBrowser.Config.ProxyCipher) == 0 {
+		t.Fatal("slow node lost persisted proxy cipher")
+	}
+	plainProxy, err := slowStore.OpenSecret(slowBrowser.Config.ProxyCipher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(plainProxy, activeGrant.GrantID) || strings.Contains(plainProxy, jumpAddr) {
+		t.Fatalf("temporary jump grant polluted slow node persisted config: %s", plainProxy)
+	}
+
+	// Simulate jump node restart wiping in-memory grants, then verify center self-heals on resync!
+	jumpTunnel := jumpNode.Close
+	_ = jumpTunnel
+	// Clear jump node in-memory grants via toggle off/on (simulating restart memory wipe).
+	if err := service.pushNodeJumpConfig(context.Background(), jumpEnroll.NodeID, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.pushNodeJumpConfig(context.Background(), jumpEnroll.NodeID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyJumpEcho("should-fail-before-heal"); err == nil {
+		t.Fatal("wiped jump node unexpectedly accepted revoked grant before resync")
+	}
+	service.resyncJumpGrantsForNode(jumpEnroll.NodeID)
+	if err := verifyJumpEcho("self-healed-after-resync"); err != nil {
+		t.Fatalf("jump traffic did not recover after center resync: %v", err)
+	}
+
+	// Stopping browser immediately revokes grant on jump node and clears center tracking.
+	if _, err := service.StopManagedBrowser("browser-jump-e2e"); err != nil {
+		t.Fatalf("StopManagedBrowser failed: %v", err)
+	}
+	service.jumpMu.Lock()
+	_, stillTracked := service.activeJumpGrants["browser:browser-jump-e2e"]
+	service.jumpMu.Unlock()
+	if stillTracked {
+		t.Fatal("stop browser left jump grant tracked in center")
+	}
+	if err := verifyJumpEcho("should-fail-after-stop"); err == nil {
+		t.Fatal("jump grant remained valid after StopManagedBrowser")
+	}
+
+	// Graceful fallback: disabling jump on fast-jump makes start fall back to default upstream cleanly.
+	if err := service.SaveNodeDirectSettings(jumpEnroll.NodeID, NodeDirectSettings{
+		DirectMode: DirectModeManual, DirectOrigin: jumpTLS.URL, PreferDirect: true, AllowProxyJump: false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	override, fallbackDecision, ok := service.prepareBrowserRuntimeProxy(browserRec, slowEnroll.NodeID)
+	if !ok || override != nil || fallbackDecision.JumpNodeID != "" || fallbackDecision.SelectedEndpointID != DefaultProxyEndpointID {
+		t.Fatalf("expected fallback to default endpoint, got override=%+v decision=%+v ok=%v", override, fallbackDecision, ok)
+	}
+	// Verify url package import is used in assertions if needed.
+	if parsed, parseErr := url.Parse(jumpTLS.URL); parseErr != nil || parsed.Scheme != "https" {
+		t.Fatalf("unexpected jumpTLS URL %q: %v", jumpTLS.URL, parseErr)
+	}
+}

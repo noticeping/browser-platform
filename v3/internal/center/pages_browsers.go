@@ -159,7 +159,7 @@ func (s *Server) browserSummary(browser sqlstore.CenterBrowserRecord, node sqlst
 	}
 	proxyName := s.resolveBrowserProxyName(browser, proxySummary)
 	proxyRouteSummary := ""
-	if _, decision, hasGlobal := s.resolveBrowserRuntimeProxy(browser, browser.OwnerNodeID); hasGlobal {
+	if decision, hasGlobal := s.browserProxyRouteDecision(browser, browser.OwnerNodeID); hasGlobal {
 		proxyRouteSummary = decision.Summary
 	}
 	cacheMode := snapshot.CacheMode

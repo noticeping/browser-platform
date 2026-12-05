@@ -307,14 +307,6 @@ func (s *Server) createAutomationSession(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	if hasGlobalProxy {
-		resolvedURL, resolvedSuffix, resolvedCA, _, resolveErr := s.resolveGlobalProxyForNode(request.GlobalProxyID, candidate.NodeID)
-		if resolveErr != nil {
-			failCreate(http.StatusBadRequest, "invalid_request", "invalid global proxy")
-			return
-		}
-		proxyURL, suffixMode, caPEM = resolvedURL, resolvedSuffix, resolvedCA
-	}
 	selectedNodeID, selectedNodeName = candidate.NodeID, candidate.NodeName
 	secretBytes := make([]byte, 32)
 	if _, err := rand.Read(secretBytes); err != nil {
@@ -322,6 +314,22 @@ func (s *Server) createAutomationSession(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	connectSecret := hex.EncodeToString(secretBytes)
+	pendingJumpOwner := ""
+	if hasGlobalProxy {
+		pendingJumpOwner = "pending-session:" + connectSecret[:16]
+		resolvedURL, resolvedSuffix, resolvedCA, _, resolveErr := s.prepareGlobalProxyForOwner(pendingJumpOwner, "", request.GlobalProxyID, candidate.NodeID)
+		if resolveErr != nil {
+			failCreate(http.StatusBadRequest, "invalid_request", "invalid global proxy")
+			return
+		}
+		proxyURL, suffixMode, caPEM = resolvedURL, resolvedSuffix, resolvedCA
+	}
+	jumpBound := false
+	defer func() {
+		if pendingJumpOwner != "" && !jumpBound {
+			s.revokeJumpGrantForOwner(pendingJumpOwner)
+		}
+	}()
 	requestBody, err := json.Marshal(struct {
 		Label                  string                      `json:"label"`
 		Engine                 string                      `json:"engine"`
@@ -377,6 +385,10 @@ func (s *Server) createAutomationSession(w http.ResponseWriter, r *http.Request)
 	}
 	session := &centerAutomationSession{NodeID: candidate.NodeID, NodeName: candidate.NodeName, TokenHash: record.TokenHash,
 		TokenLabel: record.Label, ConnectSecret: connectSecret, Summary: summary}
+	if pendingJumpOwner != "" {
+		s.rebindJumpGrantOwner(pendingJumpOwner, "session:"+summary.SessionID)
+		jumpBound = true
+	}
 	s.autoSessMu.Lock()
 	s.autoSessions[summary.SessionID] = session
 	if record.MaxAutomationSessions > 0 && s.autoTokenInflight[record.TokenHash] > 0 {
@@ -1264,6 +1276,7 @@ func (s *Server) cancelAutomationSessionConnections(sid string) {
 
 func (s *Server) deleteAutomationSession(ctx context.Context, sid string, session *centerAutomationSession, endReason string) error {
 	s.cancelAutomationSessionConnections(sid)
+	s.revokeJumpGrantForOwner("session:" + sid)
 	requestCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	response, err := s.nodeTunnelRequest(requestCtx, session.NodeID, http.MethodDelete,

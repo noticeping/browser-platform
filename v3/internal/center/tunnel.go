@@ -278,6 +278,7 @@ func (s *Server) handleNodeTunnel(w http.ResponseWriter, r *http.Request, nodeID
 		return
 	}
 	s.tunnelPool(nodeID).add(conn)
+	s.scheduleJumpGrantResync(nodeID)
 }
 
 func (s *Server) nodeTunnelRequest(ctx context.Context, nodeID, method, path string, body io.Reader, headers http.Header) (*http.Response, error) {

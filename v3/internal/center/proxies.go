@@ -765,6 +765,7 @@ func (s *Server) TestProxyAcrossOnlineNodes(ctx context.Context, proxyID string)
 		}(index, task)
 	}
 	wait.Wait()
+	_, _ = s.RefreshJumpProbes(probeCtx, false)
 	return results, nil
 }
 
@@ -777,7 +778,7 @@ func (s *Server) resolveGlobalProxyForNode(proxyID, nodeID string) (string, stri
 	if err != nil {
 		return "", "", "", ProxyRouteDecision{}, err
 	}
-	decision := ResolveProxyRoute(structured, nodeID, nil)
+	decision := s.resolveProxyRouteForNode(structured, nodeID)
 	server := fmt.Sprintf("%s://%s", decision.Protocol, net.JoinHostPort(decision.Host, strconv.Itoa(decision.Port)))
 	proxyURL, err := globalProxyURL(server, structured.Username, password)
 	if err != nil {

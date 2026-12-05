@@ -46,6 +46,7 @@ type Config struct {
 	SelfUpdateExecutable    string
 	SelfUpdateContainerized *bool
 	SelfUpdateRestartDelay  time.Duration
+	JumpCAPEM               string
 }
 
 type centerSession struct {
@@ -106,6 +107,9 @@ type Server struct {
 	oauthCodes        map[string]oauthAuthorizationCode
 	oauthSigningKey   [32]byte
 	proxyMetaMu       sync.Mutex
+	jumpMu            sync.Mutex
+	activeJumpGrants  map[string]centerJumpGrant
+	jumpResyncAt      map[string]time.Time
 	credBroker        *CredBrokerClient
 	upstreamChecker   *engines.UpstreamChecker
 	releaseChecker    *selfupdate.Checker
@@ -167,8 +171,10 @@ func New(cfg Config) (*Server, error) {
 		pendingLogins:     make(map[string]pendingLogin), loginFailures: make(map[string][]time.Time),
 		stopBg:          make(chan struct{}),
 		stateBackupTick: cfg.StateBackupTick,
-		oauthCodes:      make(map[string]oauthAuthorizationCode),
-		upstreamChecker: engines.NewUpstreamChecker(cfg.UpstreamAPIBase, 15*time.Minute),
+		oauthCodes:       make(map[string]oauthAuthorizationCode),
+		activeJumpGrants: make(map[string]centerJumpGrant),
+		jumpResyncAt:     make(map[string]time.Time),
+		upstreamChecker:  engines.NewUpstreamChecker(cfg.UpstreamAPIBase, 15*time.Minute),
 		releaseChecker:  selfupdate.NewChecker(cfg.ReleaseRepo, cfg.ReleaseAPIBase, 15*time.Minute),
 		updater: selfupdate.NewUpdater(selfupdate.UpdaterConfig{
 			Component: "center", Executable: cfg.SelfUpdateExecutable,

@@ -76,6 +76,7 @@ type NodeDirectSettings struct {
 	PublicIPv4               string `json:"public_ipv4,omitempty"`
 	PublicIPv6               string `json:"public_ipv6,omitempty"`
 	TLSPort                  int    `json:"tls_port,omitempty"`
+	AllowProxyJump           bool   `json:"allow_proxy_jump,omitempty"`
 }
 
 type directViewTicket struct {
@@ -467,13 +468,14 @@ func (s *Server) StartManagedBrowser(browserID, passphrase string) (result Manag
 	if !s.HasNodeTunnel(browser.OwnerNodeID) {
 		return ManagedBrowserState{}, errors.New("owner node tunnel is offline")
 	}
-	runtimeProxy, _, _ := s.resolveBrowserRuntimeProxy(browser, browser.OwnerNodeID)
+	runtimeProxy, _, _ := s.prepareBrowserRuntimeProxy(browser, browser.OwnerNodeID)
 	body, _ := json.Marshal(struct {
 		Passphrase   string                            `json:"passphrase"`
 		RuntimeProxy *noderuntime.RuntimeProxyOverride `json:"runtime_proxy,omitempty"`
 	}{Passphrase: passphrase, RuntimeProxy: runtimeProxy})
 	state, err := s.callNodeState(context.Background(), browser.OwnerNodeID, "POST", "/_center/browsers/"+browserID+"/start", body)
 	if err != nil {
+		s.revokeJumpGrantForOwner("browser:" + browserID)
 		return ManagedBrowserState{}, err
 	}
 	deadline := int64(0)
@@ -493,6 +495,7 @@ func (s *Server) StopManagedBrowser(browserID string) (result ManagedBrowserStat
 		return ManagedBrowserState{}, err
 	}
 	s.closeCenterViews("browser:" + browserID)
+	s.revokeJumpGrantForOwner("browser:" + browserID)
 	if !s.HasNodeTunnel(browser.OwnerNodeID) {
 		return ManagedBrowserState{}, errors.New("owner node tunnel is offline")
 	}
@@ -648,6 +651,7 @@ func (s *Server) DeleteManagedBrowser(browserID string) (actionErr error) {
 		return err
 	}
 	s.closeCenterViews("browser:" + browserID)
+	s.revokeJumpGrantForOwner("browser:" + browserID)
 	if !s.HasNodeTunnel(browser.OwnerNodeID) {
 		return errors.New("owner node tunnel is offline")
 	}
@@ -690,6 +694,7 @@ func (s *Server) LiveMoveManagedBrowser(browserID, targetNodeID string) (actionE
 		return errors.New("source node tunnel is offline")
 	}
 	s.closeCenterViews("browser:" + browserID)
+	s.revokeJumpGrantForOwner("browser:" + browserID)
 	migrationID, err := randomToken(12)
 	if err != nil {
 		return err
@@ -764,6 +769,7 @@ func (s *Server) ActivateFailoverTarget(browserID, targetNodeID string, confirmA
 		return err
 	}
 	s.closeCenterViews("browser:" + browserID)
+	s.revokeJumpGrantForOwner("browser:" + browserID)
 	return s.activateManagedTarget(browserID, targetNodeID)
 }
 
@@ -999,6 +1005,12 @@ func (s *Server) saveNodeDirectSettings(nodeID string, settings NodeDirectSettin
 			return err
 		}
 		settings.TLSPort = 0
+		if settings.AllowProxyJump && !strings.HasPrefix(strings.ToLower(settings.DirectOrigin), "https://") {
+			return errors.New("proxy jump requires an HTTPS direct origin or managed built-in TLS mode")
+		}
+	}
+	if mode == DirectModeManagedCaddy && settings.AllowProxyJump {
+		return errors.New("proxy jump is not supported behind Caddy reverse proxy; use managed built-in TLS mode")
 	}
 	if mode == DirectModeManagedCaddy || mode == DirectModeManagedBuiltin {
 		dnsCfg := s.GetNodeDNSConfig()
@@ -1029,6 +1041,9 @@ func (s *Server) saveNodeDirectSettings(nodeID string, settings NodeDirectSettin
 	}
 	if err := s.syncNodeDNSRecord(nodeID, nodeRemoteIP(node)); err != nil {
 		return err
+	}
+	if !settings.AllowProxyJump && previous.AllowProxyJump {
+		s.revokeAllGrantsForJumpNode(nodeID)
 	}
 	if !s.HasNodeTunnel(nodeID) {
 		return nil
@@ -1092,7 +1107,10 @@ func (s *Server) syncNodeDefaultsAndDirect(nodeID string, settings NodeDirectSet
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return errors.New("node direct origin sync failed")
 	}
-	return nil
+	jumpCtx, jumpCancel := context.WithTimeout(context.Background(), 8*time.Second)
+	jumpErr := s.pushNodeJumpConfig(jumpCtx, nodeID, settings.AllowProxyJump)
+	jumpCancel()
+	return jumpErr
 }
 
 func (s *Server) EffectiveNodeHeartbeatSeconds(nodeID string) int {
