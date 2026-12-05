@@ -155,6 +155,18 @@ func (s *Server) internalTunnelHandler() http.Handler {
 			s.centerTestProxy(w, r)
 			return
 		}
+		if r.URL.Path == "/_center/probe-tcp" {
+			s.centerProbeTCP(w, r)
+			return
+		}
+		if r.URL.Path == "/_center/jump/config" {
+			s.centerJumpConfig(w, r)
+			return
+		}
+		if r.URL.Path == "/_center/jump/grants" || strings.HasPrefix(r.URL.Path, "/_center/jump/grants/") {
+			s.centerJumpGrants(w, r)
+			return
+		}
 		if r.URL.Path == "/_center/browsers" && r.Method == http.MethodPost {
 			s.centerCreateBrowser(w, r)
 			return

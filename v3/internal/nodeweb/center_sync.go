@@ -63,6 +63,7 @@ type centerNodeCapabilities struct {
 	TLSCertState           string                              `json:"tls_cert_state,omitempty"`
 	TLSCertNotAfter        int64                               `json:"tls_cert_not_after_unix,omitempty"`
 	TLSCertError           string                              `json:"tls_cert_error,omitempty"`
+	AllowProxyJump         bool                                `json:"allow_proxy_jump,omitempty"`
 }
 
 type InstalledEngineSummary struct {
@@ -89,6 +90,7 @@ type centerHeartbeatResponse struct {
 	CenterOrigin             string                    `json:"center_origin,omitempty"`
 	DirectOrigin             *string                   `json:"direct_origin,omitempty"`
 	ManagedTLS               *ManagedTLSConfig         `json:"managed_tls,omitempty"`
+	AllowProxyJump           *bool                     `json:"allow_proxy_jump,omitempty"`
 	HeartbeatIntervalSeconds int                       `json:"heartbeat_interval_seconds,omitempty"`
 	NeedSnapshots            []string                  `json:"need_snapshots,omitempty"`
 }
@@ -247,6 +249,7 @@ func (s *Server) buildHeartbeatRequest(certSerial string, browsers []sqlstore.No
 			NodeVersion: caps.Version, NodeCommit: caps.Commit, DeployMode: caps.DeployMode, BinDir: caps.BinDir,
 			SelfUpdateSupported: caps.Supported, SelfUpdateReason: caps.Reason,
 			TLSListenAddr: s.cfg.TLSListen,
+			AllowProxyJump: s.jump.Enabled(),
 		},
 		Browsers: make([]centerHeartbeatBrowser, 0, len(browsers)),
 	}
@@ -401,6 +404,11 @@ func (s *Server) syncCenterOnce() (syncErr error) {
 			if err := s.applyManagedTLS(desiredTLS); err != nil {
 				return err
 			}
+		}
+	}
+	if heartbeat.AllowProxyJump != nil && *heartbeat.AllowProxyJump != s.jump.Enabled() {
+		if err := s.applyProxyJumpEnabled(*heartbeat.AllowProxyJump); err != nil {
+			return err
 		}
 	}
 	for _, browserID := range heartbeat.NeedSnapshots {

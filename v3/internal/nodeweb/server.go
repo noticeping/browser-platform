@@ -108,6 +108,7 @@ type Server struct {
 	engineInstaller          *engines.Installer
 	updater                  *selfupdate.Updater
 	tlsManager               *nodetls.Manager
+	jump                     *proxyJumpManager
 }
 
 type persistedIdentity struct {
@@ -283,6 +284,7 @@ func New(cfg Config) (*Server, error) {
 		tunnelConns: make(map[*registeredTunnelConn]struct{}), tunnelServers: make(map[*http.Server]struct{}),
 		usedDirectTickets: make(map[string]int64), directCredMeta: make(map[string]directViewerCred),
 		idleCheckInterval: cfg.IdleCheckInterval,
+		jump:              newProxyJumpManager(),
 		updater: selfupdate.NewUpdater(selfupdate.UpdaterConfig{
 			Component: "node", Backend: cfg.Backend, Executable: cfg.SelfUpdateExecutable,
 			Containerized: cfg.SelfUpdateContainerized, RestartDelay: cfg.SelfUpdateRestartDelay, OnRestart: cfg.OnSelfRestart,
@@ -357,6 +359,9 @@ func New(cfg Config) (*Server, error) {
 			return nil, settingErr
 		}
 		server.tlsManager.Start(server.syncCtx)
+	}
+	if allowJump, err := store.GetSetting("allow_proxy_jump"); err == nil && allowJump == "1" {
+		server.jump.SetEnabled(true)
 	}
 	server.startCenterSync()
 	if dockerBackend, ok := backend.(*noderuntime.DockerBackend); ok {
@@ -546,6 +551,7 @@ func (s *Server) Close() error {
 		s.tlsManager.Wait()
 	}
 	s.engineInstaller.Close()
+	s.jump.Close()
 	s.closeCenterTunnels()
 	s.manager.Close()
 	s.syncWG.Wait()
@@ -628,6 +634,10 @@ func (s *Server) stopIdleBrowsers(now time.Time) {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodConnect {
+		s.handleProxyJumpConnect(w, r)
+		return
+	}
 	if r.URL.Path == "/view/center-handoff" {
 		s.handleCenterHandoff(w, r)
 		return

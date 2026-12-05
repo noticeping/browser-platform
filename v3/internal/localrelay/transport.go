@@ -21,6 +21,29 @@ type upstreamTransport interface {
 	Close() error
 }
 
+type UpstreamDialer struct {
+	relay *Relay
+}
+
+func NewUpstreamDialer(config Config) (*UpstreamDialer, error) {
+	if config.Mode == "" || config.Mode == ModeDirect {
+		return nil, errors.New("upstream dialer requires a proxy mode")
+	}
+	relay, err := New(config)
+	if err != nil {
+		return nil, err
+	}
+	return &UpstreamDialer{relay: relay}, nil
+}
+
+func (d *UpstreamDialer) Connect(ctx context.Context, target, accountKey string) (net.Conn, error) {
+	return d.relay.transport.Connect(ctx, target, d.relay.usernameFor(accountKey))
+}
+
+func (d *UpstreamDialer) Close() error {
+	return d.relay.Close()
+}
+
 type warmConn struct {
 	conn     net.Conn
 	username string

@@ -200,6 +200,7 @@ type h2TunnelConn struct {
 
 func (c *h2TunnelConn) Read(p []byte) (int, error)  { return c.reader.Read(p) }
 func (c *h2TunnelConn) Write(p []byte) (int, error) { return c.writer.Write(p) }
+func (c *h2TunnelConn) CloseWrite() error           { return c.writer.Close() }
 
 func (c *h2TunnelConn) Close() error {
 	var closeErr error
