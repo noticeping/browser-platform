@@ -1,47 +1,47 @@
 {
-  "version": "v3.1.8",
+  "version": "v3.1.9",
   "archives": {
-    "bp-center-linux-amd64.tar.gz": 7042124,
-    "bp-center-linux-arm64.tar.gz": 6417100,
-    "bp-center-darwin-arm64.tar.gz": 6545536,
-    "bp-center-darwin-amd64.tar.gz": 7028198,
-    "bp-center-windows-amd64.tar.gz": 7081920,
-    "bp-node-linux-amd64.tar.gz": 9804302,
-    "bp-node-linux-arm64.tar.gz": 8904779,
-    "bp-node-darwin-arm64.tar.gz": 5767837,
-    "bp-node-darwin-amd64.tar.gz": 6195033,
-    "bp-node-windows-amd64.tar.gz": 6253172,
-    "bp-docker-bins-linux-amd64.tar.gz": 7124931,
-    "bp-docker-bins-linux-arm64.tar.gz": 6467936
+    "bp-center-linux-amd64.tar.gz": 7041850,
+    "bp-center-linux-arm64.tar.gz": 6419686,
+    "bp-center-darwin-arm64.tar.gz": 6547329,
+    "bp-center-darwin-amd64.tar.gz": 7030392,
+    "bp-center-windows-amd64.tar.gz": 7084730,
+    "bp-node-linux-amd64.tar.gz": 9804454,
+    "bp-node-linux-arm64.tar.gz": 8904688,
+    "bp-node-darwin-arm64.tar.gz": 5768608,
+    "bp-node-darwin-amd64.tar.gz": 6196972,
+    "bp-node-windows-amd64.tar.gz": 6253171,
+    "bp-docker-bins-linux-amd64.tar.gz": 7124916,
+    "bp-docker-bins-linux-arm64.tar.gz": 6467934
   },
   "images": {
     "bp-center": {
-      "amd64": 7897215,
-      "arm64": 7328037
+      "amd64": 7898156,
+      "arm64": 7330033
     },
     "bp-node": {
-      "amd64": 37934964,
-      "arm64": 37159728
+      "amd64": 37935019,
+      "arm64": 37159754
     },
     "bp-relay": {
       "amd64": 34260578,
       "arm64": 33742933
     },
     "bp-worker:xvnc": {
-      "amd64": 347667664,
-      "arm64": 338561458
+      "amd64": 347667314,
+      "arm64": 338561137
     },
     "bp-worker:selkies": {
-      "amd64": 382803287,
-      "arm64": 364680043
+      "amd64": 382802650,
+      "arm64": 364679950
     },
     "bp-node-aio:xvnc": {
-      "amd64": 349424640,
-      "arm64": 340171073
+      "amd64": 349424405,
+      "arm64": 340171317
     },
     "bp-node-aio:selkies": {
-      "amd64": 384561334,
-      "arm64": 366288580
+      "amd64": 384561382,
+      "arm64": 366289250
     }
   }
 }

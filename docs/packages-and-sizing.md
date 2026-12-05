@@ -5,7 +5,7 @@
 > **维护规则**：每次正式发布新版本 Tag 并待 GitHub Actions `Release Binaries & GHCR Images` 全部通过后，执行 `./scripts/sync-release-sizes.sh <tag>` 原地刷新下方实测体积表与内置基线 [v3/internal/selfupdate/release_sizes.json](../v3/internal/selfupdate/release_sizes.json)，严禁追加历史版本流水账。
 
 <!-- BEGIN:AUTO_PACKAGE_SIZES -->
-## 一、当前正式版本实测程序包体积（`v3.1.8`）
+## 一、当前正式版本实测程序包体积（`v3.1.9`）
 
 ### 1.1 中心端（`bp-center`）
 
@@ -15,7 +15,7 @@
 | 原生静态二进制 | Linux `arm64` | `bp-center-linux-arm64.tar.gz` | `6.1 MiB` | 单二进制含全部内嵌 UI |
 | 原生静态二进制 | macOS `arm64` / `amd64` | `bp-center-darwin-{arm64,amd64}.tar.gz` | `6.2 MiB` / `6.7 MiB` | 免容器本机单二进制 |
 | 原生静态二进制 | Windows `amd64` | `bp-center-windows-amd64.tar.gz` | `6.8 MiB` | 免容器单可执行文件 `bp-center.exe` |
-| Docker 镜像 | Linux `amd64` / `arm64` | `ghcr.io/noticeping/bp-center:v3.1.8` | `7.5 MiB` / `7.0 MiB` | 纯静态二进制极简容器 |
+| Docker 镜像 | Linux `amd64` / `arm64` | `ghcr.io/noticeping/bp-center:v3.1.9` | `7.5 MiB` / `7.0 MiB` | 纯静态二进制极简容器 |
 
 ### 1.2 执行节点（`bp-node`）按部署方式对比
 
@@ -26,11 +26,11 @@
 | **Linux 原生（`native`）** | `xvnc` / `selkies` / 纯跳板 | Linux `amd64` / `arm64` | `bp-node-linux-{amd64,arm64}.tar.gz` | **`9.4 MiB`** / **`8.5 MiB`** | 含 `bp-node`、`bp-display`、`bp-selkies` 与 `install-node.sh`；纯跳板仅需 `bp-node` 单文件（空载 RSS 约 26 MiB） |
 | **macOS 原生桌面** | `direct` 免容器 | macOS `arm64` / `amd64` | `bp-node-darwin-{arm64,amd64}.tar.gz` | **`5.5 MiB`** / **`5.9 MiB`** | 仅含 `bp-node` 单二进制，本机弹窗直跑 |
 | **Windows 原生桌面** | `direct` 免容器 | Windows `amd64` | `bp-node-windows-amd64.tar.gz` | **`6.0 MiB`** | 仅含 `bp-node.exe`，交互桌面直跑 |
-| **AIO 单容器（`aio`）** | `xvnc`（TigerVNC / noVNC） | Linux `amd64` / `arm64` | `ghcr.io/noticeping/bp-node-aio:v3.1.8-xvnc` | **`333.2 MiB`** / **`324.4 MiB`** | 免挂 `docker.sock`，内置节点进程 + X11/GTK/中文字体 + TigerVNC |
-| **AIO 单容器（`aio`）** | `selkies`（Selkies 2.2） | Linux `amd64` / `arm64` | `ghcr.io/noticeping/bp-node-aio:v3.1.8-selkies` | **`366.7 MiB`** / **`349.3 MiB`** | 免挂 `docker.sock`，内置节点进程 + Selkies WebCodecs + PulseAudio |
+| **AIO 单容器（`aio`）** | `xvnc`（TigerVNC / noVNC） | Linux `amd64` / `arm64` | `ghcr.io/noticeping/bp-node-aio:v3.1.9-xvnc` | **`333.2 MiB`** / **`324.4 MiB`** | 免挂 `docker.sock`，内置节点进程 + X11/GTK/中文字体 + TigerVNC |
+| **AIO 单容器（`aio`）** | `selkies`（Selkies 2.2） | Linux `amd64` / `arm64` | `ghcr.io/noticeping/bp-node-aio:v3.1.9-selkies` | **`366.7 MiB`** / **`349.3 MiB`** | 免挂 `docker.sock`，内置节点进程 + Selkies WebCodecs + PulseAudio |
 | **Docker 兄弟容器（`docker` DooD）** | `xvnc`（Tier 1 强隔离） | Linux `amd64` / `arm64` | `bp-node` (`36.2 MiB`/`35.4 MiB`) + `bp-relay` (`32.7 MiB`/`32.2 MiB`) + `bp-worker:xvnc` (`331.6 MiB`/`322.9 MiB`) | **`400.4 MiB`** / **`390.5 MiB`** | 首次拉取三镜像，支持热认领与每实例独立内网 |
 | **Docker 兄弟容器（`docker` DooD）** | `selkies`（Tier 1 强隔离） | Linux `amd64` / `arm64` | `bp-node` (`36.2 MiB`/`35.4 MiB`) + `bp-relay` (`32.7 MiB`/`32.2 MiB`) + `bp-worker:selkies` (`365.1 MiB`/`347.8 MiB`) | **`433.9 MiB`** / **`415.4 MiB`** | 首次拉取三镜像，支持热认领与每实例独立内网 |
-| **纯跳板容器（轻量）** | 无显示驱动（`--backend native`） | Linux `amd64` / `arm64` | `ghcr.io/noticeping/bp-node:v3.1.8` | **`36.2 MiB`** / **`35.4 MiB`** | 无需挂 `docker.sock`、无需拉 `aio`/`worker` |
+| **纯跳板容器（轻量）** | 无显示驱动（`--backend native`） | Linux `amd64` / `arm64` | `ghcr.io/noticeping/bp-node:v3.1.9` | **`36.2 MiB`** / **`35.4 MiB`** | 无需挂 `docker.sock`、无需拉 `aio`/`worker` |
 <!-- END:AUTO_PACKAGE_SIZES -->
 
 ---
