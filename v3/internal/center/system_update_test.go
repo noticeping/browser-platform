@@ -202,6 +202,41 @@ func TestCenterSystemUpdateHTTPAndNodeTunnel(t *testing.T) {
 	}
 }
 
+func TestNodesPageShowsDockerBaseImagesAndOutdatedBadge(t *testing.T) {
+	test := newCenterTest(t)
+	dood := test.enroll(t, "dood-host", "")
+	outdatedCaps := `{"backend":"docker","deploy_mode":"docker","goos":"linux","goarch":"amd64","node_version":"v3.1.3","node_commit":"2d6ce10c","docker_images":[{"role":"relay","image":"ghcr.io/noticeping/bp-relay:v3","present":true,"version":"v3.1.2","revision":"cf114515"},{"role":"worker-xvnc","image":"ghcr.io/noticeping/bp-worker:v3-xvnc","present":true,"version":"v3.1.3","revision":"2d6ce10c"}]}`
+	if err := test.server.store.RecordNodeHeartbeat(dood.NodeID, test.now.Unix(), outdatedCaps); err != nil {
+		t.Fatal(err)
+	}
+	client, _ := test.login(t)
+	resp, err := client.Get(test.http.URL + "/nodes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	html := string(body)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(html, "底座待同步") ||
+		!strings.Contains(html, "v3.1.2 (cf114515)") || !strings.Contains(html, "v3.1.3 (2d6ce10c)") {
+		t.Fatalf("/nodes missing outdated DooD base image indicators: status=%d", resp.StatusCode)
+	}
+
+	alignedCaps := `{"backend":"docker","deploy_mode":"docker","goos":"linux","goarch":"amd64","node_version":"v3.1.3","node_commit":"2d6ce10c","docker_images":[{"role":"relay","image":"ghcr.io/noticeping/bp-relay:v3","present":true,"version":"v3.1.3","revision":"2d6ce10c"},{"role":"worker-xvnc","image":"ghcr.io/noticeping/bp-worker:v3-xvnc","present":true,"version":"v3.1.3","revision":"2d6ce10c"}]}`
+	if err := test.server.store.RecordNodeHeartbeat(dood.NodeID, test.now.Unix(), alignedCaps); err != nil {
+		t.Fatal(err)
+	}
+	resp2, err := client.Get(test.http.URL + "/nodes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body2, _ := io.ReadAll(resp2.Body)
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK || strings.Contains(string(body2), "底座待同步") || !strings.Contains(string(body2), "bp-relay") {
+		t.Fatalf("/nodes should clear 底座待同步 once base images align: status=%d", resp2.StatusCode)
+	}
+}
+
 func TestBuildManualUpgradeCommand(t *testing.T) {
 	tests := []struct {
 		component string

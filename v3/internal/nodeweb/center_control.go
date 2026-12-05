@@ -291,6 +291,7 @@ func (s *Server) centerPullDockerImages(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
+	s.notifyCenterSync()
 	writeNodeJSON(w, http.StatusOK, struct {
 		Pulled []string `json:"pulled"`
 	}{pulled})

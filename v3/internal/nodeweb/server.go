@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"browser-platform/v3/internal/backupsink"
+	"browser-platform/v3/internal/buildinfo"
 	"browser-platform/v3/internal/capsule"
 	"browser-platform/v3/internal/displayauth"
 	"browser-platform/v3/internal/engines"
@@ -368,7 +369,9 @@ func New(cfg Config) (*Server, error) {
 		server.syncWG.Add(1)
 		go func() {
 			defer server.syncWG.Done()
-			dockerBackend.PrepullImages(server.syncCtx)
+			if dockerBackend.PrepullImages(server.syncCtx, buildinfo.Short()) {
+				server.notifyCenterSync()
+			}
 		}()
 	}
 	server.syncWG.Add(1)

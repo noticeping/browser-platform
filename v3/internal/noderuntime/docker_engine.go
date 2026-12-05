@@ -40,6 +40,26 @@ func NewDockerEngine(socketPath string) *DockerEngine {
 	return &DockerEngine{client: &http.Client{Transport: transport}, pullInFlight: make(map[string]*imagePullCall)}
 }
 
+func (e *DockerEngine) InspectImage(ctx context.Context, image string) (bool, map[string]string, error) {
+	response, err := e.request(ctx, http.MethodGet, dockerAPIPrefix+"/images/"+url.PathEscape(image)+"/json", nil)
+	if response != nil && response.StatusCode == http.StatusNotFound {
+		return false, nil, nil
+	}
+	if err != nil {
+		return false, nil, err
+	}
+	defer response.Body.Close()
+	var payload struct {
+		Config struct {
+			Labels map[string]string `json:"Labels"`
+		} `json:"Config"`
+	}
+	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&payload); err != nil {
+		return true, nil, err
+	}
+	return true, payload.Config.Labels, nil
+}
+
 func (e *DockerEngine) EnsureImage(ctx context.Context, image string) error {
 	response, err := e.request(ctx, http.MethodGet, dockerAPIPrefix+"/images/"+url.PathEscape(image)+"/json", nil)
 	if err == nil {

@@ -679,6 +679,136 @@ func TestDockerBackendPullConfiguredImages(t *testing.T) {
 	}
 }
 
+func TestDockerBackendInspectAndVersionAwarePrepull(t *testing.T) {
+	socketDir, err := os.MkdirTemp("/tmp", "bpd-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(socketDir) })
+	socketPath := filepath.Join(socketDir, "docker.sock")
+	listener, err := net.Listen("unix", socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	store := map[string]map[string]string{
+		"ghcr.io/noticeping/bp-relay:v3": {
+			"org.opencontainers.image.version":  "v3.1.2",
+			"org.opencontainers.image.revision": "cf114515deadbeef",
+		},
+		"ghcr.io/noticeping/bp-worker:v3-xvnc": {
+			"org.opencontainers.image.version":  "v3.1.3",
+			"org.opencontainers.image.revision": "2d6ce10c99999999",
+		},
+		"bp-relay:v3": {
+			"org.opencontainers.image.version":  "v3.1.1",
+			"org.opencontainers.image.revision": "1111222233334444",
+		},
+	}
+	pulls := make(map[string]int)
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1.41/images/") && strings.HasSuffix(r.URL.Path, "/json"):
+			rawImage := strings.TrimSuffix(strings.TrimPrefix(r.URL.EscapedPath(), "/v1.41/images/"), "/json")
+			image, _ := url.PathUnescape(rawImage)
+			mu.Lock()
+			labels, ok := store[image]
+			mu.Unlock()
+			if !ok {
+				http.Error(w, `{"message":"no such image"}`, http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]map[string]map[string]string{"Config": {"Labels": labels}})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1.41/images/create":
+			image := r.URL.Query().Get("fromImage")
+			mu.Lock()
+			pulls[image]++
+			store[image] = map[string]string{
+				"org.opencontainers.image.version":  "v3.1.3",
+				"org.opencontainers.image.revision": "2d6ce10c99999999",
+			}
+			mu.Unlock()
+			_, _ = io.WriteString(w, `{"status":"Downloaded"}`+"\n")
+		default:
+			http.Error(w, `{"message":"unexpected"}`, http.StatusNotFound)
+		}
+	})}
+	go server.Serve(listener)
+	t.Cleanup(func() {
+		server.Close()
+		listener.Close()
+	})
+
+	engine := NewDockerEngine(socketPath)
+	backend, err := NewDockerBackend(DockerBackendConfig{
+		GuardRelayImage: "ghcr.io/noticeping/bp-relay:v3",
+		WorkerImages: map[string]string{
+			"xvnc":    "ghcr.io/noticeping/bp-worker:v3-xvnc",
+			"selkies": "ghcr.io/noticeping/bp-worker:v3-selkies",
+		},
+		ContainerEngine: engine,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	before := backend.InspectConfiguredImages(ctx)
+	if len(before) != 3 || !before[0].Present || before[0].Version != "v3.1.2" || before[0].Revision != "cf114515" ||
+		!before[1].Present || before[1].Version != "v3.1.3" || before[2].Present {
+		t.Fatalf("unexpected initial InspectConfiguredImages: %+v", before)
+	}
+
+	// Dev node version must NOT auto-refresh present outdated remote images (still pulls missing).
+	if pulled := backend.PrepullImages(ctx, "v3.0-dev"); !pulled {
+		t.Fatal("expected missing selkies image to be pulled even on dev version")
+	}
+	mu.Lock()
+	relayPullsDev := pulls["ghcr.io/noticeping/bp-relay:v3"]
+	selkiesPulls := pulls["ghcr.io/noticeping/bp-worker:v3-selkies"]
+	mu.Unlock()
+	if relayPullsDev != 0 || selkiesPulls != 1 {
+		t.Fatalf("dev prepull counts: relay=%d selkies=%d", relayPullsDev, selkiesPulls)
+	}
+
+	// Release node version v3.1.3 refreshes outdated relay (v3.1.2) and skips up-to-date xvnc/selkies.
+	if pulled := backend.PrepullImages(ctx, "v3.1.3"); !pulled {
+		t.Fatal("expected outdated remote relay image to be refreshed for v3.1.3")
+	}
+	mu.Lock()
+	relayPulls := pulls["ghcr.io/noticeping/bp-relay:v3"]
+	xvncPulls := pulls["ghcr.io/noticeping/bp-worker:v3-xvnc"]
+	mu.Unlock()
+	if relayPulls != 1 || xvncPulls != 0 {
+		t.Fatalf("release prepull counts: relay=%d xvnc=%d", relayPulls, xvncPulls)
+	}
+	if pulled := backend.PrepullImages(ctx, "v3.1.3"); pulled {
+		t.Fatal("expected zero pulls once all base images match v3.1.3")
+	}
+	after := backend.InspectConfiguredImages(ctx)
+	if len(after) != 3 || after[0].Version != "v3.1.3" || after[2].Version != "v3.1.3" {
+		t.Fatalf("unexpected InspectConfiguredImages after refresh: %+v", after)
+	}
+
+	// Bare local image ref must never be auto-pulled even when outdated.
+	localBackend, err := NewDockerBackend(DockerBackendConfig{
+		GuardRelayImage: "bp-relay:v3",
+		WorkerImages:    map[string]string{"xvnc": "ghcr.io/noticeping/bp-worker:v3-xvnc"},
+		ContainerEngine: engine,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pulled := localBackend.PrepullImages(ctx, "v3.1.3"); pulled {
+		t.Fatal("bare local image ref should not be auto-pulled")
+	}
+	mu.Lock()
+	localPulls := pulls["bp-relay:v3"]
+	mu.Unlock()
+	if localPulls != 0 {
+		t.Fatalf("bare local image pull count = %d, want 0", localPulls)
+	}
+}
+
 func containsTestString(values []string, wanted string) bool {
 	for _, value := range values {
 		if value == wanted {

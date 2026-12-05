@@ -2054,7 +2054,8 @@
           return;
         }
         const pulled = Array.isArray(payload.pulled) ? payload.pulled.join(', ') : '';
-        if (statusEl) statusEl.textContent = pulled ? `已刷新镜像：${pulled}` : '底座镜像已刷新';
+        if (statusEl) statusEl.textContent = pulled ? `已刷新镜像：${pulled}（正在更新版本显示…）` : '底座镜像已刷新（正在更新版本显示…）';
+        window.setTimeout(() => window.location.reload(), 900);
       } catch (err) {
         if (statusEl) statusEl.textContent = `网络错误：${err?.message || err}`;
       } finally {

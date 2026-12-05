@@ -64,6 +64,7 @@ type centerNodeCapabilities struct {
 	TLSCertNotAfter        int64                               `json:"tls_cert_not_after_unix,omitempty"`
 	TLSCertError           string                              `json:"tls_cert_error,omitempty"`
 	AllowProxyJump         bool                                `json:"allow_proxy_jump,omitempty"`
+	DockerImages           []noderuntime.DockerImageInfo       `json:"docker_images,omitempty"`
 }
 
 type InstalledEngineSummary struct {
@@ -263,6 +264,13 @@ func (s *Server) buildHeartbeatRequest(certSerial string, browsers []sqlstore.No
 		request.Capabilities.TLSCertState = tlsStatus.State
 		request.Capabilities.TLSCertNotAfter = tlsStatus.NotAfter
 		request.Capabilities.TLSCertError = tlsStatus.LastError
+	}
+	if inspector, ok := s.cfg.RuntimeBackend.(interface {
+		InspectConfiguredImages(context.Context) []noderuntime.DockerImageInfo
+	}); ok {
+		inspectCtx, cancel := context.WithTimeout(s.syncCtx, 3*time.Second)
+		request.Capabilities.DockerImages = inspector.InspectConfiguredImages(inspectCtx)
+		cancel()
 	}
 	currentSnapshots := make(map[string]struct{}, len(browsers))
 	sentSnapshots := make(map[string][32]byte)

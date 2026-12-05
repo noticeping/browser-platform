@@ -1414,6 +1414,15 @@ body.auth-page {
   display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
   padding: 10px 14px; background: var(--bg-surface-subtle); border-top: 1px solid var(--border-subtle);
 }
+.dood-img-list {
+  display: flex; flex-wrap: wrap; gap: 8px; width: 100%;
+}
+.dood-img-item {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px;
+  border-radius: var(--radius-sm); background: var(--bg-surface); border: 1px solid var(--border-subtle);
+  font-size: 12px;
+}
+.dood-img-role { font-weight: 600; color: var(--text-secondary); }
 
 .fleet-ver-list { display: flex; flex-direction: column; gap: 8px; }
 .fleet-ver-item {

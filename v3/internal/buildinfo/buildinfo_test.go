@@ -60,4 +60,7 @@ func TestIsOutdated(t *testing.T) {
 	if IsOutdated("v3.0.0", "  ") {
 		t.Fatal("empty latest version should not be outdated")
 	}
+	if !IsRelease("v3.1.3") || !IsRelease("3.1.3-rc.1") || IsRelease("v3.0-dev") || IsRelease("") {
+		t.Fatal("unexpected IsRelease classification")
+	}
 }

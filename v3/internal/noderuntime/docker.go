@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"browser-platform/v3/internal/buildinfo"
 	"browser-platform/v3/internal/osutil"
 )
 
@@ -100,35 +102,140 @@ func (b *DockerBackend) AvailableDisplayDrivers() []string {
 	return drivers
 }
 
+type DockerImageInfo struct {
+	Role     string `json:"role"`
+	Image    string `json:"image"`
+	Present  bool   `json:"present"`
+	Version  string `json:"version,omitempty"`
+	Revision string `json:"revision,omitempty"`
+}
+
 type imageEnsurer interface {
 	EnsureImage(context.Context, string) error
+}
+
+type imageInspector interface {
+	InspectImage(context.Context, string) (bool, map[string]string, error)
 }
 
 type imagePuller interface {
 	PullImage(context.Context, string) error
 }
 
+type configuredImageRole struct {
+	role  string
+	image string
+}
+
+func (b *DockerBackend) configuredImageRoles() []configuredImageRole {
+	entries := []configuredImageRole{
+		{role: "relay", image: b.config.GuardRelayImage},
+		{role: "worker-xvnc", image: b.config.WorkerImages["xvnc"]},
+		{role: "worker-selkies", image: b.config.WorkerImages["selkies"]},
+	}
+	configured := make([]configuredImageRole, 0, len(entries))
+	for _, entry := range entries {
+		if entry.image != "" {
+			configured = append(configured, entry)
+		}
+	}
+	return configured
+}
+
 func (b *DockerBackend) configuredImages() []string {
-	images := make([]string, 0, 3)
-	for _, image := range []string{b.config.GuardRelayImage, b.config.WorkerImages["xvnc"], b.config.WorkerImages["selkies"]} {
-		if image != "" && !slices.Contains(images, image) {
-			images = append(images, image)
+	roles := b.configuredImageRoles()
+	images := make([]string, 0, len(roles))
+	for _, entry := range roles {
+		if !slices.Contains(images, entry.image) {
+			images = append(images, entry.image)
 		}
 	}
 	return images
 }
 
-func (b *DockerBackend) PrepullImages(ctx context.Context) {
-	ensurer, ok := b.config.ContainerEngine.(imageEnsurer)
+func (b *DockerBackend) InspectConfiguredImages(ctx context.Context) []DockerImageInfo {
+	inspector, ok := b.config.ContainerEngine.(imageInspector)
 	if !ok {
-		return
+		return nil
 	}
+	roles := b.configuredImageRoles()
+	cache := make(map[string]DockerImageInfo, len(roles))
+	results := make([]DockerImageInfo, 0, len(roles))
+	for _, entry := range roles {
+		if cached, found := cache[entry.image]; found {
+			cached.Role = entry.role
+			results = append(results, cached)
+			continue
+		}
+		info := DockerImageInfo{Role: entry.role, Image: entry.image}
+		present, labels, err := inspector.InspectImage(ctx, entry.image)
+		if err == nil && present {
+			info.Present = true
+			info.Version = strings.TrimSpace(labels["org.opencontainers.image.version"])
+			revision := strings.TrimSpace(labels["org.opencontainers.image.revision"])
+			if len(revision) > 8 {
+				revision = revision[:8]
+			}
+			info.Revision = revision
+		}
+		cache[entry.image] = info
+		results = append(results, info)
+	}
+	return results
+}
+
+func isRemoteImageRef(image string) bool {
+	slash := strings.IndexByte(image, '/')
+	if slash <= 0 {
+		return false
+	}
+	return strings.ContainsAny(image[:slash], ".:")
+}
+
+func (b *DockerBackend) PrepullImages(ctx context.Context, nodeVersion string) bool {
+	inspector, canInspect := b.config.ContainerEngine.(imageInspector)
+	puller, canPull := b.config.ContainerEngine.(imagePuller)
+	ensurer, canEnsure := b.config.ContainerEngine.(imageEnsurer)
+	pulledAny := false
 	for _, image := range b.configuredImages() {
 		if ctx.Err() != nil {
-			return
+			return pulledAny
 		}
-		_ = ensurer.EnsureImage(ctx, image)
+		if !canInspect {
+			if canEnsure && ensurer.EnsureImage(ctx, image) == nil {
+				pulledAny = true
+			}
+			continue
+		}
+		present, labels, err := inspector.InspectImage(ctx, image)
+		if err != nil {
+			continue
+		}
+		if !present {
+			if canPull {
+				if pullErr := puller.PullImage(ctx, image); pullErr != nil {
+					log.Printf("node: docker base image pull failed image=%s err=%v", image, pullErr)
+					continue
+				}
+				pulledAny = true
+				continue
+			}
+			if canEnsure && ensurer.EnsureImage(ctx, image) == nil {
+				pulledAny = true
+			}
+			continue
+		}
+		imageVersion := strings.TrimSpace(labels["org.opencontainers.image.version"])
+		if canPull && buildinfo.IsRelease(nodeVersion) && isRemoteImageRef(image) &&
+			imageVersion != "" && buildinfo.IsOutdated(imageVersion, nodeVersion) {
+			if pullErr := puller.PullImage(ctx, image); pullErr != nil {
+				log.Printf("node: docker base image refresh failed image=%s local=%s want=%s err=%v", image, imageVersion, nodeVersion, pullErr)
+				continue
+			}
+			pulledAny = true
+		}
 	}
+	return pulledAny
 }
 
 func (b *DockerBackend) PullConfiguredImages(ctx context.Context) ([]string, error) {

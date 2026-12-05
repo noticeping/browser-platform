@@ -1378,6 +1378,7 @@
                 <div class="entity-subline">
                   <button type="button" class="node-ver-link mono" data-modal-open="node-upgrade-{{.ID}}" title="点击查看节点版本与更新{{if .NodeCommit}} ({{.NodeCommit}}){{end}}">{{if .NodeVersion}}{{.NodeVersion}}{{else}}待上报{{end}}</button>
                   {{if .UpdateAvailable}}<button type="button" class="badge warning" style="cursor:pointer;border:0" data-modal-open="node-upgrade-{{.ID}}" title="发现新版本，点击查看升级方式">新版</button>{{end}}
+                  {{if .DockerImagesOutdated}}<button type="button" class="badge warning" style="cursor:pointer;border:0" data-modal-open="node-upgrade-{{.ID}}" title="DooD 底座镜像缺失或落后于节点版本，点击同步">底座待同步</button>{{end}}
                 </div>
               </div>
             </div>
@@ -1448,7 +1449,7 @@
               <div id="node-menu-{{.ID}}" class="row-menu-popover" role="menu" popover="manual">
                 <button type="button" class="row-menu-item" role="menuitem" data-modal-open="node-direct-{{.ID}}">{{icon "edit"}}编辑节点与看屏策略</button>
                 <a class="row-menu-item" role="menuitem" href="/nodes/{{.ID}}/engines">{{icon "cpu"}}引擎管理</a>
-                <button type="button" class="row-menu-item" role="menuitem" data-modal-open="node-upgrade-{{.ID}}">{{icon "download"}}版本与更新{{if .UpdateAvailable}} · 新版{{end}}</button>
+                <button type="button" class="row-menu-item" role="menuitem" data-modal-open="node-upgrade-{{.ID}}">{{icon "download"}}版本与更新{{if .UpdateAvailable}} · 新版{{else if .DockerImagesOutdated}} · 底座待同步{{end}}</button>
                 <hr class="row-menu-sep">
                 <form method="post" action="/nodes/{{.ID}}/report">
                   <input type="hidden" name="csrf" value="{{$.CSRF}}">
@@ -1668,6 +1669,16 @@
                       <div class="sys-cmd-body"><code id="node-upgrade-cmd-{{.ID}}">{{.ManualUpgradeCmd}}</code></div>
                       {{if eq .DeployMode "docker"}}
                       <div class="sys-cmd-foot">
+                        {{if .DockerImages}}
+                        <div class="dood-img-list">
+                          {{range .DockerImages}}
+                          <div class="dood-img-item" title="{{.Image}}">
+                            <span class="dood-img-role">{{.RoleLabel}}</span>
+                            <span class="badge{{if .Tone}} {{.Tone}}{{end}} mono">{{.StatusLabel}}{{if and .Outdated .Present}} · 落后{{end}}</span>
+                          </div>
+                          {{end}}
+                        </div>
+                        {{end}}
                         <form method="post" action="/nodes/{{.ID}}/docker/pull-images" data-pull-images-form style="margin:0;width:100%">
                           <input type="hidden" name="csrf" value="{{$.CSRF}}">
                           <div class="dr-action-bar">

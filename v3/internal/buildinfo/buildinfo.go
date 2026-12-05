@@ -64,6 +64,11 @@ func IsOutdated(current, latest string) bool {
 	return strings.TrimSpace(latest) != "" && Compare(current, latest) < 0
 }
 
+func IsRelease(value string) bool {
+	_, ok := parseRelease(normalize(value))
+	return ok
+}
+
 type releaseVersion struct {
 	numbers    [3]string
 	prerelease string

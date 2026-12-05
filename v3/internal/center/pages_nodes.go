@@ -83,6 +83,7 @@ func (s *Server) nodeSummary(node sqlstore.CenterNodeRecord, browserCount int) N
 		SelfUpdateSupported    bool                                `json:"self_update_supported"`
 		SelfUpdateReason       string                              `json:"self_update_reason"`
 		DisplayDrivers         []string                            `json:"display_drivers"`
+		DockerImages           []noderuntime.DockerImageInfo       `json:"docker_images"`
 		InstalledEngines       []struct {
 			Engine  string `json:"engine"`
 			Version string `json:"version"`
@@ -189,6 +190,7 @@ func (s *Server) nodeSummary(node sqlstore.CenterNodeRecord, browserCount int) N
 		}
 		installedPills = append(installedPills, pill)
 	}
+	dockerImages, dockerImagesOutdated, dockerSummary := buildNodeDockerImages(capabilities.DockerImages, capabilities.NodeVersion)
 	memText, memPct, memTone := formatUsageMiB(capabilities.MemUsedMiB, capabilities.MemTotalMiB)
 	diskText, diskPct, diskTone := formatUsageMiB(capabilities.DiskUsedMiB, capabilities.DiskTotalMiB)
 	tlsCertNotAfterText := ""
@@ -213,6 +215,9 @@ func (s *Server) nodeSummary(node sqlstore.CenterNodeRecord, browserCount int) N
 			jumpState = "已就绪（HTTP/2 CONNECT）"
 		}
 		contactLines = append(contactLines, "代理跳板："+jumpState)
+	}
+	if dockerSummary != "" {
+		contactLines = append(contactLines, "底座镜像："+dockerSummary)
 	}
 	if capabilities.RemoteIP != "" {
 		contactLines = append(contactLines, "来源 IP："+capabilities.RemoteIP)
@@ -245,10 +250,63 @@ func (s *Server) nodeSummary(node sqlstore.CenterNodeRecord, browserCount int) N
 		BrowserCount:  browserCount, ActiveBrowsers: capabilities.ActiveBrowsers,
 		MaxEphemeralSessions:    directCfg.MaxEphemeralSessions,
 		ActiveEphemeralSessions: s.trackedAutomationSessions(node.ID, capabilities.AutomationCapabilities),
-		InstalledEngines:        installedPills, DisplayDrivers: capabilities.DisplayDrivers, CapabilitiesMetaJSON: string(capsMeta),
+		InstalledEngines:        installedPills, DockerImages: dockerImages, DockerImagesOutdated: dockerImagesOutdated, DisplayDrivers: capabilities.DisplayDrivers, CapabilitiesMetaJSON: string(capsMeta),
 		MemText: memText, MemPct: memPct, MemTone: memTone,
 		DiskText: diskText, DiskPct: diskPct, DiskTone: diskTone,
 	}
+}
+
+func buildNodeDockerImages(items []noderuntime.DockerImageInfo, nodeVersion string) ([]NodeDockerImageView, bool, string) {
+	if len(items) == 0 {
+		return nil, false, ""
+	}
+	nodeIsRelease := buildinfo.IsRelease(nodeVersion)
+	roleLabels := map[string]string{
+		"relay":          "bp-relay",
+		"worker-xvnc":    "bp-worker (xvnc)",
+		"worker-selkies": "bp-worker (selkies)",
+	}
+	views := make([]NodeDockerImageView, 0, len(items))
+	parts := make([]string, 0, len(items))
+	anyOutdated := false
+	for _, item := range items {
+		roleLabel := roleLabels[item.Role]
+		if roleLabel == "" {
+			roleLabel = item.Role
+		}
+		view := NodeDockerImageView{
+			Role: item.Role, RoleLabel: roleLabel, Image: item.Image,
+			Present: item.Present, Version: item.Version, Revision: item.Revision,
+		}
+		if !item.Present {
+			view.StatusLabel = "缺失"
+			view.Tone = "warning"
+			view.Outdated = true
+			anyOutdated = true
+			views = append(views, view)
+			parts = append(parts, roleLabel+" 缺失")
+			continue
+		}
+		if item.Version == "" {
+			view.StatusLabel = "版本未知"
+			views = append(views, view)
+			parts = append(parts, roleLabel+" 版本未知")
+			continue
+		}
+		view.StatusLabel = item.Version
+		if item.Revision != "" {
+			view.StatusLabel += " (" + item.Revision + ")"
+		}
+		view.Tone = "success"
+		if nodeIsRelease && buildinfo.IsOutdated(item.Version, nodeVersion) {
+			view.Tone = "warning"
+			view.Outdated = true
+			anyOutdated = true
+		}
+		views = append(views, view)
+		parts = append(parts, roleLabel+" "+item.Version)
+	}
+	return views, anyOutdated, strings.Join(parts, " · ")
 }
 
 func resolvedAddressText(address netip.Addr) string {

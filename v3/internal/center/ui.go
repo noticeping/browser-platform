@@ -124,6 +124,18 @@ type NodeEnginePill struct {
 	UpdateRelation  string `json:"update_relation,omitempty"`
 }
 
+type NodeDockerImageView struct {
+	Role        string
+	RoleLabel   string
+	Image       string
+	Present     bool
+	Version     string
+	Revision    string
+	StatusLabel string
+	Tone        string
+	Outdated    bool
+}
+
 type NodeSummaryRow struct {
 	ID                        string
 	Name                      string
@@ -179,6 +191,8 @@ type NodeSummaryRow struct {
 	MaxEphemeralSessions      int
 	ActiveEphemeralSessions   int
 	InstalledEngines          []NodeEnginePill
+	DockerImages              []NodeDockerImageView
+	DockerImagesOutdated      bool
 	DisplayDrivers            []string
 	CapabilitiesMetaJSON      string
 	MemText                   string
