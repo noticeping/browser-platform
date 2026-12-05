@@ -250,7 +250,7 @@ def build_release_notes(archives: dict[str, int], images: dict[str, dict[str, in
         if len(parts) != 2:
             continue
         sha, subject = parts
-        if re.match(r"^chore:\s*bump VERSION\b", subject, re.I):
+        if re.match(r"^chore:\s*(bump VERSION|升级\s*VERSION)\b", subject, re.I):
             continue
         lower = subject.lower()
         line = f"- {subject} (`{sha}`)"
