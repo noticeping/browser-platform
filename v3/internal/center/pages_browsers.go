@@ -158,8 +158,9 @@ func (s *Server) browserSummary(browser sqlstore.CenterBrowserRecord, node sqlst
 		proxySummary = "直连 (Direct)"
 	}
 	proxyName := s.resolveBrowserProxyName(browser, proxySummary)
+	decision, hasGlobal := s.browserProxyRouteDecision(browser, browser.OwnerNodeID)
 	proxyRouteSummary := ""
-	if decision, hasGlobal := s.browserProxyRouteDecision(browser, browser.OwnerNodeID); hasGlobal {
+	if hasGlobal {
 		proxyRouteSummary = decision.Summary
 	}
 	cacheMode := snapshot.CacheMode
@@ -172,6 +173,42 @@ func (s *Server) browserSummary(browser sqlstore.CenterBrowserRecord, node sqlst
 	}
 	runState := snapshot.RunState
 	isRunning := runState == "running" || (runState == "" && browser.LeaseDeadlineUnix > s.now().Unix())
+	proxyJumpActive := false
+	proxyJumpNodeName := ""
+	proxyJumpDetail := ""
+	if isRunning {
+		if grant, active := s.activeBrowserJumpGrant(browser.ID); active {
+			proxyJumpActive = true
+			proxyJumpNodeName = grant.JumpNodeName
+			if proxyJumpNodeName == "" {
+				proxyJumpNodeName = grant.JumpNodeID
+			}
+			if grant.RouteSummary != "" {
+				proxyRouteSummary = grant.RouteSummary
+			}
+			proxyJumpDetail = "当前运行实走跳板 " + proxyJumpNodeName + "（HTTP/2 复用）"
+			if proxyRouteSummary != "" {
+				proxyJumpDetail += " · " + proxyRouteSummary
+			}
+		}
+		if !proxyJumpActive && hasGlobal && decision.JumpNodeID != "" {
+			plannedName := strings.TrimSpace(strings.TrimPrefix(decision.SelectedName, "跳板 "))
+			if plannedName == "" {
+				plannedName = decision.JumpNodeID
+			}
+			proxyRouteSummary = "本次运行未走跳板（下次重启预计经跳板 " + plannedName + "：" + decision.Summary + "）"
+		}
+	}
+	if !isRunning && hasGlobal && decision.JumpNodeID != "" {
+		proxyJumpNodeName = strings.TrimSpace(strings.TrimPrefix(decision.SelectedName, "跳板 "))
+		if proxyJumpNodeName == "" {
+			proxyJumpNodeName = decision.JumpNodeID
+		}
+		proxyJumpDetail = "下次启动预计经跳板 " + proxyJumpNodeName + " 加速"
+		if proxyRouteSummary != "" {
+			proxyJumpDetail += " · " + proxyRouteSummary
+		}
+	}
 	state, tone, filter := "已停止", "", "stopped"
 	if isRunning {
 		runState = "running"
@@ -299,7 +336,9 @@ func (s *Server) browserSummary(browser sqlstore.CenterBrowserRecord, node sqlst
 		EngineVersion: snapshot.EngineVersion, DisplayDriver: displayDriver, DisplayLabel: displayLabel,
 		RegionID: snapshot.RegionID, RegionName: regionName, OSPersona: osPersona, OSLabel: osLabel,
 		DisplayID: snapshot.DisplayID, DisplayModeName: snapshot.DisplayModeName, Resolution: resolution,
-		FingerprintText: regionName + " · " + osLabel, ProxySummary: proxySummary, ProxyName: proxyName, ProxyRouteSummary: proxyRouteSummary,
+		FingerprintText: regionName + " · " + osLabel, ProxySummary: proxySummary, ProxyName: proxyName,
+		ProxyRouteSummary: proxyRouteSummary, ProxyJumpActive: proxyJumpActive,
+		ProxyJumpNodeName: proxyJumpNodeName, ProxyJumpDetail: proxyJumpDetail,
 		CacheMode: cacheMode, CacheLabel: cacheLabel, LeasePolicy: browser.LeasePolicy, LeaseLabel: leaseLabel(browser.LeasePolicy),
 		OwnerEpoch: browser.OwnerEpoch, LatestStateSeq: browser.LatestStateSeq, ConfigRev: browser.ConfigRev,
 		RunState: runState, IsRunning: isRunning, StateLabel: state, StateTone: tone, FilterState: filter,

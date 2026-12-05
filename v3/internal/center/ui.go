@@ -58,6 +58,9 @@ type BrowserSummaryRow struct {
 	ProxySummary           string
 	ProxyName              string
 	ProxyRouteSummary      string
+	ProxyJumpActive        bool
+	ProxyJumpNodeName      string
+	ProxyJumpDetail        string
 	CacheMode              string
 	CacheLabel             string
 	LeasePolicy            string

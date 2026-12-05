@@ -150,7 +150,7 @@
       </thead>
       <tbody>
         {{range .Browsers}}
-        <tr data-filter-row data-state="{{.FilterState}}" data-label="{{.Name}}" data-node="{{.OwnerNodeID}}" data-node-label="{{.OwnerNodeName}}" data-engine="{{.Engine}}" data-tags="{{.TagsCSV}}" data-search="{{.Name}} {{.ID}} {{.OwnerNodeName}} {{.FingerprintText}} {{.Resolution}} {{.ProxyName}} {{.ProxySummary}} {{.TagsCSV}} {{.Notes}} {{.SessionModeLabel}} {{range .Accounts}}{{.Site}} {{.Account}} {{end}}">
+        <tr data-filter-row data-state="{{.FilterState}}" data-label="{{.Name}}" data-node="{{.OwnerNodeID}}" data-node-label="{{.OwnerNodeName}}" data-engine="{{.Engine}}" data-tags="{{.TagsCSV}}" data-search="{{.Name}} {{.ID}} {{.OwnerNodeName}} {{.FingerprintText}} {{.Resolution}} {{.ProxyName}} {{.ProxySummary}}{{if .ProxyJumpNodeName}} 跳板 {{.ProxyJumpNodeName}}{{end}} {{.TagsCSV}} {{.Notes}} {{.SessionModeLabel}} {{range .Accounts}}{{.Site}} {{.Account}} {{end}}">
           <td class="col-check"><input type="checkbox" name="browser_ids" value="{{.ID}}" form="browser-batch-form" data-batch-item aria-label="选择 {{.Name}}"></td>
           <td>
             <div class="entity-cell">
@@ -205,6 +205,15 @@
               <span class="cell-ellipsis" title="{{if .ProxyName}}{{.ProxyName}} · {{.ProxySummary}}{{else}}{{.ProxySummary}}{{end}}">{{if .ProxyName}}{{.ProxyName}}{{else}}{{.ProxySummary}}{{end}}</span>
               <span class="spec-tag">{{.OpenModeLabel}}</span>
             </div>
+            {{if .ProxyJumpNodeName}}
+            <div class="jump-pill-row">
+              <span class="jump-pill {{if .ProxyJumpActive}}is-live{{else}}is-planned{{end}}" title="{{.ProxyJumpDetail}}">
+                {{if .ProxyJumpActive}}<span class="jump-pill-dot" aria-hidden="true"></span><span>实走跳板</span>{{else}}<span>预计跳板</span>{{end}}
+                <span class="jump-pill-arrow" aria-hidden="true">↗</span>
+                <strong>{{.ProxyJumpNodeName}}</strong>
+              </span>
+            </div>
+            {{end}}
             <div class="cell-line-secondary tabular">
               {{if or (gt .ProfileDiskMiB 0) (and .IsRunning (gt .ProcessMemMiB 0))}}
                 {{if gt .ProfileDiskMiB 0}}{{if .DiskWarn}}<span class="badge warning" title="目录占用已达软告警阈值 {{.DiskWarnThresholdMiB}} MiB（常见于 IndexedDB / Downloads / 扩展数据，不受浏览器缓存 LRU 限制）">磁盘 {{.ProfileDiskMiB}} MiB · 超阈</span>{{else}}<span>磁盘 {{.ProfileDiskMiB}} MiB</span>{{end}}{{end}}
@@ -560,7 +569,28 @@
       <div><dt>显示驱动 / 看屏模式</dt><dd>{{.Browser.DisplayLabel}} · {{.Browser.OpenModeLabel}}</dd></div>
       <div><dt>地区 / 时区</dt><dd>{{.Browser.RegionName}} ({{.Timezone}})</dd></div>
       <div><dt>系统人格 / 分辨率</dt><dd>{{.Browser.OSLabel}} · {{.Browser.Resolution}}</dd></div>
-      <div><dt>使用网络</dt><dd>{{if .Browser.ProxyName}}<strong>{{.Browser.ProxyName}}</strong> <span class="cell-sub" style="display:inline">({{.Browser.ProxySummary}})</span>{{else}}{{.Browser.ProxySummary}}{{end}}{{if .Browser.ProxyRouteSummary}}<div class="cell-sub">{{.Browser.ProxyRouteSummary}}</div>{{end}}</dd></div>
+      <div><dt>使用网络</dt><dd>
+        <div class="proxy-dd-head">{{if .Browser.ProxyName}}<strong>{{.Browser.ProxyName}}</strong> <span class="cell-sub" style="display:inline">({{.Browser.ProxySummary}})</span>{{else}}{{.Browser.ProxySummary}}{{end}}</div>
+        {{if .Browser.ProxyJumpNodeName}}
+        <div class="proxy-route-card {{if .Browser.ProxyJumpActive}}is-live{{else}}is-planned{{end}}" title="{{.Browser.ProxyJumpDetail}}">
+          <div class="proxy-route-head">
+            <span class="jump-pill {{if .Browser.ProxyJumpActive}}is-live{{else}}is-planned{{end}}">
+              {{if .Browser.ProxyJumpActive}}<span class="jump-pill-dot" aria-hidden="true"></span><span>实走跳板 · HTTP/2 复用</span>{{else}}<span>下次启动预计走跳板</span>{{end}}
+            </span>
+          </div>
+          <div class="proxy-route-hops" aria-label="代理转发链路">
+            <span class="hop-node">{{.Browser.OwnerNodeName}}</span>
+            <span class="hop-arrow" aria-hidden="true">→</span>
+            <span class="hop-node is-jump">{{.Browser.ProxyJumpNodeName}}</span>
+            <span class="hop-arrow" aria-hidden="true">→</span>
+            <span class="hop-node is-exit">{{if .Browser.ProxyName}}{{.Browser.ProxyName}}{{else}}上游代理{{end}}</span>
+          </div>
+          {{if .Browser.ProxyRouteSummary}}<div class="proxy-route-meta">{{.Browser.ProxyRouteSummary}}</div>{{end}}
+        </div>
+        {{else if .Browser.ProxyRouteSummary}}
+        <div class="cell-sub">{{.Browser.ProxyRouteSummary}}</div>
+        {{end}}
+      </dd></div>
       <div><dt>初始网址 (start_url)</dt><dd class="mono">{{if .Browser.StartURL}}{{.Browser.StartURL}}{{else}}{{if .Defaults.DefaultStartURL}}全局默认：{{.Defaults.DefaultStartURL}}{{else}}空白页{{end}}{{end}}</dd></div>
       <div><dt>空闲自停 / 缓存策略</dt><dd>{{.Browser.IdleSummary}} · {{.Browser.CacheLimitSummary}}</dd></div>
       <div><dt>Home 占用 / 预警线</dt><dd class="tabular">Home {{.Browser.ProfileDiskMiB}} MiB{{if gt .Browser.DiskWarnThresholdMiB 0}} / 预警 {{.Browser.DiskWarnThresholdMiB}} MiB{{else}} · 预警关闭{{end}}{{if .Browser.DiskWarn}} <span class="badge warning" title="目录占用已达软告警阈值 {{.Browser.DiskWarnThresholdMiB}} MiB">超阈</span>{{end}}{{if and .Browser.IsRunning (gt .Browser.ProcessMemMiB 0)}} · RAM {{.Browser.ProcessMemMiB}} MiB{{end}}</dd></div>
@@ -1211,7 +1241,28 @@
       <dl class="detail-grid">
         <div><dt>内核引擎 / 会话模式</dt><dd>{{.Browser.EngineLabel}} {{.Browser.EngineVersion}} · {{.Browser.SessionModeLabel}}</dd></div>
         <div><dt>系统人格 / 地区预设</dt><dd>{{.Browser.OSLabel}} · {{.Browser.RegionName}} · {{.Browser.Resolution}}</dd></div>
-        <div><dt>使用网络</dt><dd>{{if .Browser.ProxyName}}<strong>{{.Browser.ProxyName}}</strong> <span class="cell-sub" style="display:inline">({{.Browser.ProxySummary}})</span>{{else}}{{.Browser.ProxySummary}}{{end}}{{if .Browser.ProxyRouteSummary}}<div class="cell-sub">{{.Browser.ProxyRouteSummary}}</div>{{end}}</dd></div>
+        <div><dt>使用网络</dt><dd>
+        <div class="proxy-dd-head">{{if .Browser.ProxyName}}<strong>{{.Browser.ProxyName}}</strong> <span class="cell-sub" style="display:inline">({{.Browser.ProxySummary}})</span>{{else}}{{.Browser.ProxySummary}}{{end}}</div>
+        {{if .Browser.ProxyJumpNodeName}}
+        <div class="proxy-route-card {{if .Browser.ProxyJumpActive}}is-live{{else}}is-planned{{end}}" title="{{.Browser.ProxyJumpDetail}}">
+          <div class="proxy-route-head">
+            <span class="jump-pill {{if .Browser.ProxyJumpActive}}is-live{{else}}is-planned{{end}}">
+              {{if .Browser.ProxyJumpActive}}<span class="jump-pill-dot" aria-hidden="true"></span><span>实走跳板 · HTTP/2 复用</span>{{else}}<span>下次启动预计走跳板</span>{{end}}
+            </span>
+          </div>
+          <div class="proxy-route-hops" aria-label="代理转发链路">
+            <span class="hop-node">{{.Browser.OwnerNodeName}}</span>
+            <span class="hop-arrow" aria-hidden="true">→</span>
+            <span class="hop-node is-jump">{{.Browser.ProxyJumpNodeName}}</span>
+            <span class="hop-arrow" aria-hidden="true">→</span>
+            <span class="hop-node is-exit">{{if .Browser.ProxyName}}{{.Browser.ProxyName}}{{else}}上游代理{{end}}</span>
+          </div>
+          {{if .Browser.ProxyRouteSummary}}<div class="proxy-route-meta">{{.Browser.ProxyRouteSummary}}</div>{{end}}
+        </div>
+        {{else if .Browser.ProxyRouteSummary}}
+        <div class="cell-sub">{{.Browser.ProxyRouteSummary}}</div>
+        {{end}}
+      </dd></div>
         <div><dt>空闲保护 / 状态缓存</dt><dd>本机窗口运行期间豁免无人看屏自停 · {{.Browser.CacheLabel}}</dd></div>
       </dl>
     </div>

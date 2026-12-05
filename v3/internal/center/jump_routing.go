@@ -55,14 +55,16 @@ type jumpGrantPayload struct {
 }
 
 type centerJumpGrant struct {
-	OwnerKey    string
-	JumpNodeID  string
-	JumpAddress string
-	GrantID     string
-	Secret      string
-	BrowserID   string
-	Upstream    jumpUpstreamPayload
-	ExpiresAt   int64
+	OwnerKey     string
+	JumpNodeID   string
+	JumpNodeName string
+	JumpAddress  string
+	GrantID      string
+	Secret       string
+	BrowserID    string
+	RouteSummary string
+	Upstream     jumpUpstreamPayload
+	ExpiresAt    int64
 }
 
 func (s *Server) loadNodeJumpProbes() map[string]map[string]NodeJumpProbe {
@@ -404,14 +406,25 @@ func (s *Server) provisionJumpGrant(ownerKey, browserID string, proxy Structured
 	if err != nil {
 		return "", "", false
 	}
+	jumpNodeName := strings.TrimSpace(strings.TrimPrefix(decision.SelectedName, "跳板 "))
+	if jumpNodeName == "" {
+		if nodeRec, nErr := s.store.GetNode(decision.JumpNodeID); nErr == nil && nodeRec.Name != "" {
+			jumpNodeName = nodeRec.Name
+		}
+	}
+	if jumpNodeName == "" {
+		jumpNodeName = decision.JumpNodeID
+	}
 	grant := centerJumpGrant{
-		OwnerKey:    ownerKey,
-		JumpNodeID:  decision.JumpNodeID,
-		JumpAddress: net.JoinHostPort(decision.Host, strconv.Itoa(decision.Port)),
-		GrantID:     "jp" + grantToken,
-		Secret:      secret,
-		BrowserID:   browserID,
-		ExpiresAt:   s.now().Add(jumpGrantTTL).Unix(),
+		OwnerKey:     ownerKey,
+		JumpNodeID:   decision.JumpNodeID,
+		JumpNodeName: jumpNodeName,
+		JumpAddress:  net.JoinHostPort(decision.Host, strconv.Itoa(decision.Port)),
+		GrantID:      "jp" + grantToken,
+		Secret:       secret,
+		BrowserID:    browserID,
+		RouteSummary: decision.Summary,
+		ExpiresAt:    s.now().Add(jumpGrantTTL).Unix(),
 		Upstream: jumpUpstreamPayload{
 			Protocol:           jumpUpstream.Protocol,
 			Host:               jumpUpstream.Host,
@@ -475,6 +488,16 @@ func (s *Server) deleteJumpGrantBestEffort(grant centerJumpGrant) {
 	if err == nil {
 		resp.Body.Close()
 	}
+}
+
+func (s *Server) activeBrowserJumpGrant(browserID string) (centerJumpGrant, bool) {
+	s.jumpMu.Lock()
+	grant, ok := s.activeJumpGrants["browser:"+browserID]
+	s.jumpMu.Unlock()
+	if !ok || grant.ExpiresAt <= s.now().Unix() {
+		return centerJumpGrant{}, false
+	}
+	return grant, true
 }
 
 func (s *Server) revokeJumpGrantForOwner(ownerKey string) {

@@ -244,8 +244,19 @@ func TestProxyJumpEndToEndProbeRoutingGrantSelfHealAndRevocation(t *testing.T) {
 	}
 	browserPageBody, _ := io.ReadAll(browserPageResp.Body)
 	browserPageResp.Body.Close()
-	if browserPageResp.StatusCode != http.StatusOK || !strings.Contains(string(browserPageBody), "跳板 Fast Hostdzire") {
-		t.Fatalf("/browsers/<id> did not render auto_jump summary: status=%d", browserPageResp.StatusCode)
+	if browserPageResp.StatusCode != http.StatusOK || !strings.Contains(string(browserPageBody), "下次启动预计走跳板") ||
+		!strings.Contains(string(browserPageBody), "Fast Hostdzire") {
+		t.Fatalf("/browsers/<id> did not render planned jump card before start: status=%d", browserPageResp.StatusCode)
+	}
+	indexBeforeResp, err := adminClient.Get(panel.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexBeforeBody, _ := io.ReadAll(indexBeforeResp.Body)
+	indexBeforeResp.Body.Close()
+	if indexBeforeResp.StatusCode != http.StatusOK || !strings.Contains(string(indexBeforeBody), "预计跳板") ||
+		!strings.Contains(string(indexBeforeBody), "Fast Hostdzire") || strings.Contains(string(indexBeforeBody), "实走跳板") {
+		t.Fatalf("/ did not render planned jump pill before start: status=%d", indexBeforeResp.StatusCode)
 	}
 	adminClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	jumpProbePost, err := adminClient.PostForm(panel.URL+"/nodes/jump-probes", url.Values{"csrf": {csrf}})
@@ -265,8 +276,28 @@ func TestProxyJumpEndToEndProbeRoutingGrantSelfHealAndRevocation(t *testing.T) {
 	service.jumpMu.Lock()
 	activeGrant, hasGrant := service.activeJumpGrants["browser:browser-jump-e2e"]
 	service.jumpMu.Unlock()
-	if !hasGrant || activeGrant.JumpNodeID != jumpEnroll.NodeID || activeGrant.GrantID == "" {
+	if !hasGrant || activeGrant.JumpNodeID != jumpEnroll.NodeID || activeGrant.GrantID == "" || activeGrant.JumpNodeName != "Fast Hostdzire" {
 		t.Fatalf("missing tracked active jump grant: %+v %v", activeGrant, hasGrant)
+	}
+	indexLiveResp, err := adminClient.Get(panel.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexLiveBody, _ := io.ReadAll(indexLiveResp.Body)
+	indexLiveResp.Body.Close()
+	if indexLiveResp.StatusCode != http.StatusOK || !strings.Contains(string(indexLiveBody), "实走跳板") ||
+		!strings.Contains(string(indexLiveBody), "Fast Hostdzire") {
+		t.Fatalf("/ did not render live jump pill while running: status=%d", indexLiveResp.StatusCode)
+	}
+	detailLiveResp, err := adminClient.Get(panel.URL + "/browsers/browser-jump-e2e")
+	if err != nil {
+		t.Fatal(err)
+	}
+	detailLiveBody, _ := io.ReadAll(detailLiveResp.Body)
+	detailLiveResp.Body.Close()
+	if detailLiveResp.StatusCode != http.StatusOK || !strings.Contains(string(detailLiveBody), "实走跳板 · HTTP/2 复用") ||
+		!strings.Contains(string(detailLiveBody), "proxy-route-hops") {
+		t.Fatalf("/browsers/<id> did not render live jump hop card while running: status=%d", detailLiveResp.StatusCode)
 	}
 
 	// Verify real end-to-end HTTP/2 CONNECT tunnel traffic through jumpTLS -> upstreamProxy -> target echo!
