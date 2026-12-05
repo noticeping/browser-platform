@@ -2125,15 +2125,6 @@
           <span>WebCodecs 高清串流 + 隔离音频与文件传输</span>
         </label>
       </div>
-
-      <div class="wiz-size-bar" data-wiz-size-bar>
-        <div class="wiz-size-head">
-          <strong>当前选项程序包体积与资源参考</strong>
-          <span class="badge mono tabular" data-wiz-size-ver></span>
-        </div>
-        <div class="wiz-size-main mono tabular" data-wiz-size-primary></div>
-        <div class="wiz-size-detail" data-wiz-size-detail></div>
-      </div>
     </div>
 
     <div class="wiz-step-box wiz-config-zone">
@@ -2176,6 +2167,15 @@
         <span>预开节点内置直连 HTTPS 监听（<code>--tls-listen :<span data-wiz-tls-port-preview>{{if gt .DefaultTLSPort 0}}{{.DefaultTLSPort}}{{else}}28443{{end}}</span></code>，配合受管 DNS <code>*.{{.ManagedDNSZone}}</code> 上线后一键直连）</span>
       </label>
       {{end}}
+    </div>
+
+    <div class="wiz-size-bar" data-wiz-size-bar>
+      <div class="wiz-size-head">
+        <strong>当前选项程序包体积与资源参考</strong>
+        <span class="badge mono tabular" data-wiz-size-ver></span>
+      </div>
+      <div class="wiz-size-main mono tabular" data-wiz-size-primary></div>
+      <div class="wiz-size-detail" data-wiz-size-detail></div>
     </div>
 
     <div class="wiz-section">
